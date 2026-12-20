@@ -8,6 +8,8 @@
    can't be made. agent is the gzipped helper that runs inside macOS, served to the guest; it may be NULL. */
 #define HV_SHARE_ADDR "10.0.2.4"
 int hv_share_start(const char *folder, const char *socket_path, const char *agent);
+/* The gzipped Vibe helper, served at /.henge/vibe-agent. Call before or after hv_share_start. */
+void hv_share_set_vibe_agent(const char *vibe_agent);
 
 /* The device's clipboard, for the guest to pick up. */
 void hv_share_set_clipboard(const char *text);
@@ -15,5 +17,20 @@ void hv_share_set_clipboard(const char *text);
 char *hv_share_take_clipboard(void);
 /* Seconds since the helper in macOS was last heard from, or -1 if it never has been. */
 long hv_share_agent_seen(void);
+
+/* ---- Vibe agent transport ----
+   The device leaves one job for the helper in macOS. The helper polls for it, runs it, and posts short
+   progress events back. Events are NDJSON objects: {"seq":N,"event":{...}}. All strings returned here are
+   malloc'd and released with hv_vibe_free. */
+int hv_vibe_put_job(const char *json);       /* 0 queued, -2 one is still waiting, -1 bad */
+char *hv_vibe_take_job(void);                /* the waiting job, once, or NULL */
+void hv_vibe_cancel(const char *job_id);     /* ask the helper to stop that job */
+int hv_vibe_is_cancelled(const char *job_id);
+void hv_vibe_push_event(const char *json);   /* called by the guest, through HTTP */
+char *hv_vibe_take_events(unsigned long long since, unsigned long long *next);
+void hv_vibe_heartbeat(void);
+long hv_vibe_agent_ago(void);
+void hv_vibe_reset(void);
+void hv_vibe_free(void *p);
 
 #endif

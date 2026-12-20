@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFAudio
+import UIKit
 
 @main
 struct HengeApp: App {
@@ -16,6 +17,26 @@ struct HengeApp: App {
         HengeLog.logFootprint("app-launch")
         JITBootstrap.noteLaunchState()
         HengeLog.log("app", "increased memory limit: \(Entitlements.increasedMemory ? "yes" : "no"); extended addressing: \(Entitlements.extendedAddressing ? "yes" : "no"); limit \(Entitlements.memoryLimitAtLaunch >> 20) MB")
+        // HengeVibe's chrome: a red tab bar, a near-black navy navigation bar, and light text everywhere.
+        let tabBar = UITabBarAppearance()
+        tabBar.configureWithOpaqueBackground()
+        tabBar.backgroundColor = UIColor(red: 158 / 255, green: 20 / 255, blue: 38 / 255, alpha: 1)
+        let item = tabBar.stackedLayoutAppearance
+        item.selected.iconColor = .white
+        item.selected.titleTextAttributes = [.foregroundColor: UIColor.white]
+        item.normal.iconColor = UIColor.white.withAlphaComponent(0.68)
+        item.normal.titleTextAttributes = [.foregroundColor: UIColor.white.withAlphaComponent(0.68)]
+        UITabBar.appearance().standardAppearance = tabBar
+        UITabBar.appearance().scrollEdgeAppearance = tabBar
+        let navBar = UINavigationBarAppearance()
+        navBar.configureWithOpaqueBackground()
+        navBar.backgroundColor = UIColor(red: 4 / 255, green: 10 / 255, blue: 20 / 255, alpha: 1)
+        navBar.titleTextAttributes = [.foregroundColor: UIColor.white]
+        navBar.largeTitleTextAttributes = [.foregroundColor: UIColor.white]
+        UINavigationBar.appearance().standardAppearance = navBar
+        UINavigationBar.appearance().scrollEdgeAppearance = navBar
+        UINavigationBar.appearance().compactAppearance = navBar
+        UINavigationBar.appearance().tintColor = UIColor(red: 255 / 255, green: 86 / 255, blue: 98 / 255, alpha: 1)
         // Without the guard, a brk no debugger answers kills the app instead of failing.
         JITBootstrap.installTrapGuard()
         try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
@@ -36,42 +57,47 @@ struct HengeApp: App {
 }
 
 struct RootView: View {
-    enum Tab: Hashable { case macs, install, settings }
+    // The old Henge cases stay so HomeView, which is no longer shown, still compiles in the engine fork.
+    enum Tab: Hashable { case chat, projects, settings, macs, install }
 
-    @ObservedObject private var machines = Machines.shared
     @ObservedObject private var jit = JITCoordinator.shared
+    @ObservedObject private var vibe = VibeSession.shared
     @Environment(\.scenePhase) private var scenePhase
-    @State private var running: VirtualMac?
-    @State private var tab = Tab.macs
-    @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
+    @State private var tab: Tab = .chat
+    @State private var launchReady = false
 
     var body: some View {
         ZStack {
             TabView(selection: $tab) {
-                HomeView(running: $running, tab: $tab)
-                    .tabItem { Label("Macs", systemImage: "macwindow") }
-                    .tag(Tab.macs)
-                InstallView()
-                    .tabItem { Label("Install", systemImage: "arrow.down.circle") }
-                    .tag(Tab.install)
-                SettingsView()
-                    .tabItem { Label("Settings", systemImage: "gearshape") }
+                ChatView(session: vibe)
+                    .tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right.fill") }
+                    .tag(Tab.chat)
+                ProjectsView()
+                    .tabItem { Label("Projects", systemImage: "folder.fill") }
+                    .tag(Tab.projects)
+                VibeSettingsView(session: vibe)
+                    .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                     .tag(Tab.settings)
             }
-            .tint(Desk.accentLight)
-            if let running {
-                SessionView(mac: running) { self.running = nil }
-                    .environment(\.colorScheme, .dark) // still dark while it fades out over a light page
+            if !launchReady {
+                VibeLoadingView()
                     .transition(.opacity)
+                    .zIndex(10)
             }
         }
-        .background(WindowStyle(style: running != nil ? .dark : appearance.style))
+        .preferredColorScheme(.dark)
+        .background(WindowStyle(style: .dark))
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
+        .task {
+            vibe.activate()
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            withAnimation(.easeOut(duration: 0.25)) { launchReady = true }
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
-            machines.collectImports()
+            Machines.shared.collectImports()
             jit.enableAtLaunchIfAsked()
-            // StikDebug can launch Henge before it attaches. A task also runs
+            // StikDebug can launch HengeVibe before it attaches. A task also runs
             // on the first appearance, when there may be no phase change.
             for _ in 0..<100 {
                 guard !Task.isCancelled else { return }
@@ -90,14 +116,6 @@ struct RootView: View {
             }
         }
         .onChange(of: jit.attachGeneration) { _ in JITBootstrap.prewarm() } // the built-in helper attached
-        .task { // testing only: HENGE_AUTOPILOT
-            await Autopilot.run { mac in
-                // A session still on screen (its Mac stopped) is closed first: the same value again would start nothing.
-                guard running != nil else { running = mac; return }
-                running = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { running = mac }
-            }
-        }
     }
 }
 

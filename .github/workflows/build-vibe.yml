@@ -1,0 +1,93 @@
+# Builds the unsigned HengeVibe.ipa on a GitHub-hosted macOS runner. No Mac needed.
+# Manual run: Actions > Build HengeVibe IPA > Run workflow. The IPA artifact is unsigned
+# (ad-hoc signed inside out with the free-Apple-ID entitlements, then zipped as Payload/).
+# Your sideloader (Red Store, SideStore, AltStore) re-signs it with your own free Apple ID.
+name: Build HengeVibe IPA
+
+on:
+  workflow_dispatch: {}
+  push:
+    tags: ['v*']
+
+env:
+  HUSK: ${{ github.workspace }}/Husk
+  IOS_DEPS: ${{ github.workspace }}/Husk/build/ios-arm64/sysroot
+  HENGE_ENTITLEMENTS: Henge/Henge.personal.entitlements
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out HengeVibe (this fork)
+        uses: actions/checkout@v4
+        with:
+          path: Henge
+
+      - name: Fast compile check
+        working-directory: Henge
+        run: |
+          set -euxo pipefail
+          xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -fsyntax-only tools/vibe-agent.m
+          xcrun --sdk macosx clang -fsyntax-only -std=c11 -Wall -Wextra -Icore -Ihost -Idevices host/share.c
+          plutil -lint ios/Henge/Info.plist
+
+      # Henge's JIT helper, on-device pairing, libslirp and glib are prebuilt in Husk.
+      - name: Check out Husk
+        uses: actions/checkout@v4
+        with:
+          repository: Leviidev/Husk
+          path: Husk
+
+      - name: Cache Husk's sources and prebuilt iOS pieces
+        uses: actions/cache@v4
+        with:
+          path: |
+            Husk/third_party/build
+            Husk/build
+          key: husk-ios-arm64-${{ hashFiles('Husk/scripts/build_ios.sh', 'Husk/scripts/fetch_sources.sh') }}
+
+      - name: Install build tools
+        run: |
+          set -euxo pipefail
+          brew install xcodegen meson ninja pkg-config
+          rustup target add aarch64-apple-ios || {
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            rustup target add aarch64-apple-ios
+          }
+
+      - name: Fetch Husk's third-party sources
+        working-directory: Husk
+        run: bash scripts/fetch_sources.sh
+
+      - name: Build the iOS libraries Henge needs
+        working-directory: Husk
+        run: bash scripts/build_ios.sh libffi glib libslirp
+
+      - name: Build Husk's on-device pairing library
+        working-directory: Husk
+        run: bash scripts/build_rppairing_ios.sh
+
+      - name: Copy prebuilt deps into HengeVibe
+        working-directory: Henge
+        run: zsh ios/scripts/fetch_deps.sh
+
+      - name: Build the restore stack
+        working-directory: Henge
+        run: zsh tools/build_ios_restore.sh
+
+      - name: Build the engine and Mac helper
+        working-directory: Henge
+        run: make ios-lib build/henge-agent.gz
+
+      - name: Package HengeVibe.ipa (unsigned, free-team entitlements)
+        working-directory: Henge
+        run: zsh ios/scripts/package_ipa.sh
+
+      - name: Upload HengeVibe.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: HengeVibe-ipa-${{ github.sha }}
+          path: /Users/runner/Desktop/HengeVibe.ipa
+          if-no-files-found: error

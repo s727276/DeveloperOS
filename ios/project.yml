@@ -8,10 +8,13 @@ options:
 settings:
   base:
     # The app and its JIT helper follow this together (the helper's id sits under the app's).
+    # HengeVibe keeps Henge's bundle identifier on purpose: installed over Henge, it keeps the
+    # already set-up Mac and its disk. Change this to a new identifier for a side-by-side build.
     HENGE_BUNDLE_IDENTIFIER: com.henge.app
     # The app's entitlements file. Override on the xcodebuild command line (the JIT helper doesn't use it, so a
     # personal team can sign the app with fewer entitlements without touching the helper).
-    HENGE_ENTITLEMENTS: Henge/Henge.entitlements
+    # HengeVibe ships with the free-Apple-ID entitlements (the same two keys upstream's personal team file has).
+    HENGE_ENTITLEMENTS: Henge/Henge.personal.entitlements
     ARCHS: arm64
     ONLY_ACTIVE_ARCH: YES
     ENABLE_BITCODE: NO
@@ -44,7 +47,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(HENGE_BUNDLE_IDENTIFIER)
-        PRODUCT_NAME: Henge
+        PRODUCT_NAME: HengeVibe
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         INFOPLIST_FILE: Henge/Info.plist
@@ -113,12 +116,21 @@ targets:
           make ios-lib build/henge-agent.gz build/tl-samples.dmg
           ./tools/build_ios_restore.sh
         basedOnDependencyAnalysis: false
+      - name: Build the Vibe guest agent
+        script: |
+          set -e
+          mkdir -p "$SRCROOT/../build"
+          env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -O2 -framework Foundation "$SRCROOT/../tools/vibe-agent.m" -o "$SRCROOT/../build/vibe-agent"
+          codesign -f -s - "$SRCROOT/../build/vibe-agent"
+          gzip -9 -n -c "$SRCROOT/../build/vibe-agent" > "$SRCROOT/../build/vibe-agent.gz"
+        basedOnDependencyAnalysis: false
     postBuildScripts:
       - name: Bundle the Mac helper
         # What runs inside macOS for the clipboard and shared folder (tools/henge-agent.m).
         script: |
           set -e
           cp "$SRCROOT/../build/henge-agent.gz" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/henge-agent.gz"
+          cp "$SRCROOT/../build/vibe-agent.gz" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/vibe-agent.gz"
           rm -f "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/tl-samples.dmg"
           cp -X "$SRCROOT/../build/tl-samples.dmg" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/tl-samples.dmg"
         basedOnDependencyAnalysis: false

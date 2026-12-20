@@ -18,6 +18,9 @@ enum Sharing {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // A Unix socket's path can't be long, so the short temporary folder.
         let socket = (NSTemporaryDirectory() as NSString).appendingPathComponent("s.sock")
+        if let vibe = Bundle.main.path(forResource: "vibe-agent", ofType: "gz") {
+            hv_share_set_vibe_agent(vibe)
+        }
         henge_vm_share(folder.path, socket, Bundle.main.path(forResource: "henge-agent", ofType: "gz"))
     }
 

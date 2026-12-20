@@ -13,17 +13,24 @@ on:
 
 jobs:
   preflight:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Check generated guest agent
         run: |
-          if [ -f tools/vibe-agent.m ]; then
-            xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -fsyntax-only tools/vibe-agent.m
-          else
-            echo 'vibe-agent.m not added yet'
-          fi
+          xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -fsyntax-only tools/vibe-agent.m
       - name: Check share server
         run: |
           xcrun --sdk macosx clang -fsyntax-only -std=c11 -Wall -Wextra -Icore -Ihost -Idevices host/share.c
+      - name: Check plists
+        run: |
+          plutil -lint ios/Henge/Info.plist ios/Henge/Henge.entitlements ios/Henge/Henge.personal.entitlements
+      - name: Typecheck app Swift sources
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios17.0 -sdk "$SDK" \
+            -import-objc-header ios/Henge/HengeBridge.h \
+            -I core -I host -I devices -I ios/Henge/Native -I third_party \
+            $(find ios/Henge -name '*.swift' -print) ios/HengeJITHelper/HengeJITMessages.swift
