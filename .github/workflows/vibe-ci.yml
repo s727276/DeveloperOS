@@ -1,4 +1,4 @@
-name: HengeVibe Preflight
+name: Developer OS Preflight
 
 on:
   workflow_dispatch: {}
