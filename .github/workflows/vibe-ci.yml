@@ -1,0 +1,29 @@
+name: HengeVibe Preflight
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/vibe-ci.yml'
+      - 'tools/vibe-agent.m'
+      - 'host/share.c'
+      - 'host/share.h'
+      - 'ios/Henge/Vibe/**'
+
+jobs:
+  preflight:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check generated guest agent
+        run: |
+          if [ -f tools/vibe-agent.m ]; then
+            xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -fsyntax-only tools/vibe-agent.m
+          else
+            echo 'vibe-agent.m not added yet'
+          fi
+      - name: Check share server
+        run: |
+          xcrun --sdk macosx clang -fsyntax-only -std=c11 -Wall -Wextra -Icore -Ihost -Idevices host/share.c
