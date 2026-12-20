@@ -256,7 +256,7 @@ static NSData *httpsPost(NSURL *url, NSString *apiKey, NSData *body, NSError **e
 // same socket helper as the share server, so App Transport Security never blocks it. Returns nil and
 // fills errorOut on a connection failure; a non-2xx HTTP answer still returns its body in answer.
 static NSData *postModel(NSURL *url, NSString *apiKey, NSData *body, NSError **errorOut, long *statusOut) {
-    if (![url.scheme.lowercased isEqualToString:@"http"]) return httpsPost(url, apiKey, body, errorOut, statusOut);
+    if (![[url.scheme lowercaseString] isEqualToString:@"http"]) return httpsPost(url, apiKey, body, errorOut, statusOut);
     NSString *host = url.host;
     if (!host.length) {
         if (errorOut) *errorOut = [NSError errorWithDomain:@"HengeVibe" code:2 userInfo:@{NSLocalizedDescriptionKey: @"The endpoint has no host name."}];
