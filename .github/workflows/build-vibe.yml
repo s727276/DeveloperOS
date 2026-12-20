@@ -89,12 +89,14 @@ jobs:
         if: failure()
         working-directory: Henge
         run: |
-          mkdir -p /tmp/errors
+          OUT="$GITHUB_WORKSPACE/build-errors.txt"
+          : > "$OUT"
           if [ -f ios/build/DerivedData.buildlog ]; then
-            grep -E "error:|BUILD FAILED|Undefined symbols|ld: warning: ignoring|clang: error|Command PhaseScriptExecution failed" ios/build/DerivedData.buildlog | sort -u | head -120 > /tmp/errors/errors.txt || true
-            tail -120 ios/build/DerivedData.buildlog >> /tmp/errors/errors.txt || true
+            grep -E "error:|BUILD FAILED|Undefined symbols|ld: warning: ignoring|clang: error|Command PhaseScriptExecution failed" ios/build/DerivedData.buildlog | sort -u | head -120 >> "$OUT" || true
+            echo '--- tail ---' >> "$OUT"
+            tail -120 ios/build/DerivedData.buildlog >> "$OUT" || true
           else
-            echo "no build log found" > /tmp/errors/errors.txt
+            echo "no build log found" >> "$OUT"
           fi
 
       - name: Upload build errors
@@ -102,8 +104,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-errors
-          path: /tmp/errors/errors.txt
-          if-no-files-found: warning
+          path: build-errors.txt
+          if-no-files-found: error
 
       - name: Upload HengeVibe.ipa
         if: success()
