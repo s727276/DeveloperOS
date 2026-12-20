@@ -18,6 +18,9 @@ enum VibeSetup {
         let point: CGPoint
         let isPrimary: Bool
         let isBack: Bool
+        /// Plain role for Mac touch: "button", "text field" or "text".
+        let role: String
+        var actionable: Bool { role != "text" }
     }
 
     struct Screen: Equatable {
@@ -27,6 +30,8 @@ enum VibeSetup {
         let items: [Item]
         /// Text field labels on the account screen (Full Name, Account Name, Password, Verify).
         let fields: [Item]
+        /// Every text line on the screen in reading order, for Mac touch.
+        let readingOrder: [Item]
 
         var choices: [Item] { items.filter { !$0.isBack } }
         var primary: Item? { items.first { $0.isPrimary } }
@@ -159,42 +164,51 @@ enum VibeSetup {
         let title = titles[kind] ?? "Next setup step"
         var items: [Item] = []
         var fields: [Item] = []
+        var reading: [Item] = []
         var seen = Set<String>()
 
         for line in lines {
             let cleaned = clean(line.text)
             guard !cleaned.isEmpty else { continue }
             let point = CGPoint(x: line.rect.midX, y: line.rect.midY)
+            let shown = display(line.text)
 
             if kind == .account, fieldLabels.contains(where: { cleaned.contains($0) }) {
-                let id = "field-\(fields.count)-\(cleaned)"
-                fields.append(Item(id: id, label: line.text, point: point, isPrimary: false, isBack: false))
+                let item = Item(id: "field-\(fields.count)-\(cleaned)", label: shown, point: point, isPrimary: false, isBack: false, role: "text field")
+                fields.append(item)
+                reading.append(item)
                 continue
             }
             if backLabels.contains(cleaned) {
                 if !seen.contains("back") {
                     seen.insert("back")
-                    items.append(Item(id: "back", label: display(line.text), point: point, isPrimary: false, isBack: true))
+                    let item = Item(id: "back", label: shown, point: point, isPrimary: false, isBack: true, role: "button")
+                    items.append(item)
+                    reading.append(item)
                 }
                 continue
             }
             if primaryLabels.contains(cleaned) || secondaryLabels.contains(cleaned) || cleaned.contains("don't transfer") || cleaned.contains("dont transfer") {
-                let label = display(line.text)
                 let key = "button-\(cleaned)"
-                guard !seen.contains(key) else { continue }
-                // Skip a button that merely repeats the title words.
-                if cleaned == "continue" || primaryLabels.contains(cleaned) || secondaryLabels.contains(cleaned) {
-                    seen.insert(key)
-                    items.append(Item(id: key, label: label, point: point, isPrimary: primaryLabels.contains(cleaned), isBack: false))
-                }
+                if seen.contains(key) { continue }
+                seen.insert(key)
+                let item = Item(id: key, label: shown, point: point, isPrimary: primaryLabels.contains(cleaned), isBack: false, role: "button")
+                items.append(item)
+                reading.append(item)
                 continue
             }
-            guard choiceKinds.contains(kind) else { continue }
-            guard looksLikeChoice(line.text, cleaned: cleaned, title: title, height: height, line: line) else { continue }
-            let key = "choice-\(cleaned)"
-            guard !seen.contains(key) else { continue }
-            seen.insert(key)
-            items.append(Item(id: key, label: display(line.text), point: point, isPrimary: false, isBack: false))
+            if choiceKinds.contains(kind), looksLikeChoice(line.text, cleaned: cleaned, title: title, height: height, line: line) {
+                let key = "choice-\(cleaned)"
+                if seen.contains(key) { continue }
+                seen.insert(key)
+                let item = Item(id: key, label: shown, point: point, isPrimary: false, isBack: false, role: "button")
+                items.append(item)
+                reading.append(item)
+                continue
+            }
+            // Any other readable line (title, help text) is still an element in Mac touch.
+            let key = "text-\(reading.count)-\(cleaned)"
+            reading.append(Item(id: key, label: shown, point: point, isPrimary: false, isBack: false, role: "text"))
         }
 
         // On the country screen put United States first when it is on screen.
@@ -204,7 +218,7 @@ enum VibeSetup {
         }
         // Keep the list short for VoiceOver.
         if items.count > 28 { items = Array(items.prefix(28)) }
-        return Screen(kind: kind, title: title, items: items, fields: fields)
+        return Screen(kind: kind, title: title, items: items, fields: fields, readingOrder: reading)
     }
 
     private static func kindFor(text: String, lineCount: Int) -> Kind? {
@@ -264,8 +278,15 @@ enum VibeSetup {
     /// display pixels.
     @MainActor
     static func click(_ item: Item, displayWidth: Int, displayHeight: Int) async {
-        let targetX = Int32(max(0, min(CGFloat(displayWidth - 1), item.point.x)))
-        let targetY = Int32(max(0, min(CGFloat(displayHeight - 1), item.point.y)))
+        await click(point: item.point, displayWidth: displayWidth, displayHeight: displayHeight)
+    }
+
+    /// Moves the Mac's pointer to a point on its screen and clicks it once. Silent: it posts no
+    /// announcements, so VoiceOver reads the new item without the app talking over it.
+    @MainActor
+    static func click(point: CGPoint, displayWidth: Int, displayHeight: Int) async {
+        let targetX = Int32(max(0, min(CGFloat(displayWidth - 1), point.x)))
+        let targetY = Int32(max(0, min(CGFloat(displayHeight - 1), point.y)))
         var px: Int32 = 0, py: Int32 = 0
         for _ in 0..<2500 {
             guard henge_vm_pointer(&px, &py) == 0 else { break }

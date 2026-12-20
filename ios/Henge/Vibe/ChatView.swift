@@ -88,6 +88,15 @@ struct ChatView: View {
 
             statusActions
 
+            Button(session.macTouchActive ? "Stop Mac touch" : "Start Mac touch") {
+                if session.macTouchActive { session.stopMacTouch() } else { session.startMacTouch() }
+            }
+            .buttonStyle(VibeButtonStyle(compact: true))
+            .accessibilityLabel(session.macTouchActive ? "Stop Mac touch" : "Start Mac touch")
+            .accessibilityHint(session.macTouchActive
+                ? "Stops Mac touch. Automatic setup clicks will continue when the Mac is at setup."
+                : "Starts Mac touch. The Mac screen becomes a list of items. Swipe right for the next item, then double tap to choose it.")
+
             Button("Setup help") {
                 showSetupHelp = true
                 session.setupReadAgain()
@@ -237,7 +246,10 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    if session.setupActive || session.setupNeedsYou || session.setupScreen != nil {
+                    if session.macTouchActive {
+                        MacTouchPanel(session: session)
+                    }
+                    if !session.macTouchActive, session.setupActive || session.setupNeedsYou || session.setupScreen != nil {
                         SetupHelpPanel(session: session)
                     }
                     if session.messages.count <= 1 {
@@ -403,6 +415,119 @@ private struct FullScreenMacView: View {
     }
 }
 
+/// Mac touch: the Mac screen as a flat list of real iOS accessibility elements. Swipe right or
+/// left through the items; double-tap one to click it in the Mac at its own place.
+private struct MacTouchPanel: View {
+    @ObservedObject var session: VibeSession
+    @AccessibilityFocusState private var focusedID: String?
+
+    private var modeLine: String {
+        session.touchSourceLine.isEmpty ? "Reading the Mac screen." : session.touchSourceLine
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Mac touch")
+                .font(.headline)
+                .foregroundStyle(Desk.text)
+            Text(modeLine)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Desk.accentLight)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(modeLine)
+                .accessibilityAddTraits(.updatesFrequently)
+            Text(session.touchAutoLine)
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(session.touchAutoLine)
+            if session.touchActing {
+                Text("Clicking that item in the Mac.")
+                    .font(.footnote)
+                    .foregroundStyle(Desk.dim)
+            }
+            if session.touchElements.isEmpty {
+                Text("No items yet. Tap Read the Mac screen again.")
+                    .font(.body)
+                    .foregroundStyle(Desk.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(session.touchElements) { element in
+                    TouchRow(element: element) {
+                        session.macTouchTap(element)
+                    }
+                    .accessibilityFocused($focusedID, equals: element.id)
+                }
+            }
+            HStack(spacing: 10) {
+                Button("Next") { session.macTouchNext() }
+                    .buttonStyle(VibeButtonStyle(compact: true))
+                    .accessibilityLabel("Next")
+                    .accessibilityHint("Presses Return in the Mac, then reads the Mac again.")
+                Button("Back") { session.macTouchBack() }
+                    .buttonStyle(VibeButtonStyle(compact: true))
+                    .accessibilityLabel("Back")
+                    .accessibilityHint("Clicks the Back button in the Mac when there is one.")
+            }
+            Button("Read the Mac screen again") { session.macTouchReadAgain() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .accessibilityLabel("Read the Mac screen again")
+                .accessibilityHint("Reads the Mac again and speaks the new line.")
+            Button("Stop Mac touch") { session.stopMacTouch() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .accessibilityLabel("Stop Mac touch")
+                .accessibilityHint("Stops Mac touch. Automatic setup clicks will continue when the Mac is at setup.")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Desk.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Desk.accent.opacity(0.7), lineWidth: 1))
+        .onChange(of: session.touchRevision) { _ in
+            // Put VoiceOver on the first item of the new list after a read or a click.
+            let first = session.touchElements.first { $0.actionable } ?? session.touchElements.first
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                focusedID = first?.id
+            }
+        }
+    }
+}
+
+/// One element of the Mac screen. Actionable elements are an accessibility button with a default
+/// action (double-tap) and no extra gesture; text lines read as plain text.
+private struct TouchRow: View {
+    let element: TouchElement
+    let onTap: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(element.spokenLabel)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(element.actionable ? Desk.text : Desk.dim)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if element.actionable {
+                Image(systemName: "hand.tap")
+                    .foregroundStyle(Desk.accentLight)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Desk.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(element.accessibilityLabel)
+        .accessibilityValue(element.value)
+        .accessibilityAddTraits(element.actionable ? .isButton : [])
+        .accessibilityHint(element.actionable ? "Double tap to click this item in the Mac." : "")
+        .accessibilityAction(.default) {
+            if element.actionable { onTap() }
+        }
+    }
+}
+
 /// Setup Assistant help: reads the Mac screen, speaks the current step and its numbered choices,
 /// and clicks a choice, Next or Back in the Mac. No pointer is needed on the Mac screen.
 private struct SetupHelpPanel: View {
@@ -465,8 +590,21 @@ private struct SetupHelpSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                SetupHelpPanel(session: session)
-                    .padding(16)
+                VStack(alignment: .leading, spacing: 12) {
+                    Button(session.macTouchActive ? "Stop Mac touch" : "Start Mac touch") {
+                        if session.macTouchActive {
+                            session.stopMacTouch()
+                        } else {
+                            session.startMacTouch()
+                            dismiss()
+                        }
+                    }
+                    .buttonStyle(VibeButtonStyle(compact: true))
+                    .accessibilityLabel(session.macTouchActive ? "Stop Mac touch" : "Start Mac touch")
+                    .accessibilityHint("Turns the Mac screen into a list of items you swipe through and double tap. It closes Setup help and shows Mac touch on the Chat tab.")
+                    SetupHelpPanel(session: session)
+                }
+                .padding(16)
             }
             .background(Desk.page.ignoresSafeArea())
             .navigationTitle("Setup help")

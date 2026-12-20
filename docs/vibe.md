@@ -1,6 +1,6 @@
 # Developer OS agent and hidden Mac
 
-Version 1.1.4 design, for maintainers. Guest setup, the agent, model choice, key storage and limits are in [vibe-setup.md](vibe-setup.md).
+Version 1.1.5 design, for maintainers. Guest setup, the agent, model choice, key storage and limits are in [vibe-setup.md](vibe-setup.md).
 
 ## Overview
 
@@ -69,6 +69,14 @@ The guest agent and the `vibe-install` script set the Mac to English: `defaults 
 The guest agent has a `web_search` tool. The endpoint is set in Settings (`vibe.searchEndpoint`, default `https://lite.duckduckgo.com/lite/?q={query}`, no hardcoded key). The agent substitutes the query for `{query}` (or adds `q=`), fetches the page with `/usr/bin/curl` directly, strips HTML tags and sends the text to the model. The system prompt tells the agent to research before writing code when a request needs facts, current library versions, API details or documentation.
 
 A pairing file imported with the Files picker is stored in the app's keychain (`VibeKeychain`, account `jit-pairing-file`, `AfterFirstUnlockThisDeviceOnly`), not in Documents. Old copies in `Documents/StikJIT` are migrated once and removed. The contents are never displayed or logged; the data goes only to the built-in JIT helper process. If an imported pairing fails, `JITCoordinator.fallbackFromImportedPairing` speaks a clear error and falls back to Henge's normal StikJIT path (StikDebug) or opens JIT setup with a plain message.
+
+## Mac touch
+
+`MacTouchPanel` in `ChatView` is shown above the chat while `VibeSession.macTouchActive` is true. It has no trackpad or pointer: `TouchRow` is one accessibility element per item, with a plain label, role, selected or checked state and a default action (double-tap). `VibeTouch.TouchElement.accessibilityLabel` builds "Continue, button", "United States, selected", "Install, button"; actionable rows get `.isButton`; text rows read as plain text. `Start Mac touch` and `Stop Mac touch` sit in the status card and the Setup help sheet. Starting stops the automatic setup driver and says so: "Mac touch is on. Automatic setup clicks are stopped. Swipe right for the next item, then double-tap to choose it." Stopping says: "Mac touch is off. Automatic setup clicks will continue." when the Mac is at setup.
+
+Two sources feed the list. Before login, or when the tree is unavailable, `VibeSetup.readScreen` (Vision text reader) builds `readingOrder` elements from the screen text and buttons, with the source line "Reading the Mac as text. Setup is running." or "Reading the Mac as text." When the helper runs, `VibeSession.requestAXTree` sends an `ax` job (`mode: "ax"`) to `vibe-agent.m`; the agent checks `AXIsProcessTrusted()`, reads the focused application's windows through the ApplicationServices accessibility API, and posts an `elements` event with label, role, value, selected, checked and frame in screen points. `VibeTouch.parseAX` scales points to guest display pixels. The source line is "Reading the Mac elements."; if Accessibility is not allowed for the helper it is "Reading the Mac as text. Accessibility is off in the Mac." and the Vision reader is used.
+
+`macTouchTap` sends one click at the element's own point via `VibeSetup.click(point:)` (silent pointer steps and one mouse down and up), waits about a second, then `refreshMacTouch` re-reads and announces the new line. `MacTouchPanel` moves VoiceOver focus to the first item after each new read. `touchTask` refreshes every 2.5 s while the mode is open. `macTouchNext` presses Return, `macTouchBack` clicks a Back button from the list or setup reader, and `macTouchReadAgain` re-reads aloud.
 
 ## macOS picker
 

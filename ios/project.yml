@@ -119,7 +119,7 @@ targets:
         script: |
           set -e
           mkdir -p "$SRCROOT/../build"
-          env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -O2 -framework Foundation "$SRCROOT/../tools/vibe-agent.m" -o "$SRCROOT/../build/vibe-agent"
+          env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -O2 -framework Foundation -framework ApplicationServices "$SRCROOT/../tools/vibe-agent.m" -o "$SRCROOT/../build/vibe-agent"
           codesign -f -s - "$SRCROOT/../build/vibe-agent"
           gzip -9 -n -c "$SRCROOT/../build/vibe-agent" > "$SRCROOT/../build/vibe-agent.gz"
         basedOnDependencyAnalysis: false

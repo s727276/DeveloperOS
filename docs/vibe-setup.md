@@ -40,6 +40,7 @@ The free Apple model checks availability before each attempt, retries a temporar
 - Fresh Setup Assistant is not solved blind.
 - The Free Apple model needs iOS 26 or later, Apple Intelligence on, a supported iPhone and a supported language. It plans small jobs and falls back to built-in plans only for simple requests; long tool loops need the Network model.
 - The guest agent also sets the English language, US region and US keyboard input on every start. A language change needs a log out and back in, or a restart, to show.
+- Mac touch sends a special `mode: "ax"` job to the guest agent. The agent reads the focused application's accessibility tree (ApplicationServices) and posts an `elements` event with label, role, value, selected, checked and frame; it reads only, and it never turns on VoiceOver or changes settings. If macOS has not allowed Accessibility for the helper, the event says `not_trusted` and the app falls back to the Vision text reader with a clear line.
 - The agent must not turn on VoiceOver, Zoom or other accessibility features unless Andrew asks in that request, and must not change the Mac's language, region or keyboard input. Short direct commands (disable VoiceOver, turn off screen saver, turn off notification prompts) are planned on the iPhone with no model call.
 - A local llama.cpp style model is coming later. Only the slot, file import and memory advice exist now. A small quantized model from 1.5B to 8B parameters fits; keep 4 to 8 GB free. Do not download giant models.
 - One running Mac per launch, as in Henge.

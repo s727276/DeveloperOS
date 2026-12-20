@@ -26,6 +26,12 @@ final class VibeSession: ObservableObject {
     @Published private(set) var setupActive = false
     @Published private(set) var setupNeedsYou = false
     @Published private(set) var setupActing = false
+    @Published private(set) var macTouchActive = false
+    @Published private(set) var touchElements: [TouchElement] = []
+    @Published private(set) var touchSourceLine = ""
+    @Published private(set) var touchStepLine = ""
+    @Published private(set) var touchRevision = 0
+    @Published private(set) var touchActing = false
 
     private var activated = false
     private var wantsRunning = false
@@ -33,6 +39,10 @@ final class VibeSession: ObservableObject {
     private var bootTask: Task<Void, Never>?
     private var bootstrapTask: Task<Void, Never>?
     private var setupTask: Task<Void, Never>?
+    private var touchTask: Task<Void, Never>?
+    private var axJobId: String?
+    private var axContinuation: CheckedContinuation<[String: Any]?, Never>?
+    private var touchRefreshing = false
     private var dropTask: Task<Void, Never>?
     private var setupDisplayWidth = 0
     private var setupDisplayHeight = 0
@@ -103,6 +113,15 @@ final class VibeSession: ObservableObject {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard let self, !Task.isCancelled else { return }
                 await self.setupTick()
+            }
+        }
+        touchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if self.macTouchActive, self.vmState == 1, !self.touchActing, !self.touchRefreshing {
+                    await self.refreshMacTouch(announce: false)
+                }
             }
         }
         dropTask = Task { [weak self] in
@@ -364,7 +383,7 @@ final class VibeSession: ObservableObject {
     }
 
     private func dispatchNext() {
-        guard !busy, activeJobId == nil, agentReady, !pendingPrompts.isEmpty else { return }
+        guard !busy, activeJobId == nil, axJobId == nil, agentReady, !pendingPrompts.isEmpty else { return }
         let pending = pendingPrompts[0]
         let prompt = pending.prompt
         let id = UUID().uuidString
@@ -411,9 +430,17 @@ final class VibeSession: ObservableObject {
                   let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
                   let event = obj["event"] as? [String: Any] else { continue }
             let jobId = event["jobId"] as? String ?? ""
-            guard let activeJobId, jobId == activeJobId else { continue }
             let kind = event["kind"] as? String ?? "status"
             let body = (event["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            // Mac touch accessibility reads use their own job id and never appear in the chat.
+            if let axJobId, jobId == axJobId {
+                if kind == "elements" {
+                    let parsed = body.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                    resumeAX(parsed)
+                }
+                continue
+            }
+            guard let activeJobId, jobId == activeJobId else { continue }
             guard !body.isEmpty else { continue }
             switch kind {
             case "status":
@@ -446,6 +473,13 @@ final class VibeSession: ObservableObject {
         busy = false
         activeJobId = nil
         activeSince = nil
+    }
+
+    private func resumeAX(_ json: [String: Any]?) {
+        axJobId = nil
+        let cont = axContinuation
+        axContinuation = nil
+        cont?.resume(returning: json)
     }
 
     private func add(_ role: VibeRole, _ kind: VibeKind, _ text: String) {
@@ -649,6 +683,7 @@ final class VibeSession: ObservableObject {
     }
 
     private func setupTick() async {
+        guard !macTouchActive, !touchActing else { return }
         guard wantsRunning, vmState == 1, !agentReady, setupDisplayWidth > 0, setupDisplayHeight > 0 else { return }
         guard setupActive || setupNeedsYou || Date().timeIntervalSince(bootStartedAt) < 420 else { return }
         guard VibeBootProgress.graphicsStarted else { return }
@@ -705,7 +740,7 @@ final class VibeSession: ObservableObject {
     }
 
     private func autoSetup(_ screen: VibeSetup.Screen) async {
-        guard Date() >= setupAutoPausedUntil, !setupActing else { return }
+        guard !macTouchActive, Date() >= setupAutoPausedUntil, !setupActing else { return }
         func exact(_ labels: [String]) -> VibeSetup.Item? {
             screen.items.first { item in
                 labels.contains(item.label.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " …<>‹›.-–—")))
@@ -864,6 +899,209 @@ final class VibeSession: ObservableObject {
             setupActing = false
             await refreshSetup(auto: false)
             if let screen = setupScreen { announce(screen.spoken) }
+        }
+    }
+
+    // MARK: Mac touch: the Mac screen as a flat list of iOS accessibility elements
+
+    /// Short line for the mode: which source is live.
+    var touchAutoLine: String { "Automatic setup clicks are stopped while Mac touch is open." }
+
+    /// What the app says when touch mode reads the screen: source line plus the step or first item.
+    var touchSummaryLine: String {
+        if touchSourceLine.isEmpty { return "Mac touch is not reading the Mac yet." }
+        if !touchStepLine.isEmpty { return "\(touchSourceLine) \(touchStepLine)" }
+        if touchElements.isEmpty { return "\(touchSourceLine) No items were found." }
+        return "\(touchSourceLine) \(touchElements.count) items. First, \(touchElements[0].spokenLabel)."
+    }
+
+    /// Starts Mac touch: automatic setup clicks stop at once and the Mac screen becomes a list of
+    /// VoiceOver elements.
+    func startMacTouch() {
+        guard !macTouchActive else { return }
+        macTouchActive = true
+        setupAutoPausedUntil = .distantFuture
+        touchElements = []
+        touchSourceLine = ""
+        touchStepLine = ""
+        touchRevision += 1
+        add(.agent, .status, "Mac touch is on. Automatic setup clicks are stopped. Swipe right for the next item, then double-tap to choose it.")
+        Task { @MainActor in await refreshMacTouch(announce: false) }
+    }
+
+    /// Stops Mac touch and says what happens next.
+    func stopMacTouch() {
+        guard macTouchActive else { return }
+        macTouchActive = false
+        setupAutoPausedUntil = Date()
+        touchActing = false
+        let willContinue = setupActive || setupNeedsYou
+        touchElements = []
+        touchSourceLine = ""
+        touchStepLine = ""
+        touchRevision += 1
+        if willContinue {
+            add(.agent, .status, "Mac touch is off. Automatic setup clicks will continue.")
+        } else {
+            add(.agent, .status, "Mac touch is off.")
+        }
+    }
+
+    /// Reads the Mac again from the live source and, when asked, speaks the new line.
+    func refreshMacTouch(announce announceLine: Bool) async {
+        guard macTouchActive, !touchRefreshing else { return }
+        guard vmState == 1 else {
+            touchSourceLine = "The Mac is not running."
+            touchStepLine = ""
+            if !touchElements.isEmpty { touchElements = [] }
+            touchRevision += 1
+            if announceLine { announce(touchSummaryLine) }
+            return
+        }
+        touchRefreshing = true
+        defer { touchRefreshing = false }
+        let width = setupDisplayWidth, height = setupDisplayHeight
+        var newElements: [TouchElement] = []
+        var newSource = ""
+        var newStep = ""
+        var usedAX = false
+        // Logged in and the helper runs: read the Mac accessibility tree through the agent.
+        if agentReady {
+            if let ax = await requestAXTree() {
+                guard macTouchActive, !Task.isCancelled else { return }
+                if ax.error == nil {
+                    newElements = ax.elements
+                    newSource = "Reading the Mac elements."
+                    usedAX = true
+                } else if ax.error == "not_trusted" {
+                    newSource = "Reading the Mac as text. Accessibility is off in the Mac."
+                } else {
+                    newSource = "Reading the Mac as text."
+                }
+            }
+        }
+        if !usedAX, macTouchActive {
+            // Before login (Setup Assistant), or when the tree is not available: Vision text reader.
+            let screen = await Task.detached(priority: .utility) {
+                VibeSetup.readScreen(displayWidth: width, displayHeight: height)
+            }.value
+            guard !Task.isCancelled, macTouchActive else { return }
+            newElements = VibeTouch.elements(from: screen, displayWidth: width, displayHeight: height)
+            newStep = screen?.spoken ?? ""
+            if newSource.isEmpty {
+                newSource = screen != nil ? "Reading the Mac as text. Setup is running." : "Reading the Mac as text."
+            }
+        }
+        let elementsChanged = newElements != touchElements
+        if elementsChanged { touchElements = newElements }
+        let lineChanged = newSource != touchSourceLine || newStep != touchStepLine
+        touchSourceLine = newSource
+        touchStepLine = newStep
+        if elementsChanged || lineChanged { touchRevision += 1 }
+        if announceLine { announce(touchSummaryLine) }
+    }
+
+    /// Sends an `ax` job to the guest helper and waits up to 4 seconds for the elements event.
+    private func requestAXTree() async -> VibeTouch.AXResult? {
+        guard agentReady, axJobId == nil, !busy, activeJobId == nil else { return nil }
+        let id = UUID().uuidString
+        let job: [String: Any] = ["id": id, "mode": "ax", "prompt": "", "workspace": "Henge"]
+        guard let data = try? JSONSerialization.data(withJSONObject: job),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        let queued = json.withCString { hv_vibe_put_job($0) }
+        guard queued == 0 else { return nil }
+        axJobId = id
+        let answer: [String: Any]? = await withCheckedContinuation { (continuation: CheckedContinuation<[String: Any]?, Never>) in
+            axContinuation = continuation
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard let self, self.axJobId == id else { return }
+                self.resumeAX(nil)
+            }
+        }
+        guard let answer else { return nil }
+        return VibeTouch.parseAX(answer, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+    }
+
+    /// One double-tap on an element: one click at the element's own place, then read again and
+    /// speak the new line. Pointer movement stays silent.
+    func macTouchTap(_ element: TouchElement) {
+        setupAutoPausedUntil = .distantFuture
+        Task { @MainActor in
+            guard vmState == 1 else {
+                announce("The Mac is not running.")
+                return
+            }
+            guard !touchActing else { return }
+            touchActing = true
+            await VibeSetup.click(point: element.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            await refreshMacTouch(announce: true)
+            touchActing = false
+        }
+    }
+
+    func macTouchReadAgain() {
+        setupAutoPausedUntil = .distantFuture
+        Task { @MainActor in
+            guard vmState == 1 else {
+                announce("The Mac is not running.")
+                return
+            }
+            await refreshMacTouch(announce: true)
+        }
+    }
+
+    /// Presses Return in the Mac, then reads again.
+    func macTouchNext() {
+        setupAutoPausedUntil = .distantFuture
+        Task { @MainActor in
+            guard vmState == 1 else {
+                announce("The Mac is not running.")
+                return
+            }
+            guard !touchActing else { return }
+            touchActing = true
+            Keys.press(28)
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            await refreshMacTouch(announce: true)
+            touchActing = false
+        }
+    }
+
+    /// Clicks the Back button: from the current list, or from the Vision reader in setup.
+    func macTouchBack() {
+        setupAutoPausedUntil = .distantFuture
+        Task { @MainActor in
+            guard vmState == 1 else {
+                announce("The Mac is not running.")
+                return
+            }
+            guard !touchActing else { return }
+            func isBack(_ element: TouchElement) -> Bool {
+                let label = element.label.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " <>‹›.-–—…"))
+                return element.actionable && (label == "back" || label == "go back")
+            }
+            touchActing = true
+            if let back = touchElements.first(where: isBack) {
+                await VibeSetup.click(point: back.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                await refreshMacTouch(announce: true)
+                touchActing = false
+                return
+            }
+            let width = setupDisplayWidth, height = setupDisplayHeight
+            let screen = await Task.detached(priority: .utility) {
+                VibeSetup.readScreen(displayWidth: width, displayHeight: height)
+            }.value
+            if let item = screen?.back {
+                await VibeSetup.click(item, displayWidth: width, displayHeight: height)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                await refreshMacTouch(announce: true)
+            } else {
+                announce("There is no Back button on this screen.")
+            }
+            touchActing = false
         }
     }
 }

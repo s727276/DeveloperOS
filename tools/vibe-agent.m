@@ -4,6 +4,7 @@
 // drop folder), and posts short progress events back. Nothing is stored on disk here except command
 // output in the system temporary folder (removed at once).
 #import <Foundation/Foundation.h>
+#import <ApplicationServices/ApplicationServices.h>
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -15,7 +16,7 @@
 
 static NSString *const kShareHost = @"10.0.2.4";
 static NSString *const kVibeBase = @"/.henge/vibe";
-static const NSUInteger kEventTextMax = 3500;
+static const NSUInteger kEventTextMax = 16000;
 static const NSUInteger kModelTextMax = 12000;
 
 static NSString *clip(NSString *s, NSUInteger max) {
@@ -441,6 +442,168 @@ static void runApplePlan(NSString *jobId, id rawSteps, NSString *summary, NSStri
     postEvent(jobId, @"result", said.length ? said : @"I finished.");
 }
 
+// MARK: Mac touch: read the Mac accessibility tree
+
+static NSString *axStringAttr(AXUIElementRef el, CFStringRef attr) {
+    CFTypeRef v = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &v) != kAXErrorSuccess || !v) return nil;
+    NSString *out = nil;
+    if (CFGetTypeID(v) == CFStringGetTypeID()) out = [NSString stringWithString:(__bridge NSString *)v];
+    CFRelease(v);
+    return out;
+}
+
+static NSString *axValueAttr(AXUIElementRef el, CFStringRef attr) {
+    CFTypeRef v = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &v) != kAXErrorSuccess || !v) return nil;
+    NSString *out = nil;
+    CFTypeID t = CFGetTypeID(v);
+    if (t == CFStringGetTypeID()) out = [NSString stringWithString:(__bridge NSString *)v];
+    else if (t == CFNumberGetTypeID()) out = [NSString stringWithFormat:@"%lld", [(__bridge NSNumber *)v longLongValue]];
+    else if (t == CFBooleanGetTypeID()) out = [(__bridge NSNumber *)v boolValue] ? @"1" : @"0";
+    CFRelease(v);
+    return out;
+}
+
+static BOOL axBoolAttr(AXUIElementRef el, CFStringRef attr, BOOL fallback, BOOL *found) {
+    CFTypeRef v = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &v) != kAXErrorSuccess || !v) return fallback;
+    BOOL result = fallback;
+    CFTypeID t = CFGetTypeID(v);
+    if (t == CFBooleanGetTypeID() || t == CFNumberGetTypeID()) {
+        result = [(__bridge NSNumber *)v boolValue];
+        if (found) *found = YES;
+    }
+    CFRelease(v);
+    return result;
+}
+
+static BOOL axFrame(AXUIElementRef el, CGRect *frame) {
+    CFTypeRef pv = NULL, sv = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXPositionAttribute, &pv) != kAXErrorSuccess || !pv) return NO;
+    if (AXUIElementCopyAttributeValue(el, kAXSizeAttribute, &sv) != kAXErrorSuccess || !sv) {
+        CFRelease(pv);
+        return NO;
+    }
+    CGPoint p = CGPointZero;
+    CGSize s = CGSizeZero;
+    BOOL ok = pv && sv && CFGetTypeID(pv) == AXValueGetTypeID() && CFGetTypeID(sv) == AXValueGetTypeID()
+        && AXValueGetValue((AXValueRef)pv, (AXValueType)kAXValueCGPointType, &p)
+        && AXValueGetValue((AXValueRef)sv, (AXValueType)kAXValueCGSizeType, &s);
+    CFRelease(pv);
+    CFRelease(sv);
+    if (ok) *frame = CGRectMake(p.x, p.y, s.width, s.height);
+    return ok;
+}
+
+static NSString *axPlainRole(NSString *role) {
+    if ([role isEqualToString:@"AXButton"]) return @"button";
+    if ([role isEqualToString:@"AXLink"]) return @"link";
+    if ([role isEqualToString:@"AXStaticText"]) return @"text";
+    if ([role isEqualToString:@"AXTextField"] || [role isEqualToString:@"AXTextArea"] || [role isEqualToString:@"AXSecureTextField"]) return @"text field";
+    if ([role isEqualToString:@"AXCheckBox"] || [role isEqualToString:@"AXSwitch"]) return @"check box";
+    if ([role isEqualToString:@"AXRadioButton"]) return @"radio button";
+    if ([role isEqualToString:@"AXPopUpButton"]) return @"pop-up button";
+    if ([role isEqualToString:@"AXMenuButton"]) return @"menu button";
+    if ([role isEqualToString:@"AXMenuItem"]) return @"menu item";
+    if ([role isEqualToString:@"AXSlider"]) return @"slider";
+    if ([role isEqualToString:@"AXTab"]) return @"tab";
+    if ([role isEqualToString:@"AXRow"]) return @"row";
+    if ([role isEqualToString:@"AXHeading"]) return @"heading";
+    if ([role isEqualToString:@"AXImage"]) return @"image";
+    return nil;
+}
+
+static void axCollect(AXUIElementRef el, int depth, CGRect screen, NSMutableArray *out, int *visited) {
+    if (!el || depth > 10 || *visited > 500 || out.count >= 120) return;
+    (*visited)++;
+    NSString *role = axStringAttr(el, kAXRoleAttribute);
+    if (!role.length) return;
+    if ([role isEqualToString:@"AXMenuBar"] || [role isEqualToString:@"AXMenu"] || [role isEqualToString:@"AXApplication"]) return;
+    NSString *title = axStringAttr(el, kAXTitleAttribute);
+    NSString *desc = axStringAttr(el, kAXDescriptionAttribute);
+    NSString *value = axValueAttr(el, kAXValueAttribute);
+    NSString *placeholder = axStringAttr(el, kAXPlaceholderValueAttribute);
+    NSString *plain = axPlainRole(role);
+    BOOL enabled = axBoolAttr(el, kAXEnabledAttribute, YES, NULL);
+    CGRect frame = CGRectZero;
+    BOOL hasFrame = axFrame(el, &frame);
+    if (plain && enabled && hasFrame && frame.size.width > 1 && frame.size.height > 1 && CGRectIntersectsRect(frame, screen)) {
+        NSString *label = title.length ? title : (desc.length ? desc : placeholder);
+        if (!label.length && [role isEqualToString:@"AXStaticText"]) label = value;
+        if (!label.length && [plain isEqualToString:@"text field"]) label = @"Text field";
+        if (!label.length && ([plain isEqualToString:@"button"] || [plain isEqualToString:@"check box"] || [plain isEqualToString:@"radio button"] || [plain isEqualToString:@"pop-up button"])) label = value;
+        if (label.length) {
+            NSMutableDictionary *item = [NSMutableDictionary dictionary];
+            item[@"label"] = oneLine(label, 160);
+            item[@"role"] = plain;
+            item[@"x"] = @(frame.origin.x);
+            item[@"y"] = @(frame.origin.y);
+            item[@"w"] = @(frame.size.width);
+            item[@"h"] = @(frame.size.height);
+            if (axBoolAttr(el, kAXSelectedAttribute, NO, NULL)) item[@"selected"] = @YES;
+            BOOL checkedFound = NO;
+            BOOL checked = axBoolAttr(el, kAXValueAttribute, NO, &checkedFound);
+            if (checkedFound && [plain isEqualToString:@"check box"]) item[@"checked"] = @(checked);
+            if (value.length && value.length < 120 && ![value isEqualToString:label] && ![plain isEqualToString:@"check box"]) {
+                item[@"value"] = oneLine(value, 120);
+            }
+            [out addObject:item];
+        }
+    }
+    if (out.count >= 120) return;
+    CFTypeRef children = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, &children) == kAXErrorSuccess && children) {
+        if (CFGetTypeID(children) == CFArrayGetTypeID()) {
+            CFArrayRef array = (CFArrayRef)children;
+            CFIndex count = CFArrayGetCount(array);
+            for (CFIndex i = 0; i < count && out.count < 120; i++) {
+                AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(array, i);
+                axCollect(child, depth + 1, screen, out, visited);
+            }
+        }
+        CFRelease(children);
+    }
+}
+
+static NSString *axTreeJSON(void) {
+    NSDictionary *payload = nil;
+    if (!AXIsProcessTrusted()) {
+        payload = @{@"ok": @NO, @"error": @"not_trusted"};
+    } else {
+        CGRect screen = CGDisplayBounds(CGMainDisplayID());
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        CFTypeRef appRef = NULL;
+        NSMutableArray *elements = [NSMutableArray array];
+        NSString *appName = @"";
+        if (AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute, &appRef) == kAXErrorSuccess && appRef) {
+            AXUIElementRef app = (AXUIElementRef)appRef;
+            NSString *title = axStringAttr(app, kAXTitleAttribute);
+            if (title.length) appName = title;
+            CFTypeRef windows = NULL;
+            if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &windows) == kAXErrorSuccess && windows) {
+                if (CFGetTypeID(windows) == CFArrayGetTypeID()) {
+                    CFArrayRef array = (CFArrayRef)windows;
+                    CFIndex count = CFArrayGetCount(array);
+                    int visited = 0;
+                    for (CFIndex i = 0; i < count && elements.count < 120; i++) {
+                        AXUIElementRef window = (AXUIElementRef)CFArrayGetValueAtIndex(array, i);
+                        axCollect(window, 0, screen, elements, &visited);
+                    }
+                }
+                CFRelease(windows);
+            }
+            CFRelease(appRef);
+            payload = @{@"ok": @YES, @"app": appName, @"width": @(screen.size.width), @"height": @(screen.size.height), @"elements": elements};
+        } else {
+            payload = @{@"ok": @NO, @"error": @"no_window"};
+        }
+        CFRelease(sys);
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"{\"ok\":false,\"error\":\"encode\"}";
+}
+
 static void processJob(NSDictionary *job, NSString *home) {
     NSString *jobId = stringOrEmpty(job[@"id"]);
     if (!jobId.length) jobId = NSUUID.UUID.UUIDString;
@@ -457,6 +620,13 @@ static void processJob(NSDictionary *job, NSString *home) {
     [[NSFileManager defaultManager] createDirectoryAtPath:workspace withIntermediateDirectories:YES attributes:nil error:NULL];
     if ([mode isEqualToString:@"applePlan"]) {
         runApplePlan(jobId, job[@"plan"], stringOrEmpty(job[@"summary"]), sudoPassword, workspace);
+        return;
+    }
+    if ([mode isEqualToString:@"ax"]) {
+        // Mac touch: read the focused application's accessibility tree for the iPhone.
+        @autoreleasepool {
+            postEvent(jobId, @"elements", axTreeJSON());
+        }
         return;
     }
     if (!prompt.length) { postEvent(jobId, @"result", @"The prompt was empty."); return; }
