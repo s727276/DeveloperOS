@@ -18,7 +18,7 @@ enum VibeSetup {
         let point: CGPoint
         let isPrimary: Bool
         let isBack: Bool
-        /// Plain role for Mac touch: "button", "text field" or "text".
+        /// Plain role: "button", "text field" or "text".
         let role: String
         var actionable: Bool { role != "text" }
     }
@@ -30,7 +30,7 @@ enum VibeSetup {
         let items: [Item]
         /// Text field labels on the account screen (Full Name, Account Name, Password, Verify).
         let fields: [Item]
-        /// Every text line on the screen in reading order, for Mac touch.
+        /// Every text line on the screen in reading order, for the chat screen reader.
         let readingOrder: [Item]
 
         var choices: [Item] { items.filter { !$0.isBack } }
@@ -206,7 +206,7 @@ enum VibeSetup {
                 reading.append(item)
                 continue
             }
-            // Any other readable line (title, help text) is still an element in Mac touch.
+            // Any other readable line (title, help text) is still listed for the chat screen reader.
             let key = "text-\(reading.count)-\(cleaned)"
             reading.append(Item(id: key, label: shown, point: point, isPrimary: false, isBack: false, role: "text"))
         }

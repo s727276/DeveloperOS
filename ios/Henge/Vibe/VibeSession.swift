@@ -22,16 +22,9 @@ final class VibeSession: ObservableObject {
     @Published private(set) var errorNote: String?
     @Published private(set) var activeJobId: String?
     @Published private(set) var setupScreen: VibeSetup.Screen?
-    @Published private(set) var setupSpokenText = ""
     @Published private(set) var setupActive = false
     @Published private(set) var setupNeedsYou = false
     @Published private(set) var setupActing = false
-    @Published private(set) var macTouchActive = false
-    @Published private(set) var touchElements: [TouchElement] = []
-    @Published private(set) var touchSourceLine = ""
-    @Published private(set) var touchStepLine = ""
-    @Published private(set) var touchRevision = 0
-    @Published private(set) var touchActing = false
 
     private var activated = false
     private var wantsRunning = false
@@ -39,10 +32,14 @@ final class VibeSession: ObservableObject {
     private var bootTask: Task<Void, Never>?
     private var bootstrapTask: Task<Void, Never>?
     private var setupTask: Task<Void, Never>?
-    private var touchTask: Task<Void, Never>?
     private var axJobId: String?
     private var axContinuation: CheckedContinuation<[String: Any]?, Never>?
-    private var touchRefreshing = false
+    // The screen the chat last read, so plain words like "United States" or "Continue" can pick it.
+    private var liveScreen: MacScreenView?
+    private var screenAwaitingAnswer = false
+    private var lastScreenPosted = ""
+    private var lastScreenPostedAt = Date.distantPast
+    private var lastReadDetail = ""
     private var dropTask: Task<Void, Never>?
     private var setupDisplayWidth = 0
     private var setupDisplayHeight = 0
@@ -113,15 +110,6 @@ final class VibeSession: ObservableObject {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard let self, !Task.isCancelled else { return }
                 await self.setupTick()
-            }
-        }
-        touchTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
-                guard let self, !Task.isCancelled else { return }
-                if self.macTouchActive, self.vmState == 1, !self.touchActing, !self.touchRefreshing {
-                    await self.refreshMacTouch(announce: false)
-                }
             }
         }
         dropTask = Task { [weak self] in
@@ -333,6 +321,13 @@ final class VibeSession: ObservableObject {
             enqueue(prompt, plan: direct)
             return
         }
+        // Talk about the Mac screen in plain words: "what is on screen", "2", "United States",
+        // "Continue", "Back", "click Agree". Handled on the iPhone, with no model call and no key.
+        if handleScreenChat(prompt) {
+            runScreenInput(prompt)
+            return
+        }
+        if agentReady { screenAwaitingAnswer = false }
         switch VibeSettings.modelSource {
         case .network:
             guard VibeSettings.hasAPIKey else {
@@ -432,7 +427,7 @@ final class VibeSession: ObservableObject {
             let jobId = event["jobId"] as? String ?? ""
             let kind = event["kind"] as? String ?? "status"
             let body = (event["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            // Mac touch accessibility reads use their own job id and never appear in the chat.
+            // Screen accessibility reads use their own job id and never appear in the chat.
             if let axJobId, jobId == axJobId {
                 if kind == "elements" {
                     let parsed = body.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
@@ -603,8 +598,8 @@ final class VibeSession: ObservableObject {
                 stalledSetupNotified = true
                 bootProgress = nil
                 bootStageText = nil
-                bootNote = "The Mac is waiting at a first screen and needs a step from you. Open Setup help on the Chat tab."
-                add(.agent, .status, "The Mac is waiting at a first screen and needs a step from you. Open Setup help on the Chat tab.")
+                bootNote = "The Mac is waiting at a first screen and needs a step from you. Tell me what to click in the chat."
+                add(.agent, .status, "The Mac is waiting at a first screen and needs a step from you. Say what is on screen, and I will list what I can read.")
             }
             return
         }
@@ -674,7 +669,6 @@ final class VibeSession: ObservableObject {
 
     private func resetSetup() {
         setupScreen = nil
-        setupSpokenText = ""
         setupActive = false
         setupNeedsYou = false
         setupActing = false
@@ -683,7 +677,6 @@ final class VibeSession: ObservableObject {
     }
 
     private func setupTick() async {
-        guard !macTouchActive, !touchActing else { return }
         guard wantsRunning, vmState == 1, !agentReady, setupDisplayWidth > 0, setupDisplayHeight > 0 else { return }
         guard setupActive || setupNeedsYou || Date().timeIntervalSince(bootStartedAt) < 420 else { return }
         guard VibeBootProgress.graphicsStarted else { return }
@@ -705,42 +698,53 @@ final class VibeSession: ObservableObject {
             if setupActive || setupNeedsYou {
                 setupActive = false
                 setupNeedsYou = false
-                setupSpokenText = ""
                 setupLastStepKey = ""
             }
             return
         }
         let wasActive = setupActive
         setupActive = true
-        setupSpokenText = screen.spoken
         // The Mac waits at setup. Stop the bar: this is not 97 percent of a boot.
         if bootProgress != nil { bootProgress = nil }
         if bootStageText != nil { bootStageText = nil }
-        let baseNote = "The Mac is at setup and needs a step from you."
+        let view = VibeScreen.fromVision(screen)
+        liveScreen = view
         let key = screen.kind.rawValue + "|" + screen.choices.map(\.label).joined(separator: "|")
         if !wasActive {
             setupLastStepKey = key
             setupNeedsYou = false
-            bootNote = "\(baseNote) Open Setup help on the Chat tab."
-            add(.agent, .status, "The Mac is at setup. I will try the setup steps for you. Setup help is on the Chat tab.")
+            bootNote = "The Mac is at setup. I will try the steps for you, and you can tell me what to click."
+            postScreenText(view.shortLine, force: true)
         } else if key != setupLastStepKey {
             setupLastStepKey = key
             setupNeedsYou = false
-            bootNote = "\(baseNote) Open Setup help on the Chat tab."
-            announce(screen.spoken)
+            bootNote = "The Mac is at setup. I will try the steps for you, and you can tell me what to click."
+            postScreenText(view.shortLine, force: false)
         }
         if auto { await autoSetup(screen) }
     }
 
-    private func markSetupNeedsYou(_ line: String) {
-        bootNote = line
-        guard !setupNeedsYou else { return }
+    /// The automatic driver reached a step it cannot do alone. Post the numbered options in the
+    /// chat itself and wait for Andrew's answer.
+    private func markSetupNeedsYou(_ detail: String? = nil) {
+        bootNote = "The Mac is at setup and needs a step from you."
+        if setupNeedsYou {
+            // Already waiting for Andrew: only post again when he has not seen this screen yet.
+            if let view = liveScreen { postScreenText(view.shortLine, force: false) }
+            return
+        }
         setupNeedsYou = true
-        add(.agent, .status, line)
+        let view = setupScreen.map { VibeScreen.fromVision($0) } ?? liveScreen
+        var line = view?.shortLine ?? "The Mac is at setup and needs a step from you. I could not read the screen."
+        if let detail, !detail.isEmpty { line = detail + " " + line }
+        liveScreen = view
+        // The same short line was just posted with the screen: do not repeat it in the chat.
+        if line == lastScreenPosted, Date().timeIntervalSince(lastScreenPostedAt) < 10 { return }
+        postScreenText(line, force: true)
     }
 
     private func autoSetup(_ screen: VibeSetup.Screen) async {
-        guard !macTouchActive, Date() >= setupAutoPausedUntil, !setupActing else { return }
+        guard Date() >= setupAutoPausedUntil, !setupActing else { return }
         func exact(_ labels: [String]) -> VibeSetup.Item? {
             screen.items.first { item in
                 labels.contains(item.label.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " …<>‹›.-–—")))
@@ -750,10 +754,15 @@ final class VibeSession: ObservableObject {
         case .hello, .privacy, .location, .timezone, .siri, .screenTime, .analytics, .appearance, .unknown:
             if let primary = screen.primary, !primary.isBack { await performSetupTap(primary); return }
         case .language:
-            if let primary = screen.primary, !primary.isBack { await performSetupTap(primary); return }
+            // macOS must be English: pick English first, then Continue. No language step is left for Andrew.
             if let english = screen.items.first(where: { $0.label.lowercased().contains("english") && !$0.isBack && !$0.isPrimary }) {
-                await performSetupTap(english); return
+                await performSetupTap(english)
+                if let primary = screen.primary, !primary.isBack { await performSetupTap(primary) }
+                return
             }
+            // Do not tap Continue on a language screen unless English was found first.
+            markSetupNeedsYou("I could not find English on the language screen. Pick English so macOS stays in English.")
+            return
         case .country:
             if let us = exact(["united states", "united states of america"]) { await performSetupTap(us); return }
         case .network:
@@ -767,14 +776,14 @@ final class VibeSession: ObservableObject {
         case .account:
             let password = VibeSettings.macPassword
             guard !password.isEmpty else {
-                markSetupNeedsYou("The Mac is at setup and needs a step from you. Save your Mac password in Settings so I can create the computer account. Then open Setup help.")
+                markSetupNeedsYou("Save your Mac password in Settings so I can create the computer account, or tell me what to do.")
                 return
             }
             if await fillSetupAccount(screen, password: password) { return }
         case .ready:
             if let primary = screen.primary, !primary.isBack { await performSetupTap(primary); return }
         }
-        markSetupNeedsYou("The Mac is at setup and needs a step from you. Open Setup help on the Chat tab.")
+        markSetupNeedsYou()
     }
 
     private func performSetupTap(_ item: VibeSetup.Item) async {
@@ -821,188 +830,189 @@ final class VibeSession: ObservableObject {
         return true
     }
 
-    // MARK: Setup help buttons
+    // MARK: Talking about the Mac screen in the chat
 
-    /// Reads the Mac screen again and speaks the current setup step and its numbered choices.
-    func setupReadAgain() {
-        setupAutoPausedUntil = Date().addingTimeInterval(25)
-        Task { @MainActor in
-            guard vmState == 1 else {
-                announce("The Mac is not running.")
+    /// Decides if a typed message is about the Mac screen. Build requests still go to the agent
+    /// or the model; screen words never need a model call or a key.
+    private func handleScreenChat(_ prompt: String) -> Bool {
+        guard vmState == 1 else { return false }
+        let req = VibeScreen.request(prompt)
+        if case .ask = req { return true }
+        if !agentReady {
+            // Before login the Mac is at setup (or starting): all words are about the screen.
+            if setupActive || setupNeedsYou { return true }
+            switch req {
+            case .number, .back, .next, .click: return true
+            case .phrase(let words):
+                guard let view = liveScreen else { return false }
+                return VibeScreen.matchWords(words, in: view) != nil
+            default: return false
+            }
+        }
+        if screenAwaitingAnswer {
+            // Right after the app posted options, short answers belong to the screen.
+            switch req {
+            case .phrase(let words):
+                if let view = liveScreen, VibeScreen.matchWords(words, in: view) != nil { return true }
+                return words.split(separator: " ").count <= 2
+            default: return true
+            }
+        }
+        switch req {
+        case .ask, .number, .back, .click: return true
+        case .next:
+            guard !busy, let view = liveScreen else { return false }
+            return view.numbered.contains { $0.key == "next" || $0.key == "continue" }
+        case .phrase(let words):
+            guard !busy, let view = liveScreen else { return false }
+            return VibeScreen.matchWords(words, in: view) != nil
+        case .unknown: return false
+        }
+    }
+
+    /// Reads the Mac screen, matches Andrew's words to one option, clicks it at its own place in
+    /// the Mac, and posts the new short line in the chat. His choice holds off automatic clicks.
+    private func runScreenInput(_ prompt: String) {
+        let req = VibeScreen.request(prompt)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard self.vmState == 1 else {
+                self.add(.agent, .status, "The Mac is not running.")
                 return
             }
-            await refreshSetup(auto: false)
-            if let screen = setupScreen { announce(screen.spoken) }
-            else { announce("The Mac screen does not show Setup Assistant right now.") }
-        }
-    }
-
-    /// Clicks one numbered choice in the Mac.
-    func setupChoose(_ item: VibeSetup.Item) {
-        setupAutoPausedUntil = Date().addingTimeInterval(25)
-        Task { @MainActor in
-            guard vmState == 1 else {
-                announce("The Mac is not running.")
+            // Do not fight a click that the automatic setup driver is making right now.
+            var waited = 0
+            while self.setupActing && waited < 30 {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                waited += 1
+            }
+            // Andrew's answer wins: automatic setup clicks hold off for a short while.
+            self.setupAutoPausedUntil = Date().addingTimeInterval(30)
+            let view = await self.readLiveScreen()
+            guard let view else {
+                self.postScreenText("I could not read the Mac screen. \(self.lastReadDetail) Tell me what you see, or try again in a moment.", force: true, keepAwaiting: false)
                 return
             }
-            setupActing = true
-            await VibeSetup.click(item, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            setupActing = false
-            await refreshSetup(auto: false)
-            if let screen = setupScreen { announce(screen.spoken) }
-        }
-    }
-
-    /// Presses Return in the Mac, or clicks the main button if Return did not move on.
-    func setupNext() {
-        setupAutoPausedUntil = Date().addingTimeInterval(25)
-        Task { @MainActor in
-            guard vmState == 1 else {
-                announce("The Mac is not running.")
-                return
-            }
-            if setupScreen == nil { await refreshSetup(auto: false) }
-            let before = setupScreen.map { $0.kind.rawValue + "|" + $0.choices.map(\.label).joined(separator: "|") }
-            setupActing = true
-            Keys.press(28)
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            await refreshSetup(auto: false)
-            let after = setupScreen.map { $0.kind.rawValue + "|" + $0.choices.map(\.label).joined(separator: "|") }
-            if let screen = setupScreen, after == before, let primary = screen.primary {
-                await VibeSetup.click(primary, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                await refreshSetup(auto: false)
-            }
-            setupActing = false
-            if let screen = setupScreen { announce(screen.spoken) }
-            else { announce("The Mac screen does not show Setup Assistant right now.") }
-        }
-    }
-
-    /// Clicks the Back button on the Mac setup screen when it is on screen.
-    func setupBack() {
-        setupAutoPausedUntil = Date().addingTimeInterval(25)
-        Task { @MainActor in
-            guard vmState == 1 else {
-                announce("The Mac is not running.")
-                return
-            }
-            if setupScreen == nil { await refreshSetup(auto: false) }
-            guard let back = setupScreen?.back else {
-                announce("There is no Back button on this setup step.")
-                return
-            }
-            setupActing = true
-            await VibeSetup.click(back, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            setupActing = false
-            await refreshSetup(auto: false)
-            if let screen = setupScreen { announce(screen.spoken) }
-        }
-    }
-
-    // MARK: Mac touch: the Mac screen as a flat list of iOS accessibility elements
-
-    /// Short line for the mode: which source is live.
-    var touchAutoLine: String { "Automatic setup clicks are stopped while Mac touch is open." }
-
-    /// What the app says when touch mode reads the screen: source line plus the step or first item.
-    var touchSummaryLine: String {
-        if touchSourceLine.isEmpty { return "Mac touch is not reading the Mac yet." }
-        if !touchStepLine.isEmpty { return "\(touchSourceLine) \(touchStepLine)" }
-        if touchElements.isEmpty { return "\(touchSourceLine) No items were found." }
-        return "\(touchSourceLine) \(touchElements.count) items. First, \(touchElements[0].spokenLabel)."
-    }
-
-    /// Starts Mac touch: automatic setup clicks stop at once and the Mac screen becomes a list of
-    /// VoiceOver elements.
-    func startMacTouch() {
-        guard !macTouchActive else { return }
-        macTouchActive = true
-        setupAutoPausedUntil = .distantFuture
-        touchElements = []
-        touchSourceLine = ""
-        touchStepLine = ""
-        touchRevision += 1
-        add(.agent, .status, "Mac touch is on. Automatic setup clicks are stopped. Swipe right for the next item, then double-tap to choose it.")
-        Task { @MainActor in await refreshMacTouch(announce: false) }
-    }
-
-    /// Stops Mac touch and says what happens next.
-    func stopMacTouch() {
-        guard macTouchActive else { return }
-        macTouchActive = false
-        setupAutoPausedUntil = Date()
-        touchActing = false
-        let willContinue = setupActive || setupNeedsYou
-        touchElements = []
-        touchSourceLine = ""
-        touchStepLine = ""
-        touchRevision += 1
-        if willContinue {
-            add(.agent, .status, "Mac touch is off. Automatic setup clicks will continue.")
-        } else {
-            add(.agent, .status, "Mac touch is off.")
-        }
-    }
-
-    /// Reads the Mac again from the live source and, when asked, speaks the new line.
-    func refreshMacTouch(announce announceLine: Bool) async {
-        guard macTouchActive, !touchRefreshing else { return }
-        guard vmState == 1 else {
-            touchSourceLine = "The Mac is not running."
-            touchStepLine = ""
-            if !touchElements.isEmpty { touchElements = [] }
-            touchRevision += 1
-            if announceLine { announce(touchSummaryLine) }
-            return
-        }
-        touchRefreshing = true
-        defer { touchRefreshing = false }
-        let width = setupDisplayWidth, height = setupDisplayHeight
-        var newElements: [TouchElement] = []
-        var newSource = ""
-        var newStep = ""
-        var usedAX = false
-        // Logged in and the helper runs: read the Mac accessibility tree through the agent.
-        if agentReady {
-            if let ax = await requestAXTree() {
-                guard macTouchActive, !Task.isCancelled else { return }
-                if ax.error == nil {
-                    newElements = ax.elements
-                    newSource = "Reading the Mac elements."
-                    usedAX = true
-                } else if ax.error == "not_trusted" {
-                    newSource = "Reading the Mac as text. Accessibility is off in the Mac."
+            self.liveScreen = view
+            switch VibeScreen.resolve(prompt, in: view) {
+            case .ask:
+                self.postScreenText(view.fullLine, force: true)
+            case .item(let item):
+                await self.actOnScreenItem(item)
+            case .pressReturn:
+                await self.pressReturnOnScreen()
+            case .none:
+                if req == .back {
+                    self.postScreenText("The Mac screen has no Back button. " + view.shortLine, force: true)
                 } else {
-                    newSource = "Reading the Mac as text."
+                    self.postScreenUnmatched(prompt, view: view)
                 }
             }
         }
-        if !usedAX, macTouchActive {
-            // Before login (Setup Assistant), or when the tree is not available: Vision text reader.
-            let screen = await Task.detached(priority: .utility) {
-                VibeSetup.readScreen(displayWidth: width, displayHeight: height)
-            }.value
-            guard !Task.isCancelled, macTouchActive else { return }
-            newElements = VibeTouch.elements(from: screen, displayWidth: width, displayHeight: height)
-            newStep = screen?.spoken ?? ""
-            if newSource.isEmpty {
-                newSource = screen != nil ? "Reading the Mac as text. Setup is running." : "Reading the Mac as text."
+    }
+
+    /// One click at the item's own place in the Mac, then read again and post the new line.
+    private func actOnScreenItem(_ item: MacScreenItem) async {
+        guard vmState == 1 else {
+            add(.agent, .status, "The Mac is not running.")
+            return
+        }
+        setupAutoPausedUntil = Date().addingTimeInterval(30)
+        setupActing = true
+        await VibeSetup.click(point: item.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        let after = await readLiveScreen()
+        setupActing = false
+        if let after {
+            liveScreen = after
+            postScreenText(after.shortLine, force: true)
+        } else {
+            postScreenText("I clicked \(item.label), but I cannot read the Mac screen now. \(lastReadDetail) Tell me what to do next.", force: true, keepAwaiting: false)
+        }
+    }
+
+    /// Presses Return in the Mac for "next" or "continue" when there is no button to click.
+    private func pressReturnOnScreen() async {
+        setupAutoPausedUntil = Date().addingTimeInterval(30)
+        setupActing = true
+        Keys.press(28)
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        let after = await readLiveScreen()
+        setupActing = false
+        if let after {
+            liveScreen = after
+            postScreenText(after.shortLine, force: true)
+        } else {
+            postScreenText("I pressed Return in the Mac, but I cannot read the Mac screen now. \(lastReadDetail) Tell me what to do next.", force: true, keepAwaiting: false)
+        }
+    }
+
+    private func postScreenUnmatched(_ prompt: String, view: MacScreenView) {
+        let picks = view.numbered.prefix(12).enumerated().map { "\($0.offset + 1), \($0.element.spokenLabel)" }.joined(separator: ". ")
+        var line = "I could not match \"\(prompt)\" to anything on the Mac screen. \(view.intro) "
+        if !picks.isEmpty {
+            line += "Options: \(picks)."
+        } else {
+            let labels = view.lines.filter { !$0.label.isEmpty }.prefix(8).map { $0.label }
+            line += labels.isEmpty ? "I found no text or options." : "I can read: \(labels.joined(separator: ", "))."
+        }
+        line += " Say a number or a word from that list."
+        postScreenText(line, force: true)
+    }
+
+    /// Posts a screen line in the chat. The message bubble also speaks it through VoiceOver.
+    private func postScreenText(_ line: String, force: Bool = true, keepAwaiting: Bool = true) {
+        let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if !force, clean == lastScreenPosted, Date().timeIntervalSince(lastScreenPostedAt) < 10 { return }
+        lastScreenPosted = clean
+        lastScreenPostedAt = Date()
+        screenAwaitingAnswer = keepAwaiting
+        add(.agent, .status, clean)
+    }
+
+    /// Reads the Mac screen once. After login with the helper running it uses the Mac
+    /// accessibility tree through the agent. Before login it uses the Vision text reader.
+    private func readLiveScreen() async -> MacScreenView? {
+        let width = setupDisplayWidth, height = setupDisplayHeight
+        guard vmState == 1, width > 0, height > 0 else {
+            lastReadDetail = "The Mac is not running."
+            return nil
+        }
+        var note = ""
+        if agentReady {
+            if let ax = await requestAXTree() {
+                guard vmState == 1 else { lastReadDetail = "The Mac stopped."; return nil }
+                if let view = ax.view {
+                    lastReadDetail = ""
+                    return view
+                }
+                if ax.error == "not_trusted" {
+                    note = "Accessibility is off in the Mac, and the text reader found nothing."
+                } else if ax.error == "no_window" {
+                    note = "No Mac window has focus, and the text reader found nothing."
+                } else {
+                    note = "The Mac accessibility tree could not be read, and the text reader found nothing."
+                }
+            } else if busy || activeJobId != nil {
+                note = "The Mac is busy with another task, and the text reader found nothing."
+            } else {
+                note = "The Mac agent did not answer, and the text reader found nothing."
             }
         }
-        let elementsChanged = newElements != touchElements
-        if elementsChanged { touchElements = newElements }
-        let lineChanged = newSource != touchSourceLine || newStep != touchStepLine
-        touchSourceLine = newSource
-        touchStepLine = newStep
-        if elementsChanged || lineChanged { touchRevision += 1 }
-        if announceLine { announce(touchSummaryLine) }
+        let screen = await Task.detached(priority: .utility) {
+            VibeSetup.readScreen(displayWidth: width, displayHeight: height)
+        }.value
+        if let screen {
+            lastReadDetail = ""
+            return VibeScreen.fromVision(screen)
+        }
+        lastReadDetail = note.isEmpty ? "I found no readable text on the screen." : note
+        return nil
     }
 
     /// Sends an `ax` job to the guest helper and waits up to 4 seconds for the elements event.
-    private func requestAXTree() async -> VibeTouch.AXResult? {
+    private func requestAXTree() async -> VibeScreen.AXAnswer? {
         guard agentReady, axJobId == nil, !busy, activeJobId == nil else { return nil }
         let id = UUID().uuidString
         let job: [String: Any] = ["id": id, "mode": "ax", "prompt": "", "workspace": "Henge"]
@@ -1020,88 +1030,6 @@ final class VibeSession: ObservableObject {
             }
         }
         guard let answer else { return nil }
-        return VibeTouch.parseAX(answer, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
-    }
-
-    /// One double-tap on an element: one click at the element's own place, then read again and
-    /// speak the new line. Pointer movement stays silent.
-    func macTouchTap(_ element: TouchElement) {
-        setupAutoPausedUntil = .distantFuture
-        Task { @MainActor in
-            guard vmState == 1 else {
-                announce("The Mac is not running.")
-                return
-            }
-            guard !touchActing else { return }
-            touchActing = true
-            await VibeSetup.click(point: element.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            await refreshMacTouch(announce: true)
-            touchActing = false
-        }
-    }
-
-    func macTouchReadAgain() {
-        setupAutoPausedUntil = .distantFuture
-        Task { @MainActor in
-            guard vmState == 1 else {
-                announce("The Mac is not running.")
-                return
-            }
-            await refreshMacTouch(announce: true)
-        }
-    }
-
-    /// Presses Return in the Mac, then reads again.
-    func macTouchNext() {
-        setupAutoPausedUntil = .distantFuture
-        Task { @MainActor in
-            guard vmState == 1 else {
-                announce("The Mac is not running.")
-                return
-            }
-            guard !touchActing else { return }
-            touchActing = true
-            Keys.press(28)
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            await refreshMacTouch(announce: true)
-            touchActing = false
-        }
-    }
-
-    /// Clicks the Back button: from the current list, or from the Vision reader in setup.
-    func macTouchBack() {
-        setupAutoPausedUntil = .distantFuture
-        Task { @MainActor in
-            guard vmState == 1 else {
-                announce("The Mac is not running.")
-                return
-            }
-            guard !touchActing else { return }
-            func isBack(_ element: TouchElement) -> Bool {
-                let label = element.label.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " <>‹›.-–—…"))
-                return element.actionable && (label == "back" || label == "go back")
-            }
-            touchActing = true
-            if let back = touchElements.first(where: isBack) {
-                await VibeSetup.click(point: back.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                await refreshMacTouch(announce: true)
-                touchActing = false
-                return
-            }
-            let width = setupDisplayWidth, height = setupDisplayHeight
-            let screen = await Task.detached(priority: .utility) {
-                VibeSetup.readScreen(displayWidth: width, displayHeight: height)
-            }.value
-            if let item = screen?.back {
-                await VibeSetup.click(item, displayWidth: width, displayHeight: height)
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                await refreshMacTouch(announce: true)
-            } else {
-                announce("There is no Back button on this screen.")
-            }
-            touchActing = false
-        }
+        return VibeScreen.parseAX(answer, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
     }
 }
