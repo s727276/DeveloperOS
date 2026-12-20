@@ -1,0 +1,293 @@
+import SwiftUI
+
+/// The one screen that matters: a VoiceOver-first chat with the hidden Mac's agent.
+struct ChatView: View {
+    @ObservedObject var session: VibeSession
+    @ObservedObject private var jit = JITCoordinator.shared
+    @State private var draft = ""
+    @State private var showInstall = false
+    @FocusState private var inputFocused: Bool
+
+    private let quickPrompts = ["Install Homebrew", "Build a tip calculator for iPhone", "Make a notes app for iPhone"]
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Desk.page.ignoresSafeArea()
+                VStack(spacing: 0) {
+                    statusCard
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .padding(.bottom, 8)
+                    conversation
+                    composer
+                }
+            }
+            .navigationTitle("HengeVibe")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Desk.tabBar, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .sheet(isPresented: $showInstall) { InstallView() }
+        }
+    }
+
+    // MARK: Status
+
+    @ViewBuilder private var statusCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 14, height: 14)
+                    .padding(.top, 6)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(session.macStatusText)
+                        .font(.headline)
+                        .foregroundStyle(Desk.text)
+                    Text(session.macStatusDetail)
+                        .font(.subheadline)
+                        .foregroundStyle(Desk.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Mac status. \(session.macStatusText). \(session.macStatusDetail)")
+
+            if let error = session.errorNote {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Problem. \(error)")
+            }
+
+            statusActions
+        }
+        .padding(15)
+        .background(Desk.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
+    }
+
+    private var statusColor: Color {
+        if !session.jitReady { return Desk.warn }
+        if !session.hasMachine { return Desk.warn }
+        return session.agentReady ? Desk.good : Desk.accentLight
+    }
+
+    @ViewBuilder private var statusActions: some View {
+        if !session.jitReady {
+            Button("Turn On JIT") { jit.enable() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .accessibilityHint("Opens the JIT setup screen. The Mac needs JIT to run.")
+        } else if !session.hasMachine {
+            Button("Install macOS") { showInstall = true }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .accessibilityHint("Opens the macOS installer. This is a large download.")
+        } else if !session.agentReady {
+            HStack(spacing: 10) {
+                if session.vmState == 0 || session.vmState == 2 {
+                    Button("Start Mac") { session.startMac() }
+                        .buttonStyle(VibeButtonStyle(compact: true))
+                        .accessibilityHint("Starts the hidden Mac.")
+                } else {
+                    Button("Wake Mac helper") { session.wakeAgent() }
+                        .buttonStyle(VibeButtonStyle(compact: true))
+                        .accessibilityHint("Tries again to install or wake the helper inside the Mac.")
+                    Button("Stop Mac") { session.stopMac() }
+                        .buttonStyle(VibeButtonStyle(compact: true))
+                        .accessibilityHint("Stops the hidden Mac.")
+                }
+            }
+        }
+    }
+
+    // MARK: Conversation
+
+    private var conversation: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if session.messages.count <= 1 {
+                        quickStart
+                    }
+                    ForEach(session.messages) { message in
+                        MessageBubble(message: message)
+                    }
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: session.messages.count) { _ in
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+        }
+    }
+
+    private var quickStart: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("What should we build?")
+                .font(.title2.weight(.bold))
+                .foregroundStyle(Desk.text)
+            Text("Tap a suggestion, or type your own prompt below.")
+                .font(.body)
+                .foregroundStyle(Desk.dim)
+            ForEach(quickPrompts, id: \.self) { prompt in
+                Button {
+                    session.send(prompt)
+                } label: {
+                    HStack {
+                        Text(prompt).font(.body.weight(.semibold)).multilineTextAlignment(.leading)
+                        Spacer()
+                        Image(systemName: "arrow.up.right").accessibilityHidden(true)
+                    }
+                }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .accessibilityLabel("Try this prompt: \(prompt)")
+            }
+        }
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
+    // MARK: Composer
+
+    private var composer: some View {
+        VStack(spacing: 8) {
+            if session.busy {
+                HStack(spacing: 10) {
+                    ProgressView().tint(Desk.accentLight)
+                    Text("The agent is working.")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Desk.text)
+                    Spacer()
+                    Button("Stop") { session.stopCurrentTask() }
+                        .buttonStyle(VibeButtonStyle(compact: true))
+                        .frame(width: 120)
+                        .accessibilityLabel("Stop the current task")
+                }
+            }
+            HStack(alignment: .bottom, spacing: 10) {
+                TextField("Tell the agent what to build", text: $draft, axis: .vertical)
+                    .lineLimit(1...5)
+                    .font(.title3)
+                    .foregroundStyle(Desk.text)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(Desk.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Desk.hairline, lineWidth: 1))
+                    .focused($inputFocused)
+                    .submitLabel(.send)
+                    .onSubmit { sendDraft() }
+                    .accessibilityLabel("Prompt")
+                    .accessibilityHint("Type or dictate what you want the agent to build or install.")
+                Button(action: sendDraft) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(canSendDraft ? Color.white : Desk.dim)
+                        .frame(width: 56, height: 56)
+                        .background(canSendDraft ? Desk.accent : Desk.raised, in: Circle())
+                }
+                .disabled(!canSendDraft)
+                .accessibilityLabel("Send prompt")
+                .accessibilityHint(canSendDraft ? "Sends your prompt to the agent." : "Type a prompt first, or wait for the current task to finish.")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
+        .background(Desk.tabBar.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) { Rectangle().fill(Desk.hairline).frame(height: 0.5) }
+    }
+
+    private var canSendDraft: Bool {
+        session.canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func sendDraft() {
+        guard canSendDraft else { return }
+        let text = draft
+        draft = ""
+        session.send(text)
+    }
+}
+
+private struct MessageBubble: View {
+    let message: VibeMessage
+
+    var body: some View {
+        HStack {
+            if message.role == .user { Spacer(minLength: 36) }
+            bubble
+            if message.role == .agent { Spacer(minLength: 18) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(message.spokenLabel)
+    }
+
+    @ViewBuilder private var bubble: some View {
+        if message.role == .user {
+            Text(message.text)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(Desk.accent, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                if message.kind == .command || message.kind == .output {
+                    Text(message.kind == .command ? "COMMAND" : "OUTPUT")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Desk.faint)
+                }
+                Text(shownText)
+                    .font(font)
+                    .foregroundStyle(color)
+                    .multilineTextAlignment(.leading)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 15)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Desk.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(border, lineWidth: 1))
+        }
+    }
+
+    private var shownText: String {
+        if message.kind == .output, message.text.count > 1200 {
+            return String(message.text.prefix(1200)) + "\n... cut here ..."
+        }
+        return message.text
+    }
+
+    private var font: Font {
+        switch message.kind {
+        case .command: return .callout.monospaced()
+        case .output: return .footnote.monospaced()
+        case .error: return .body
+        default: return .title3
+        }
+    }
+
+    private var color: Color {
+        switch message.kind {
+        case .error: return Desk.bad
+        case .command, .output: return Desk.dim
+        default: return Desk.text
+        }
+    }
+
+    private var border: Color {
+        switch message.kind {
+        case .result: return Desk.accent.opacity(0.7)
+        case .error: return Desk.bad.opacity(0.6)
+        default: return Desk.hairline
+        }
+    }
+}
