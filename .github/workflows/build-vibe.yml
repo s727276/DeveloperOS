@@ -1,8 +1,8 @@
-# Builds the unsigned HengeVibe.ipa on a GitHub-hosted macOS runner. No Mac needed.
-# Manual run: Actions > Build HengeVibe IPA > Run workflow. The IPA artifact is unsigned
+# Builds the unsigned DeveloperOS.ipa on a GitHub-hosted macOS runner. No Mac needed.
+# Manual run: Actions > Build Developer OS IPA > Run workflow. The IPA artifact is unsigned
 # (ad-hoc signed inside out with the free-Apple-ID entitlements, then zipped as Payload/).
 # Your sideloader (Red Store, SideStore, AltStore) re-signs it with your own free Apple ID.
-name: Build HengeVibe IPA
+name: Build Developer OS IPA
 
 on:
   workflow_dispatch: {}
@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 120
 
     steps:
-      - name: Check out HengeVibe (this fork)
+      - name: Check out Developer OS (this fork)
         uses: actions/checkout@v4
         with:
           path: Henge
@@ -69,7 +69,7 @@ jobs:
         working-directory: Husk
         run: bash scripts/build_rppairing_ios.sh
 
-      - name: Copy prebuilt deps into HengeVibe
+      - name: Copy prebuilt deps into Developer OS
         working-directory: Henge
         run: zsh ios/scripts/fetch_deps.sh
 
@@ -81,7 +81,7 @@ jobs:
         working-directory: Henge
         run: make ios-lib build/henge-agent.gz
 
-      - name: Package HengeVibe.ipa (unsigned, free-team entitlements)
+      - name: Package DeveloperOS.ipa (unsigned, free-team entitlements)
         working-directory: Henge
         run: zsh ios/scripts/package_ipa.sh
 
@@ -107,10 +107,10 @@ jobs:
           path: build-errors.txt
           if-no-files-found: error
 
-      - name: Upload HengeVibe.ipa
+      - name: Upload DeveloperOS.ipa
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: HengeVibe-ipa-${{ github.sha }}
-          path: /Users/runner/Desktop/HengeVibe.ipa
+          name: DeveloperOS-ipa-${{ github.sha }}
+          path: /Users/runner/Desktop/DeveloperOS.ipa
           if-no-files-found: error
