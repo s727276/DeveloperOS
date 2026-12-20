@@ -8,6 +8,7 @@ jobs:
   attach:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Download build artifact
         env:
           GH_TOKEN: ${{ github.token }}
@@ -15,9 +16,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist/art
           curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/s727276/DeveloperOS/actions/artifacts/17392837799/zip -o dist/art.zip
-          ls -l dist/art.zip
           unzip -o dist/art.zip -d dist/art
-          find dist/art -type f -ls
           cp dist/art/DeveloperOS.ipa dist/DeveloperOS-1.1.5-unsigned.ipa
           sha256sum dist/DeveloperOS-1.1.5-unsigned.ipa
       - name: Upload asset
