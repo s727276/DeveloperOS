@@ -1,0 +1,42 @@
+name: Release Developer OS
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        required: true
+      tag:
+        required: true
+      asset_name:
+        required: true
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download IPA artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ART="DeveloperOS-ipa-95d3194fe5165ef6bede639846a9f2c254f3f687"
+          gh run download "${{ inputs.run_id }}" -R "${{ github.repository }}" -n "$ART" -D dist
+          find dist -maxdepth 3 -type f -ls
+          IPA="$(find dist -name '*.ipa' | head -1)"
+          test -n "$IPA"
+          cp "$IPA" "dist/upload.ipa"
+          ls -lh dist/upload.ipa
+          sha256sum dist/upload.ipa
+      - name: Create release and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          ASSET="${{ inputs.asset_name }}"
+          if ! gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "${{ github.repository }}" --target main --title "Developer OS 1.1.0" --notes "First Developer OS build. Unsigned IPA for Red Store, SideStore or AltStore."
+          fi
+          gh release upload "$TAG" "dist/upload.ipa#$ASSET" -R "${{ github.repository }}" --clobber
+          gh release view "$TAG" -R "${{ github.repository }}" --json url,assets
