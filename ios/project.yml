@@ -113,7 +113,7 @@ targets:
         script: |
           set -e
           cd "$SRCROOT/.."
-          make ios-lib build/henge-agent.gz build/tl-samples.dmg
+          env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET -u TOOLCHAINS make ios-lib build/henge-agent.gz build/tl-samples.dmg
           ./tools/build_ios_restore.sh
         basedOnDependencyAnalysis: false
       - name: Build the Vibe guest agent
