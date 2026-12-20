@@ -1,99 +1,47 @@
-<p align="center">
-  <img src="docs/icon.png" width="120" height="120" alt="Henge">
-</p>
+# HengeVibe
 
-<h1 align="center">Henge</h1>
+A VoiceOver-first "vibe coding" app for iPhone, forked from [Henge](https://github.com/Leviidev/Henge) by Leviidev under GPL-2.0-or-later.
 
-<p align="center">macOS on your iPhone and iPad.</p>
+You type or dictate a prompt. An agent running inside a hidden macOS virtual Mac does the work: it runs shell commands, installs tools, writes code and builds things. You never see or touch the Mac desktop. Results and unsigned IPA files appear in the shared folder, visible in the app's Projects tab and in the iOS Files app under **On My iPhone › HengeVibe › Shared**.
 
-<p align="center">
-  <a href="#install">Install</a>
-  ·
-  <a href="docs/architecture.md">How it works</a>
-  ·
-  <a href="https://itslevii.dev">Website</a>
-  ·
-  <a href="https://github.com/Leviidev/Henge/releases">Releases</a>
-</p>
+Henge's emulator engine, JIT setup (StikDebug, StikJIT, built-in helper and the other Henge methods) and macOS install flow are kept. HengeVibe only replaces the user-facing screens with a chat, a file browser and voice-friendly settings.
 
-<p align="center">
-  <a href="https://github.com/Leviidev/Henge/releases"><img src="https://img.shields.io/github/downloads/Leviidev/Henge/total?style=flat-square&color=2E6BFF&labelColor=111111" alt="Downloads"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/Leviidev/Henge?style=flat-square&color=2E6BFF&labelColor=111111" alt="GPL-2.0-or-later"></a>
-</p>
+## What is in version 1
 
-Download macOS, install it on the device, and use it.
+- **Chat tab** — VoiceOver-labelled prompt box, Send and Stop buttons, short plain progress messages spoken as they arrive, quick-start prompts.
+- **Projects tab** — browses `Documents/Shared` (the same folder macOS mounts as `~/Henge`), with Share buttons for files and a button that opens the Files app.
+- **Settings tab** — model endpoint URL, model name and API key (keychain only), optional Mac login password (keychain only), JIT setup, macOS installer, and About.
+- **Hidden Mac** — no display layer is attached to the engine, so the Mac draws into its own frame buffer only. The app starts it when JIT is active and a Mac is installed.
+- **Guest agent** — `tools/vibe-agent.m`, a small Objective-C program installed as LaunchAgent `com.hengevibe.agent`. It calls an OpenAI-compatible Chat Completions endpoint over the internet from inside the Mac and runs `run_shell` and `finish` tools.
+- **Transport** — the phone's existing in-process WebDAV/share server (`host/share.c`, reachable by the guest at `http://10.0.2.4/.henge/...`) now also carries a polling job queue and an event ring. No TCP port is open. See [docs/vibe.md](docs/vibe.md).
 
-- **Own emulator** — iOS gives apps no hypervisor, so Henge runs the Mac's arm64 code through its own JIT, with its own MMU and devices. It doesn't use QEMU or Virtualization.framework.
-- **Installs on the device** — Henge downloads Apple's restore image and restores it the way a Mac does. No Mac needed, and nothing is decrypted or patched.
-- **Graphics** — macOS draws through a virtual GPU, and Henge replays its commands with Metal. Safari and Electron apps like Discord draw on it.
-- **Touch** — The screen is a Magic Trackpad 2: two fingers to scroll, and the Mac's own gestures work on it — three-finger swipes for Spaces and Mission Control and more. The volume buttons are its buttons: up clicks, down right-clicks, hold to drag. Esc, Tab, Control, Option and Command sit above the keyboard.
-- **Keyboard and mouse** — On iPad, a Magic Keyboard or a Bluetooth keyboard and mouse drive the Mac directly.
-- **External display** — During a Mac session, connect a display with a video-capable USB-C cable or a USB-C/HDMI dock. The mode activates automatically: the monitor shows the Mac, while the iPhone or iPad keeps its trackpad and keyboard controls. Disconnect to return the image to the device. The existing guest resolution is preserved. On iOS 17–26 the same happens through an older iOS route, not yet tried on hardware; outside a Mac session the display mirrors the device. USB-C video is user-confirmed on an iPhone 17 Pro running iOS 27 (development build 0.1/2).
-- **Sharing** — Copy and paste between macOS and the device, and a shared folder that shows up in Files and on the Mac.
-- **Fits the screen** — On iPad, a new Mac gets a screen the shape of the iPad's, so there are no black bars.
+## Install and first run
 
-On an iPhone 17 Pro, macOS reaches the lock screen in about 15 seconds. Discord installs, opens in about 15 seconds, logs in and sends messages.
+1. Download `HengeVibe-1.0.0-unsigned.ipa` from [Releases](https://github.com/s727276/HengeVibe/releases). It is unsigned (ad-hoc signed inside out, no fake signatures) and has no signing service. Sign it with your own free Apple ID using Red Store, SideStore, AltStore, Impactor or a similar sideloader.
+2. HengeVibe keeps Henge's bundle identifier `com.henge.app` on purpose. Installed over Henge, it keeps an already set-up Mac and its disk. The home screen name is **HengeVibe**.
+3. Open the app. If JIT is off, turn it on from the status card or Settings. HengeVibe uses Henge's JIT setup path.
+4. If you do not already have a Mac, install macOS from Settings. The installer and the engine are Henge's.
+5. For an already set-up Mac that stops at the login window, save the Mac login password in Settings so the helper can sign in and install itself. If the Mac is already logged in on its desktop, the app opens Terminal through Spotlight and installs the helper automatically.
+6. In Settings, enter an OpenAI-compatible endpoint, model name and API key. The key is stored in the iPhone keychain, not in a file or chat history. It is sent only to the Mac helper inside the job while a task runs.
+7. Go back to Chat, send a prompt, and wait for short spoken updates. Ask for an unsigned IPA or a project and look in the Projects tab or Files.
 
-## Install
+## Known limits in version 1
 
-Sideload `Henge.ipa` from [Releases](https://github.com/Leviidev/Henge/releases) with SideStore or AltStore, or install `Henge.tipa` with TrollStore or TrollStore Lite. To get updates in SideStore or AltStore, add Henge's source, `https://raw.githubusercontent.com/Leviidev/Henge/main/repo.json`, or `https://itslevii.dev/repo.json` for all of Leviidev's apps. iOS or iPadOS 17 or later, on an A14 or M1 chip or newer. So far it's tested only on an iPhone 17 Pro: iPad support is new and hasn't run on a real iPad yet.
+- **Fresh macOS Setup Assistant is not usable blind in this version.** Henge's screen is hidden and the auto-bootstrap assumes a Mac that is already set up, or at least past Setup Assistant. A Mac set up earlier in Henge and kept by installing over Henge works best. Completing Apple's first-run Setup Assistant without sight is not solved here.
+- **The helper install is automatic but not guaranteed.** It uses keyboard injection: optional saved password at the login window once, then Spotlight, Terminal and `curl` commands. If it misses, tap **Wake Mac helper** in the app. The keyboard layout of the Mac should be U.S.
+- **Model calls need a network connection.** A fully on-device language model is not practical in version 1 because the Mac VM already takes 4–8 GB of the phone's 12 GB. The model is called over HTTPS (or plain HTTP for a local endpoint) from inside the Mac.
+- **No signing.** The app does not sign IPAs and has no signing server. The agent is told to produce unsigned output. Signing happens on your side.
+- **Not yet tested on real hardware by the fork author.** The code was compile-checked and built in GitHub Actions; real VM boot, JIT, VoiceOver behaviour and a full agent run need a device test.
+- The iPad, external display and mouse/trackpad parts of Henge are not part of the Vibe screens and are hidden in this fork.
 
-- **JIT** is required: StikDebug, TrollStore (which stops at iOS 17.0), TrollStore Lite (which needs a jailbreak), a jailbreak on its own, or the StikJIT helper built into Henge (iOS 26 or later).
-- **Storage:** about 43 GB free for macOS Sequoia. That's 17 GB for the download, which you can delete afterwards, and 26 GB for the Mac.
-- **Memory:** a Mac gets 4, 6 or 8 GB. Sign Henge with the increased memory limit entitlement if your certificate has it.
+## Build
 
-Then open the Install tab, pick macOS Sequoia 15.6.1, and keep Henge open with the device plugged in. Tahoe 26.6.2 and macOS 27.2 are offered too: both install and run on an iPhone 17 Pro, though Tahoe's first setup is slow and macOS 27 is the slowest (Safari's pages may stay blank on it). Sonoma 14.6.1 and Ventura 13.6 are smaller downloads (14.1 and 12.3 GB) for devices short on storage: they install, set up, and run Safari (both tested on an iPhone 17 Pro). Monterey isn't offered yet: it installs, but its desktop never appears.
+The unsigned IPA is built by the **Build HengeVibe IPA** GitHub Actions workflow (`.github/workflows/build-vibe.yml`) on an `xcode-27` runner. It follows Henge's build (Husk libraries, `fetch_deps.sh`, restore stack, engine, helper, `package_ipa.sh`) and compiles `tools/vibe-agent.m` with the macOS SDK. You can run it by hand with **Run workflow**. Run **HengeVibe Preflight** for a quick compile and Swift typecheck without building the engine.
 
-## Sharing with the Mac
+## Credits and licence
 
-Do this once for each Mac: open Terminal on the Mac, then in Henge open Details and tap **Type the Set Up Command**. Press Return on the Mac, and choose Allow when macOS asks about `henge-agent` and local networks. It needs the Mac's keyboard layout to be U.S.
+- Henge, the emulator engine, JIT setup, macOS installer and share server: [Leviidev/Henge](https://github.com/Leviidev/Henge), GPL-2.0-or-later.
+- Husk libraries and on-device pairing: Leviidev/Husk.
+- HengeVibe changes: Andrew (`s727276`), GPL-2.0-or-later. See [LICENSE](LICENSE). The fork's source is public at <https://github.com/s727276/HengeVibe>.
 
-Then a Henge folder in the Mac's home folder is the same folder as Files › Henge › Shared. What you copy on the Mac is copied on the device too, and the paste button pastes from the device into the Mac.
-
-## Known limits
-
-- Signing in to an Apple Account inside macOS fails with a verification error.
-- Graphics are tested on macOS's own apps, Chrome, Firefox, VS Code and Discord. Other apps may draw wrongly.
-- On macOS Sonoma, switching to a dynamic wallpaper (such as Sonoma) can stop the screen updating; opening any app brings it back. On Ventura, the Calendar icon in the Dock is missing its date.
-- For the first few minutes after you log in, macOS is busy starting up in the background, so apps open more slowly.
-- Only one Mac can start per launch. Quit Henge and open it again to start another, and to start one again after restarting or shutting down macOS.
-- iPadOS keeps some keyboard shortcuts for itself, such as Command-Tab.
-- It's emulation, so it runs slower than a real Mac.
-
-## Screenshots
-
-<table>
-  <tr>
-    <td align="center" colspan="3"><img src="Screenshots/ipad.jpg" alt="Discord on an iPad"><br><sub>iPad</sub></td>
-  </tr>
-  <tr>
-    <td align="center" width="33%"><img src="Screenshots/macs.png" alt="Macs"><br><sub>Macs</sub></td>
-    <td align="center" width="33%"><img src="Screenshots/trackpad.png" alt="Trackpad"><br><sub>Trackpad</sub></td>
-    <td align="center" width="33%"><img src="Screenshots/install.png" alt="Install macOS"><br><sub>Install macOS</sub></td>
-  </tr>
-</table>
-
-<sub>Captured on a Mac: the app's own screens with sample data, at iPad and iPhone sizes, showing a frame from Henge's renderer.</sub>
-
-## Building
-
-To use Henge, install the [latest release](https://github.com/Leviidev/Henge/releases). Every change lands on `main` as it's made, so `main` can be unfinished between releases.
-
-On a Mac with Xcode 27 or later and `xcodegen`. Henge takes StikJIT, on-device pairing, libslirp and glib from a built [Husk](https://github.com/Leviidev/Husk) checkout at `~/Documents/Coding/Husk` (set `HUSK` to use another path):
-
-```bash
-ios/scripts/fetch_deps.sh
-tools/build_ios_restore.sh
-make ios-lib
-ios/scripts/package_ipa.sh
-```
-
-That produces `~/Desktop/Henge.ipa`, and `package_ipa.sh --trollstore` writes `Henge.tipa`.
-
-`make` builds the engine for the Mac, `build/hengevm`, and `make test` runs its tests.
-
-## Licence
-
-GPL-2.0-or-later. Henge compiles in usbmuxd (GPLv2 or GPLv3) and code from Husk (GPL-2.0-or-later), so the shipped binary is a combined GPL work. It cannot go on the App Store. See [docs/licensing.md](docs/licensing.md).
-
-macOS and the Mac's boot ROM are Apple's and aren't part of Henge. Henge downloads both from Apple when you install.
+HengeVibe does not attack Apple servers or other people's devices. It downloads Apple's public restore images the same way Henge does.
