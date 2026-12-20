@@ -1,0 +1,21 @@
+name: Attach 1.1.4 IPA
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: write
+  actions: read
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 50690907360 -R s727276/DeveloperOS -n DeveloperOS-ipa-b319d0a3fd6c893f75937c979feeae860a9798a4 -D dist/art
+          cp dist/art/DeveloperOS.ipa dist/DeveloperOS-1.1.4-unsigned.ipa
+          sha256sum dist/DeveloperOS-1.1.4-unsigned.ipa
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload v1.1.4 dist/DeveloperOS-1.1.4-unsigned.ipa -R s727276/DeveloperOS --clobber
