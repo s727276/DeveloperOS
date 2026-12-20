@@ -130,6 +130,7 @@ enum AppleModelPlanner {
     - To write a file, use a heredoc inside one command.
     - To read facts from the web, use curl in a command.
     - Keep commands simple and local. Do not touch files outside the Henge folder.
+    - Commands may prepare the hidden Mac, such as installing tools or writing files in the Henge folder. Do not change app settings or phone settings, and never overwrite the user's model choice, API key, search endpoint, pairing file, Mac password or drop folder choice.
     - If the request is unclear, make a short plan that checks what is there.
     """
 

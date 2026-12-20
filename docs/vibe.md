@@ -1,6 +1,6 @@
 # Developer OS agent and hidden Mac
 
-Version 1.1.1 design, for maintainers. Guest setup, the agent, model choice, key storage and limits are in [vibe-setup.md](vibe-setup.md).
+Version 1.1.2 design, for maintainers. Guest setup, the agent, model choice, key storage and limits are in [vibe-setup.md](vibe-setup.md).
 
 ## Overview
 
@@ -49,6 +49,8 @@ The Mac never mounts `Documents/Shared`. `Sharing.prepare()` in `Sharing.swift` 
 `VibeRedStore` in `VibeRedStore.swift` checks `canOpenURL` for Red Store URL schemes (`redstore`, `red-store`, `scarlet`, listed in `LSApplicationQueriesSchemes`). After a successful IPA build, the Chat tab shows **Open in Red Store** for the newest IPA in `Documents/Shared`. If Red Store is installed, the app presents the system open-in menu for the IPA. If it is missing, the app says so plainly. Developer OS never asks for or touches an Apple ID, password, certificate or signing; all of that stays in Red Store.
 
 ## Web search and pairing
+
+The guest agent's system prompt (`systemPrompt()` in `tools/vibe-agent.m`) lets it prepare the hidden Mac for a task, such as installing tools or creating files, but forbids changing app settings or phone settings and forbids overwriting the model choice, API key, search endpoint, pairing file, Mac password, drop folder choice, shared folder rule or any other saved option. The free Apple model's instructions in `AppleModelPlanner` carry the same rule. The agent runs inside the Mac and cannot reach the iPhone's app storage; this rule is a second guard.
 
 The guest agent has a `web_search` tool. The endpoint is set in Settings (`vibe.searchEndpoint`, default `https://lite.duckduckgo.com/lite/?q={query}`, no hardcoded key). The agent substitutes the query for `{query}` (or adds `q=`), fetches the page with `/usr/bin/curl` directly, strips HTML tags and sends the text to the model. The system prompt tells the agent to research before writing code when a request needs facts, current library versions, API details or documentation.
 

@@ -8,7 +8,7 @@ You type or dictate a prompt. An agent running inside a hidden macOS virtual Mac
 
 Henge's emulator engine, JIT setup (StikDebug, StikJIT, built-in helper and the other Henge methods) and macOS install flow are kept. Developer OS replaces the user-facing screens with a chat, a file browser and voice-friendly settings.
 
-## What is in version 1.1.1
+## What is in version 1.1.2
 
 - **Chat tab** — VoiceOver-labelled prompt box, Send and Stop buttons, short plain progress messages spoken as they arrive, quick-start prompts, and an **Open in Red Store** action after a successful IPA build.
 - **Live Mac square** — a small square view above the chat shows the Mac screen live, including the Apple logo and boot screen, the macOS login and desktop, and the agent setting up the Mac. It has its own VoiceOver label and keeps the chat usable below it.
@@ -25,12 +25,12 @@ Henge's emulator engine, JIT setup (StikDebug, StikJIT, built-in helper and the 
 - **Red Store handoff** — after a successful IPA build, the Chat tab offers **Open in Red Store**. If Red Store is installed, the system open-in menu hands the unsigned IPA to it. If Red Store is missing, the app says so plainly. Developer OS never touches your Apple ID, password, certificate or signing; all of that stays in Red Store.
 - **macOS picker** — Henge's picker is kept. Under each version one line says how much space it needs and which Xcode it can run. macOS 26.4 or later is the floor for Xcode 27. The picker notes that this iPhone has about 196 GB free.
 - **Hidden Mac** — there is no full-screen Mac desktop or trackpad. Only the small live square above the chat connects to the Mac's display layer. The app starts the Mac when JIT is active and a Mac is installed.
-- **Guest agent** — `tools/vibe-agent.m`, a small Objective-C program installed as LaunchAgent `com.andrew.developeros.agent`. It polls the phone's share server at `10.0.2.4` for jobs and posts short progress events.
+- **Guest agent** — `tools/vibe-agent.m`, a small Objective-C program installed as LaunchAgent `com.andrew.developeros.agent`. It polls the phone's share server at `10.0.2.4` for jobs and posts short progress events. Its prompt says it may prepare the hidden Mac for the task, but must not change app settings or phone settings, and must never overwrite the model choice, API key, search endpoint, pairing file, Mac password, drop folder choice or any other saved option. The free Apple model's plan instructions say the same.
 - **No signing server** — Developer OS produces unsigned output only.
 
 ## Install and first run
 
-1. Download `DeveloperOS-1.1.1-unsigned.ipa` from [Releases](https://github.com/s727276/DeveloperOS/releases). It is unsigned (ad-hoc signed inside out, no fake signatures) and has no signing service. Sign it with your own free Apple ID using Red Store, SideStore, AltStore, Impactor or a similar sideloader.
+1. Download `DeveloperOS-1.1.2-unsigned.ipa` from [Releases](https://github.com/s727276/DeveloperOS/releases). It is unsigned (ad-hoc signed inside out, no fake signatures) and has no signing service. Sign it with your own free Apple ID using Red Store, SideStore, AltStore, Impactor or a similar sideloader.
 2. Developer OS has its own bundle identifier, `com.andrew.developeros`. The home screen name is **Developer OS**. It is a new app next to Henge.
 3. Open the app. If JIT is off, turn it on from the status card or Settings. Developer OS uses Henge's JIT setup path. To reuse an existing pairing file, import it in Settings › JIT or in JIT setup.
 4. If you do not already have a Mac, install macOS from Settings. The installer and the engine are Henge's. The picker shows the space each version needs and the Xcode it can run.
