@@ -1,6 +1,6 @@
 # HengeVibe agent and hidden Mac
 
-Version 1 design, for maintainers.
+Version 1 design, for maintainers. Guest setup, the agent, key storage and limits are in [vibe-setup.md](vibe-setup.md).
 
 ## Overview
 
