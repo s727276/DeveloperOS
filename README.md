@@ -1,47 +1,61 @@
-# HengeVibe
+# Developer OS
 
-A VoiceOver-first "vibe coding" app for iPhone, forked from [Henge](https://github.com/Leviidev/Henge) by Leviidev under GPL-2.0-or-later.
+**A real macOS environment for AI agents for vibe coding.**
 
-You type or dictate a prompt. An agent running inside a hidden macOS virtual Mac does the work: it runs shell commands, installs tools, writes code and builds things. You never see or touch the Mac desktop. Results and unsigned IPA files appear in the shared folder, visible in the app's Projects tab and in the iOS Files app under **On My iPhone › HengeVibe › Shared**.
+Developer OS is a VoiceOver-first "vibe coding" app for iPhone, forked from [Henge](https://github.com/Leviidev/Henge) by Leviidev under GPL-2.0-or-later. This fork keeps the full git history, the GPL license and credit to Leviidev.
 
-Henge's emulator engine, JIT setup (StikDebug, StikJIT, built-in helper and the other Henge methods) and macOS install flow are kept. HengeVibe only replaces the user-facing screens with a chat, a file browser and voice-friendly settings.
+You type or dictate a prompt. An agent running inside a hidden macOS virtual Mac does the work: it runs shell commands, installs tools, writes code and builds things. You never see or touch the Mac desktop. Finished files and unsigned IPA files appear in the shared folder, visible in the app's Projects tab and in the iOS Files app under **On My iPhone › Developer OS › Shared**.
 
-## What is in version 1
+Henge's emulator engine, JIT setup (StikDebug, StikJIT, built-in helper and the other Henge methods) and macOS install flow are kept. Developer OS replaces the user-facing screens with a chat, a file browser and voice-friendly settings.
 
-- **Chat tab** — VoiceOver-labelled prompt box, Send and Stop buttons, short plain progress messages spoken as they arrive, quick-start prompts.
-- **Projects tab** — browses `Documents/Shared` (the same folder macOS mounts as `~/Henge`), with Share buttons for files and a button that opens the Files app.
-- **Settings tab** — model endpoint URL, model name and API key (keychain only), optional Mac login password (keychain only), JIT setup, macOS installer, and About.
+## What is in version 1.1
+
+- **Chat tab** — VoiceOver-labelled prompt box, Send and Stop buttons, short plain progress messages spoken as they arrive, quick-start prompts, and an **Open in Red Store** action after a successful IPA build.
+- **Projects tab** — browses `Documents/Shared` (shown in Files under On My iPhone › Developer OS › Shared), with Share buttons for files and a button that opens the Files app.
+- **Settings tab** — model choice, web search endpoint, optional Mac login password (keychain only), JIT setup and pairing file import, macOS installer, and About. The last line is the credits line: `Developer: Andrew · AI assistant that helped build this app: Freebuff AI`.
+- **Model choice** — one active pick from three options:
+  - **Free Apple model (default, no key)** — Apple's on-device Foundation Models framework on iOS 26 or later. It runs on the iPhone, plans the work and writes small code edits, then the hidden Mac runs the plan. No key and no network for the model. If the iPhone or its language is not supported, it speaks a clear message and suggests the Network model.
+  - **Network model** — the existing OpenAI-compatible endpoint, model name and API key (key in the keychain). Needs an internet connection and costs what your provider charges. The agent calls it from inside the Mac.
+  - **Local model (coming later)** — the slot, model file import from Files and memory advice are ready. This version does not load a local model. A small quantized model from 1.5B to 8B parameters fits; a 4-bit file is about 1 to 5 GB. Keep 4 to 8 GB free. Do not download huge models.
+- **Web search for the agent** — the guest agent has a small `web_search` command. It uses a configurable search endpoint in Settings (default DuckDuckGo Lite, `{query}` placeholder, no hardcoded key). The agent is told to research before writing code when a request needs facts, and it can still fetch pages with `curl`.
+- **Pairing file import** — import an existing pairing file with the Files picker (in Settings or JIT setup). It is stored in the app's protected keychain storage, never in Documents, never shown and never logged. The built-in JIT helper uses it instead of making a new pairing. If the saved pairing fails, the app speaks a clear error and falls back to Henge's normal StikJIT path (StikDebug).
+- **Write-only drop folder** — the Mac never mounts `Documents/Shared`. It mounts a private drop folder in Application Support, seen as `~/Henge`. The app copies finished files one way from the drop folder into `Documents/Shared` (Files). Copies never go back into the drop folder, so the agent can never edit or delete files already in your Documents. If a name already exists with different contents, the new copy gets a new name such as `Project 2.zip`.
+- **Red Store handoff** — after a successful IPA build, the Chat tab offers **Open in Red Store**. If Red Store is installed, the system open-in menu hands the unsigned IPA to it. If Red Store is missing, the app says so plainly. Developer OS never touches your Apple ID, password, certificate or signing; all of that stays in Red Store.
+- **macOS picker** — Henge's picker is kept. Under each version one line says how much space it needs and which Xcode it can run. macOS 26.4 or later is the floor for Xcode 27. The picker notes that this iPhone has about 196 GB free.
 - **Hidden Mac** — no display layer is attached to the engine, so the Mac draws into its own frame buffer only. The app starts it when JIT is active and a Mac is installed.
-- **Guest agent** — `tools/vibe-agent.m`, a small Objective-C program installed as LaunchAgent `com.hengevibe.agent`. It calls an OpenAI-compatible Chat Completions endpoint over the internet from inside the Mac and runs `run_shell` and `finish` tools.
-- **Transport** — the phone's existing in-process WebDAV/share server (`host/share.c`, reachable by the guest at `http://10.0.2.4/.henge/...`) now also carries a polling job queue and an event ring. No TCP port is open. See [docs/vibe.md](docs/vibe.md).
+- **Guest agent** — `tools/vibe-agent.m`, a small Objective-C program installed as LaunchAgent `com.andrew.developeros.agent`. It polls the phone's share server at `10.0.2.4` for jobs and posts short progress events.
+- **No signing server** — Developer OS produces unsigned output only.
 
 ## Install and first run
 
-1. Download `HengeVibe-1.0.0-unsigned.ipa` from [Releases](https://github.com/s727276/HengeVibe/releases). It is unsigned (ad-hoc signed inside out, no fake signatures) and has no signing service. Sign it with your own free Apple ID using Red Store, SideStore, AltStore, Impactor or a similar sideloader.
-2. HengeVibe keeps Henge's bundle identifier `com.henge.app` on purpose. Installed over Henge, it keeps an already set-up Mac and its disk. The home screen name is **HengeVibe**.
-3. Open the app. If JIT is off, turn it on from the status card or Settings. HengeVibe uses Henge's JIT setup path.
-4. If you do not already have a Mac, install macOS from Settings. The installer and the engine are Henge's.
+1. Download `DeveloperOS-1.1.0-unsigned.ipa` from [Releases](https://github.com/s727276/DeveloperOS/releases). It is unsigned (ad-hoc signed inside out, no fake signatures) and has no signing service. Sign it with your own free Apple ID using Red Store, SideStore, AltStore, Impactor or a similar sideloader.
+2. Developer OS has its own bundle identifier, `com.andrew.developeros`. The home screen name is **Developer OS**. It is a new app next to Henge.
+3. Open the app. If JIT is off, turn it on from the status card or Settings. Developer OS uses Henge's JIT setup path. To reuse an existing pairing file, import it in Settings › JIT or in JIT setup.
+4. If you do not already have a Mac, install macOS from Settings. The installer and the engine are Henge's. The picker shows the space each version needs and the Xcode it can run.
 5. For an already set-up Mac that stops at the login window, save the Mac login password in Settings so the helper can sign in and install itself. If the Mac is already logged in on its desktop, the app opens Terminal through Spotlight and installs the helper automatically.
-6. In Settings, enter an OpenAI-compatible endpoint, model name and API key. The key is stored in the iPhone keychain, not in a file or chat history. It is sent only to the Mac helper inside the job while a task runs.
-7. Go back to Chat, send a prompt, and wait for short spoken updates. Ask for an unsigned IPA or a project and look in the Projects tab or Files.
+6. In Settings › Model choice, keep the default **Free Apple model**, or pick **Network model** and enter an OpenAI-compatible endpoint, model name and API key. The key is stored in the iPhone keychain, not in a file or chat history. It is sent only to the Mac helper inside the job while a task runs.
+7. Go back to Chat, send a prompt, and wait for short spoken updates. Ask for an unsigned IPA or a project and look in the Projects tab or Files. When an IPA is built, tap **Open in Red Store** to hand it to Red Store for signing and installation.
 
-## Known limits in version 1
+## Known limits
 
-- **Fresh macOS Setup Assistant is not usable blind in this version.** Henge's screen is hidden and the auto-bootstrap assumes a Mac that is already set up, or at least past Setup Assistant. A Mac set up earlier in Henge and kept by installing over Henge works best. Completing Apple's first-run Setup Assistant without sight is not solved here.
-- **The helper install is automatic but not guaranteed.** It uses keyboard injection: optional saved password at the login window once, then Spotlight, Terminal and `curl` commands. If it misses, tap **Wake Mac helper** in the app. The keyboard layout of the Mac should be U.S.
-- **Model calls need a network connection.** A fully on-device language model is not practical in version 1 because the Mac VM already takes 4–8 GB of the phone's 12 GB. The model is called over HTTPS (or plain HTTP for a local endpoint) from inside the Mac.
-- **No signing.** The app does not sign IPAs and has no signing server. The agent is told to produce unsigned output. Signing happens on your side.
-- **Not yet tested on real hardware by the fork author.** The code was compile-checked and built in GitHub Actions; real VM boot, JIT, VoiceOver behaviour and a full agent run need a device test.
-- The iPad, external display and mouse/trackpad parts of Henge are not part of the Vibe screens and are hidden in this fork.
+- **Fresh macOS Setup Assistant is not usable blind in this version.** Henge's screen is hidden and the auto-bootstrap assumes a Mac that is already set up, or at least past Setup Assistant. Completing Apple's first-run Setup Assistant without sight is still not solved.
+- **The helper install is automatic but not guaranteed.** It uses keyboard injection: optional saved password at the login window once, then Spotlight, Terminal and the setup command. If it misses, tap **Wake Mac helper** in the app. The keyboard layout of the Mac should be U.S.
+- **Free Apple model limits.** It needs iOS 26 or later, a supported iPhone with Apple Intelligence on, and a supported language. It handles planning and small code edits. For longer multi-step tool loops, use the Network model. If it cannot run, it speaks why.
+- **Local model is coming later.** Only the slot, file import and memory advice exist in this version. It does not load a model.
+- **Network model needs a connection.** It calls the endpoint from inside the Mac over HTTPS (or plain HTTP for a local endpoint).
+- **No signing.** The app does not sign IPAs and has no signing server. Red Store or another signing app does that with your own Apple ID.
+- **Not yet tested on real hardware by the fork author.** The code is compile-checked and built in GitHub Actions; real VM boot, JIT, VoiceOver behaviour, the free Apple model, Red Store handoff and a full agent run need a device test.
+- The iPad, external display and mouse/trackpad parts of Henge are not part of the Developer OS screens and are hidden in this fork.
 
 ## Build
 
-The unsigned IPA is built by the **Build HengeVibe IPA** GitHub Actions workflow (`.github/workflows/build-vibe.yml`) on an `xcode-27` runner. It follows Henge's build (Husk libraries, `fetch_deps.sh`, restore stack, engine, helper, `package_ipa.sh`) and compiles `tools/vibe-agent.m` with the macOS SDK. You can run it by hand with **Run workflow**. Run **HengeVibe Preflight** for a quick compile and Swift typecheck without building the engine.
+The unsigned IPA is built by the **Build Developer OS IPA** GitHub Actions workflow (`.github/workflows/build-vibe.yml`) on an `xcode-27` runner. It follows Henge's build (Husk libraries, `fetch_deps.sh`, restore stack, engine, helper, `package_ipa.sh`) and compiles `tools/vibe-agent.m` with the macOS SDK. You can run it by hand with **Run workflow**. Run **Developer OS Preflight** for a quick compile and Swift typecheck without building the engine.
 
 ## Credits and licence
 
 - Henge, the emulator engine, JIT setup, macOS installer and share server: [Leviidev/Henge](https://github.com/Leviidev/Henge), GPL-2.0-or-later.
 - Husk libraries and on-device pairing: Leviidev/Husk.
-- HengeVibe changes: Andrew (`s727276`), GPL-2.0-or-later. See [LICENSE](LICENSE). The fork's source is public at <https://github.com/s727276/HengeVibe>.
+- Developer OS changes: Andrew (`s727276`), GPL-2.0-or-later. See [LICENSE](LICENSE). The fork's source is public at <https://github.com/s727276/DeveloperOS>.
+- Developer: Andrew · AI assistant that helped build this app: Freebuff AI.
 
-HengeVibe does not attack Apple servers or other people's devices. It downloads Apple's public restore images the same way Henge does.
+Developer OS does not attack Apple servers or other people's devices. It downloads Apple's public restore images the same way Henge does.

@@ -6,6 +6,7 @@ struct ChatView: View {
     @ObservedObject private var jit = JITCoordinator.shared
     @State private var draft = ""
     @State private var showInstall = false
+    @State private var handoffNote: String?
     @FocusState private var inputFocused: Bool
 
     private let quickPrompts = ["Install Homebrew", "Build a tip calculator for iPhone", "Make a notes app for iPhone"]
@@ -23,7 +24,7 @@ struct ChatView: View {
                     composer
                 }
             }
-            .navigationTitle("HengeVibe")
+            .navigationTitle("Developer OS")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Desk.tabBar, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -64,6 +65,29 @@ struct ChatView: View {
             }
 
             statusActions
+
+            if let ipa = session.builtIPA {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Unsigned IPA ready: \(ipa.lastPathComponent)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Desk.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Open in Red Store") {
+                        let note = VibeRedStore.handOff(ipa: ipa)
+                        handoffNote = note
+                        UIAccessibility.post(notification: .announcement, argument: note)
+                    }
+                    .buttonStyle(VibeButtonStyle(compact: true))
+                    .accessibilityLabel("Open in Red Store")
+                    .accessibilityHint("Hands the unsigned IPA to Red Store so you can sign and install it. Red Store keeps your Apple ID and signing.")
+                    if let handoffNote {
+                        Text(handoffNote)
+                            .font(.footnote)
+                            .foregroundStyle(Desk.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
         }
         .padding(15)
         .background(Desk.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -132,6 +156,9 @@ struct ChatView: View {
             Text("What should we build?")
                 .font(.title2.weight(.bold))
                 .foregroundStyle(Desk.text)
+            Text("A real macOS environment for AI agents for vibe coding.")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Desk.accentLight)
             Text("Tap a suggestion, or type your own prompt below.")
                 .font(.body)
                 .foregroundStyle(Desk.dim)
@@ -157,10 +184,10 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(spacing: 8) {
-            if session.busy {
+            if session.busy || session.planning {
                 HStack(spacing: 10) {
                     ProgressView().tint(Desk.accentLight)
-                    Text("The agent is working.")
+                    Text(session.planning ? "Planning on this iPhone." : "The agent is working.")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Desk.text)
                     Spacer()

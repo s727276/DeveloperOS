@@ -33,24 +33,40 @@ enum JITPairingSource: String {
     case imported
 }
 
-/// The RPPairing file Built-in StikJIT authenticates with. Lives in Documents,
-/// so it is visible through Finder file sharing -- it is device-sensitive and
-/// is only ever sent to Henge's own helper process.
+/// The RPPairing file Built-in StikJIT authenticates with. It is kept in the app's protected
+/// keychain storage, not in Documents. Its contents are never shown or logged, and it goes only
+/// to the built-in JIT helper process in this app.
 enum JITPairingFileStore {
-    static var directory: URL {
+    private static let account = "jit-pairing-file"
+    private static let sourceKey = "henge.jitPairingSource"
+
+    /// Where older HengeVibe builds kept the pairing file. Moved into the keychain once, then removed.
+    private static var legacyDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("StikJIT", isDirectory: true)
     }
-    static var url: URL { directory.appendingPathComponent("pairingFile.plist") }
-    static var exists: Bool { FileManager.default.fileExists(atPath: url.path) }
-    private static let sourceKey = "henge.jitPairingSource"
+    private static var legacyURL: URL { legacyDirectory.appendingPathComponent("pairingFile.plist") }
+
+    static var exists: Bool { (try? data()) != nil }
 
     static var source: JITPairingSource? {
         guard exists else { return nil }
         return UserDefaults.standard.string(forKey: sourceKey).flatMap(JITPairingSource.init(rawValue:)) ?? .imported
     }
 
-    static func data() throws -> Data { try Data(contentsOf: url) }
+    static func data() throws -> Data {
+        if let saved = VibeKeychain.readData(account: account), !saved.isEmpty { return saved }
+        if let legacy = try? Data(contentsOf: legacyURL), !legacy.isEmpty {
+            VibeKeychain.saveData(legacy, account: account)
+            try? FileManager.default.removeItem(at: legacyDirectory)
+            if UserDefaults.standard.string(forKey: sourceKey) == nil {
+                UserDefaults.standard.set(JITPairingSource.imported.rawValue, forKey: sourceKey)
+            }
+            return legacy
+        }
+        throw NSError(domain: "HengeJIT", code: 11,
+                      userInfo: [NSLocalizedDescriptionKey: "No pairing file is saved."])
+    }
 
     static func importFile(from source: URL) throws {
         let scoped = source.startAccessingSecurityScopedResource()
@@ -58,7 +74,7 @@ enum JITPairingFileStore {
         try store(try Data(contentsOf: source), source: .imported)
     }
 
-    /// Validates an RPPairing plist and makes it the pairing file.
+    /// Validates an RPPairing plist and saves it in the keychain. Never logs or shows its contents.
     static func store(_ data: Data, source: JITPairingSource) throws {
         guard !data.isEmpty,
               let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
@@ -70,8 +86,8 @@ enum JITPairingFileStore {
                           userInfo: [NSLocalizedDescriptionKey:
                             "That is not a remote pairing file. Make one with the StikDebug pairing-file guide and try again."])
         }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
+        VibeKeychain.saveData(data, account: account)
+        try? FileManager.default.removeItem(at: legacyDirectory)
         UserDefaults.standard.set(source.rawValue, forKey: sourceKey)
     }
 }
@@ -337,6 +353,9 @@ final class JITCoordinator: ObservableObject {
                        retryIfAdvised(helperMessage: response.message, attempt: attempt, retry: { [weak self] in self?.prepareBuiltIn(attempt: $0) }) {
                         return
                     }
+                    if !response.success, self.fallbackFromImportedPairing(reason: response.message) {
+                        return
+                    }
                     busy = false
                     txmPresent = response.txmPresent
                     prepared = response.success
@@ -375,8 +394,9 @@ final class JITCoordinator: ObservableObject {
             busy = false
             if let failure {
                 status = nil
-                error = failure
                 log("built-in JIT failed: \(failure)")
+                if self.fallbackFromImportedPairing(reason: failure) { return }
+                error = failure
                 showSetup = true
             } else {
                 status = "JIT is on."
@@ -450,6 +470,26 @@ final class JITCoordinator: ObservableObject {
             return nil
         }
         return pairing
+    }
+
+    /// When an imported pairing file fails, say so out loud and fall back to Henge's normal
+    /// StikJIT path (StikDebug). Returns false when the pairing was not imported.
+    private func fallbackFromImportedPairing(reason: String) -> Bool {
+        guard JITPairingFileStore.source == .imported else { return false }
+        let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plain = why.isEmpty ? "The saved pairing file did not work." : "The saved pairing file did not work. \(why)"
+        UIAccessibility.post(notification: .announcement, argument: "\(plain) Trying the normal StikJIT path instead.")
+        log("imported pairing failed; falling back to the normal StikJIT path")
+        if JITBootstrap.requestAttach() {
+            method = .stikDebug
+            awaitStikDebug()
+            return true
+        }
+        busy = false
+        status = nil
+        error = "\(plain) Open JIT setup and use StikDebug, or pair on this device."
+        showSetup = true
+        return true
     }
 
     /// The helper's failure as shown: a connection problem gets its plain

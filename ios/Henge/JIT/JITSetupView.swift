@@ -235,7 +235,7 @@ struct JITSetupFlow: View {
                 point(3, "Tap **Choose pairing file** and pick it.", done: jit.pairingSource == .imported)
             }
             .padding(16).hengeCard()
-            Label("The pairing file stays in Henge's Documents folder and is only sent to Henge's own helper.",
+            Label("The pairing file is stored in this app's protected keychain storage. Its contents are never shown or logged, and it is only sent to the built-in JIT helper. If it fails, the app speaks the error and falls back to the normal StikJIT path.",
                   systemImage: "lock.fill")
                 .font(.system(size: 13)).foregroundStyle(Theme.textDim)
             if let error = jit.error { outcome(error, ok: false) }

@@ -5,42 +5,92 @@ import UIKit
 
 /// Secrets stay on this iPhone in the keychain. They are never written to a file or to the chat history.
 enum VibeKeychain {
-    private static let service = "com.henge.app.hengevibe"
+    private static let service = "com.andrew.developeros"
+
+    private static func baseQuery(account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
 
     static func save(_ value: String, account: String) {
-        let data = Data(value.utf8)
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: service,
-                                    kSecAttrAccount as String: account]
+        saveData(Data(value.utf8), account: account)
+    }
+
+    static func read(account: String) -> String {
+        guard let data = readData(account: account), let text = String(data: data, encoding: .utf8) else { return "" }
+        return text
+    }
+
+    static func saveData(_ data: Data, account: String) {
+        let query = baseQuery(account: account)
         SecItemDelete(query as CFDictionary)
-        guard !value.isEmpty else { return }
+        guard !data.isEmpty else { return }
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(add as CFDictionary, nil)
     }
 
-    static func read(account: String) -> String {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: service,
-                                    kSecAttrAccount as String: account,
-                                    kSecReturnData as String: true,
-                                    kSecMatchLimit as String: kSecMatchLimitOne]
+    static func readData(account: String) -> Data? {
+        var query = baseQuery(account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let text = String(data: data, encoding: .utf8) else { return "" }
-        return text
+              let data = item as? Data, !data.isEmpty else { return nil }
+        return data
+    }
+}
+
+/// Which model does the planning. The default is Apple's free on-device model.
+enum VibeModelSource: String, CaseIterable, Identifiable {
+    case apple
+    case network
+    case local
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .apple: return "Free Apple model"
+        case .network: return "Network model"
+        case .local: return "Local model (coming later)"
+        }
+    }
+
+    /// Plain words: cost, key and network.
+    var plainSummary: String {
+        switch self {
+        case .apple:
+            return "Free. No key. No network for the model. Runs on this iPhone with Apple Intelligence on iOS 26 or later. It plans the work and makes small code edits. If this iPhone or its language is not supported, it says so out loud and you can choose the Network model."
+        case .network:
+            return "Costs what your model provider charges. Needs an API key and an internet connection. The agent calls an OpenAI-compatible endpoint from inside the Mac. Best for large jobs and long tool loops."
+        case .local:
+            return "Free and private. No key. No network once the model file is on the iPhone. Coming later in this version. A small 4-bit model from 1.5B to 8B parameters fits; the file is about 1 to 5 GB. Keep 4 to 8 GB free. Apple's free model or the Network model are used for now."
+        }
     }
 }
 
 enum VibeSettings {
     static let endpointKey = "vibe.endpoint"
     static let modelKey = "vibe.model"
+    static let modelSourceKey = "vibe.modelSource"
+    static let searchEndpointKey = "vibe.searchEndpoint"
     static let apiKeyAccount = "model-api-key"
     static let macPasswordAccount = "mac-password"
     static let defaultEndpoint = "https://api.openai.com/v1"
     static let defaultModel = "gpt-5-mini"
+    static let defaultSearchEndpoint = "https://lite.duckduckgo.com/lite/?q={query}"
+
+    static var modelSource: VibeModelSource {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: modelSourceKey),
+                  let value = VibeModelSource(rawValue: raw) else { return .apple }
+            return value
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: modelSourceKey) }
+    }
 
     static var endpoint: String {
         let value = UserDefaults.standard.string(forKey: endpointKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -52,16 +102,25 @@ enum VibeSettings {
         return value.isEmpty ? defaultModel : value
     }
 
+    static var searchEndpoint: String {
+        let value = UserDefaults.standard.string(forKey: searchEndpointKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return value.isEmpty ? defaultSearchEndpoint : value
+    }
+
     static var apiKey: String { VibeKeychain.read(account: apiKeyAccount) }
     static var macPassword: String { VibeKeychain.read(account: macPasswordAccount) }
     static var hasAPIKey: Bool { !apiKey.isEmpty }
     static var hasMacPassword: Bool { !macPassword.isEmpty }
 
-    static func save(endpoint: String, model: String, apiKey: String) {
+    static func save(endpoint: String, model: String, apiKey: String, searchEndpoint: String? = nil) {
         let cleanEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         UserDefaults.standard.set(cleanEndpoint.isEmpty ? defaultEndpoint : cleanEndpoint, forKey: endpointKey)
         UserDefaults.standard.set(cleanModel.isEmpty ? defaultModel : cleanModel, forKey: modelKey)
+        if let searchEndpoint {
+            let cleanSearch = searchEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            UserDefaults.standard.set(cleanSearch.isEmpty ? defaultSearchEndpoint : cleanSearch, forKey: searchEndpointKey)
+        }
         VibeKeychain.save(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: apiKeyAccount)
     }
 }
@@ -99,7 +158,7 @@ struct VibeMessage: Identifiable, Codable, Equatable {
 enum VibeHistory {
     static var folder: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("Vibe", isDirectory: true)
+        return base.appendingPathComponent("DeveloperOS", isDirectory: true)
     }
     static var file: URL { folder.appendingPathComponent("chat.json") }
 
@@ -118,7 +177,7 @@ enum VibeHistory {
 
 /// A full-screen black loading view, used while the app gets ready.
 struct VibeLoadingView: View {
-    var title = "HengeVibe"
+    var title = "Developer OS"
     var detail = "Getting ready."
 
     var body: some View {

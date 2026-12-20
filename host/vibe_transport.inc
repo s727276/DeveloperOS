@@ -133,17 +133,18 @@ static int serve_helper(Conn *c, Request *r, const char *path) {
 /* What "curl -s http://10.0.2.4/.henge/vibe-install | sh" runs in macOS, after the Henge install script. */
 static const char vibe_install_script[] =
     "#!/bin/sh\n"
-    "D=\"$HOME/Library/Application Support/Henge\"\n"
-    "VP=\"$HOME/Library/LaunchAgents/com.hengevibe.agent.plist\"\n"
+    "D=\"$HOME/Library/Application Support/DeveloperOS\"\n"
+    "VP=\"$HOME/Library/LaunchAgents/com.andrew.developeros.agent.plist\"\n"
     "mkdir -p \"$D\" \"$HOME/Library/LaunchAgents\"\n"
+    "launchctl bootout \"gui/$(id -u)/com.andrew.developeros.agent\" 2>/dev/null\n"
     "launchctl bootout \"gui/$(id -u)/com.hengevibe.agent\" 2>/dev/null\n"
-    "curl -fsS http://" HV_SHARE_ADDR "/.henge/vibe-agent | gunzip > \"$D/vibe-agent\" || { echo 'Could not fetch the Vibe helper.'; exit 1; }\n"
+    "curl -fsS http://" HV_SHARE_ADDR "/.henge/vibe-agent | gunzip > \"$D/vibe-agent\" || { echo 'Could not fetch the Developer OS helper.'; exit 1; }\n"
     "chmod 755 \"$D/vibe-agent\"\n"
     "cat > \"$VP\" <<EOF\n"
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
     "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
     "<plist version=\"1.0\"><dict>\n"
-    "<key>Label</key><string>com.hengevibe.agent</string>\n"
+    "<key>Label</key><string>com.andrew.developeros.agent</string>\n"
     "<key>ProgramArguments</key><array><string>$D/vibe-agent</string></array>\n"
     "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>\n"
     "<key>LimitLoadToSessionType</key><string>Aqua</string>\n"
@@ -151,4 +152,4 @@ static const char vibe_install_script[] =
     "</dict></plist>\n"
     "EOF\n"
     "launchctl bootstrap \"gui/$(id -u)\" \"$VP\"\n"
-    "echo 'HengeVibe helper is running. You can close this window.'\n";
+    "echo 'Developer OS helper is running. You can close this window.'\n";

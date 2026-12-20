@@ -12,6 +12,8 @@ final class VibeSession: ObservableObject {
     @Published private(set) var vmState: Int32 = 0
     @Published private(set) var agentReady = false
     @Published private(set) var busy = false
+    @Published private(set) var planning = false
+    @Published private(set) var builtIPA: URL?
     @Published private(set) var bootNote: String?
     @Published private(set) var jitReady = false
     @Published private(set) var hasMachine = false
@@ -23,7 +25,12 @@ final class VibeSession: ObservableObject {
     private var monitorTask: Task<Void, Never>?
     private var bootTask: Task<Void, Never>?
     private var bootstrapTask: Task<Void, Never>?
-    private var pendingPrompts: [String] = []
+    private var dropTask: Task<Void, Never>?
+    private struct PendingPrompt {
+        let prompt: String
+        let plan: AppleModelPlanner.Plan?
+    }
+    private var pendingPrompts: [PendingPrompt] = []
     private var eventCursor: UInt64 = 0
     private var activeSince: Date?
     private var bootStartedAt = Date()
@@ -52,7 +59,7 @@ final class VibeSession: ObservableObject {
     }
 
     var canSend: Bool {
-        !busy
+        !busy && !planning
     }
 
     func activate() {
@@ -61,10 +68,21 @@ final class VibeSession: ObservableObject {
         messages = VibeHistory.load()
         if messages.isEmpty {
             messages = [VibeMessage(role: .agent, kind: .status,
-                                    text: "Hi. Tell me what to build or install. I will do the work on the hidden Mac. Your files will appear in the Projects tab and in Files, under HengeVibe, Shared.")]
+                                    text: "Hi. Tell me what to build or install. I will do the work on the hidden Mac. Your finished files will appear in the Projects tab and in Files, under Developer OS, Shared.")]
         }
+        builtIPA = Sharing.newestIPA()
         wantsRunning = true
         monitorTask = Task { [weak self] in await self?.monitor() }
+        dropTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let copied = await Task.detached(priority: .utility) { Sharing.syncDropToShared() }.value
+                guard let self, !Task.isCancelled else { return }
+                if !copied.isEmpty || self.builtIPA == nil {
+                    self.builtIPA = Sharing.newestIPA()
+                }
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+            }
+        }
     }
 
     // MARK: The monitor and the hidden Mac
@@ -244,11 +262,41 @@ final class VibeSession: ObservableObject {
         let prompt = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         add(.user, .said, prompt)
-        guard VibeSettings.hasAPIKey else {
-            add(.agent, .error, "Add your model API key in Settings first. Then send this again.")
-            return
+        switch VibeSettings.modelSource {
+        case .network:
+            guard VibeSettings.hasAPIKey else {
+                let why = "Add your model API key in Settings first. Then send this again."
+                add(.agent, .error, why)
+                announce("Problem. \(why)")
+                return
+            }
+            enqueue(prompt, plan: nil)
+        case .local:
+            let why = "The local model is coming later in this version. Choose the Free Apple model or the Network model in Settings, then send this again."
+            add(.agent, .error, why)
+            announce("Problem. \(why)")
+        case .apple:
+            planning = true
+            add(.agent, .status, "Planning on this iPhone with the free Apple model.")
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let plan = try await AppleModelPlanner.plan(prompt: prompt)
+                    self.planning = false
+                    self.enqueue(prompt, plan: plan)
+                } catch {
+                    self.planning = false
+                    let why = (error as? AppleModelPlanner.PlanError)?.spoken
+                        ?? "The free Apple model could not make a plan just now. Try again, or choose the Network model in Settings."
+                    self.add(.agent, .error, why)
+                    self.announce("Problem. \(why)")
+                }
+            }
         }
-        pendingPrompts.append(prompt)
+    }
+
+    private func enqueue(_ prompt: String, plan: AppleModelPlanner.Plan?) {
+        pendingPrompts.append(PendingPrompt(prompt: prompt, plan: plan))
         if agentReady, !busy {
             dispatchNext()
         } else if !agentReady {
@@ -258,16 +306,24 @@ final class VibeSession: ObservableObject {
 
     private func dispatchNext() {
         guard !busy, activeJobId == nil, agentReady, !pendingPrompts.isEmpty else { return }
-        let prompt = pendingPrompts[0]
+        let pending = pendingPrompts[0]
+        let prompt = pending.prompt
         let id = UUID().uuidString
-        let job: [String: Any] = ["id": id,
+        var job: [String: Any] = ["id": id,
                                   "prompt": prompt,
-                                  "endpoint": VibeSettings.endpoint,
-                                  "model": VibeSettings.model,
-                                  "apiKey": VibeSettings.apiKey,
                                   "sudoPassword": VibeSettings.macPassword,
+                                  "searchEndpoint": VibeSettings.searchEndpoint,
                                   "workspace": "Henge",
                                   "maxSteps": 28]
+        if let plan = pending.plan {
+            job["mode"] = "applePlan"
+            job["summary"] = plan.summary
+            job["plan"] = plan.steps.map { ["purpose": $0.purpose, "command": $0.command] }
+        } else {
+            job["endpoint"] = VibeSettings.endpoint
+            job["model"] = VibeSettings.model
+            job["apiKey"] = VibeSettings.apiKey
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: job), let json = String(data: data, encoding: .utf8) else {
             pendingPrompts.removeFirst()
             add(.agent, .error, "I could not prepare the request.")
@@ -311,6 +367,13 @@ final class VibeSession: ObservableObject {
                 add(.agent, .result, body)
                 announce("Agent finished. \(body)")
                 finishBusy()
+                if body.lowercased().contains("ipa") {
+                    Task { [weak self] in
+                        _ = await Task.detached(priority: .utility) { Sharing.syncDropToShared() }.value
+                        guard let self, !Task.isCancelled else { return }
+                        self.builtIPA = Sharing.newestIPA()
+                    }
+                }
             case "error":
                 add(.agent, .error, body)
                 announce("Problem. \(body)")

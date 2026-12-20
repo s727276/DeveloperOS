@@ -1,7 +1,8 @@
-// Vibe agent: runs inside the hidden macOS virtual Mac as a LaunchAgent (com.hengevibe.agent).
-// It polls the phone's share server at 10.0.2.4 for one job, runs an OpenAI-compatible tool loop,
-// executes shell commands in ~/Henge, and posts short progress events back. Nothing is stored on disk
-// here except command output in the system temporary folder (removed at once).
+// Developer OS guest agent: runs inside the hidden macOS virtual Mac as a LaunchAgent
+// (com.andrew.developeros.agent). It polls the phone's share server at 10.0.2.4 for one job, runs an
+// OpenAI-compatible tool loop or an Apple-model plan, executes shell commands in ~/Henge (the private
+// drop folder), and posts short progress events back. Nothing is stored on disk here except command
+// output in the system temporary folder (removed at once).
 #import <Foundation/Foundation.h>
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -222,7 +223,7 @@ static NSData *httpsPost(NSURL *url, NSString *apiKey, NSData *body, NSError **e
     request.HTTPMethod = @"POST";
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [request setValue:[NSString stringWithFormat:@"Bearer %@", apiKey] forHTTPHeaderField:@"Authorization"];
-    [request setValue:@"HengeVibe/1.0" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"DeveloperOS/1.1" forHTTPHeaderField:@"User-Agent"];
     request.HTTPBody = body;
     NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
     config.timeoutIntervalForRequest = 180;
@@ -241,7 +242,7 @@ static NSData *httpsPost(NSURL *url, NSString *apiKey, NSData *body, NSError **e
     [task resume];
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_SEC)) != 0) {
         [task cancel];
-        if (errorOut) *errorOut = [NSError errorWithDomain:@"HengeVibe" code:1 userInfo:@{NSLocalizedDescriptionKey: @"The model request timed out."}];
+        if (errorOut) *errorOut = [NSError errorWithDomain:@"DeveloperOS" code:1 userInfo:@{NSLocalizedDescriptionKey: @"The model request timed out."}];
         if (statusOut) *statusOut = 0;
         [session invalidateAndCancel];
         return nil;
@@ -259,7 +260,7 @@ static NSData *postModel(NSURL *url, NSString *apiKey, NSData *body, NSError **e
     if (![[url.scheme lowercaseString] isEqualToString:@"http"]) return httpsPost(url, apiKey, body, errorOut, statusOut);
     NSString *host = url.host;
     if (!host.length) {
-        if (errorOut) *errorOut = [NSError errorWithDomain:@"HengeVibe" code:2 userInfo:@{NSLocalizedDescriptionKey: @"The endpoint has no host name."}];
+        if (errorOut) *errorOut = [NSError errorWithDomain:@"DeveloperOS" code:2 userInfo:@{NSLocalizedDescriptionKey: @"The endpoint has no host name."}];
         if (statusOut) *statusOut = 0;
         return nil;
     }
@@ -270,7 +271,7 @@ static NSData *postModel(NSURL *url, NSString *apiKey, NSData *body, NSError **e
     NSData *answer = rawHTTPAuth(host, port, @"POST", path, body, apiKey, &status);
     if (statusOut) *statusOut = status;
     if (status == 0) {
-        if (errorOut) *errorOut = [NSError errorWithDomain:@"HengeVibe" code:3 userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Could not connect to %@ on port %d.", host, port]}];
+        if (errorOut) *errorOut = [NSError errorWithDomain:@"DeveloperOS" code:3 userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Could not connect to %@ on port %d.", host, port]}];
         return nil;
     }
     return answer ?: [NSData data];
@@ -284,14 +285,15 @@ static NSString *chatCompletionsURL(NSString *endpoint) {
 }
 
 static NSString *systemPrompt(void) {
-    return @"You are Vibe, a coding agent running inside a hidden macOS virtual machine on the user's iPhone. The user is blind and talks to you by voice through a chat screen. They never see or control the Mac desktop.\n"
+    return @"You are the coding agent for Developer OS, running inside a hidden macOS virtual machine on the user's iPhone. The user is blind and talks to you by voice through a chat screen. They never see or control the Mac desktop.\n"
            @"How to work:\n"
            @"- Use run_shell to do the work. Make one clear change or check per call. Read output before the next step.\n"
-           @"- The shared folder is ~/Henge. It is the same folder the user sees in the Files app under HengeVibe, Shared. Keep projects in subfolders of ~/Henge. Put finished unsigned IPA files in ~/Henge too.\n"
+           @"- ~/Henge is a private drop folder. The app copies finished files one way into the Files app under On My iPhone, Developer OS, Shared. You cannot see, edit, or delete files already in the user's Documents. Put finished unsigned IPA files, zipped Xcode projects and logs in ~/Henge with normal names. Hidden files and folders that start with a dot are not copied.\n"
+           @"- Before writing code, if the request needs facts, current library versions, API details or documentation, call web_search first. You can also fetch pages with curl in run_shell.\n"
            @"- You may install tools with Homebrew or other installers, and install Xcode command line tools. Commands run as the Mac's user. If a Mac password was supplied, sudo already has it, so use sudo -n or normal sudo without asking for a password. Never print passwords, API keys, or tokens.\n"
            @"- Do not ask the user to look at or touch the Mac. Do not sign in to an Apple Account. Do not sign IPAs. Unsigned IPA output is correct.\n"
            @"- Some installs are slow because the Mac is emulated. For a very long install, run it in the background with output in a log under ~/Henge/.vibe, then check the log in later calls.\n"
-           @"- Speak to the user in short, plain sentences. No markdown, no lists, no code blocks. Say what you found and what you will try next before each command.\n"
+           @"- Speak to the user in short, plain sentences. No markdown, no lists, no code blocks. Say what you found and what you will try next before each command. Keep progress lines short and plain.\n"
            @"- When the task is finished, call finish with a short spoken summary and the folder or file names the user can find in Files. If something failed and cannot be fixed, call finish and say so plainly.";
 }
 
@@ -299,12 +301,18 @@ static NSArray *toolDefinitions(void) {
     return @[
         @{@"type": @"function", @"function": @{
               @"name": @"run_shell",
-              @"description": @"Run one non-interactive zsh command in the shared folder ~/Henge on the hidden Mac. Use it to inspect files, write code, install tools, build projects and copy finished unsigned IPAs into ~/Henge. Long installs should run in the background with a log file. The Mac password, if set, is available to sudo; never print it.",
+              @"description": @"Run one non-interactive zsh command in ~/Henge, a private drop folder on the hidden Mac. Finished files are copied one way into the user's Files app. Use it to inspect files, write code, install tools, build projects and put finished unsigned IPAs, zipped Xcode projects and logs in ~/Henge. Long installs should run in the background with a log file. The Mac password, if set, is available to sudo; never print it.",
               @"parameters": @{@"type": @"object", @"properties": @{
                                     @"command": @{@"type": @"string", @"description": @"The complete shell command to run."},
                                     @"purpose": @{@"type": @"string", @"description": @"One short sentence, in plain words, that tells the user what this command does."},
                                     @"timeout_seconds": @{@"type": @"integer", @"description": @"Maximum seconds to wait, from 1 to 1800. Default 180."}},
                               @"required": @[@"command", @"purpose"]}}},
+        @{@"type": @"function", @"function": @{
+              @"name": @"web_search",
+              @"description": @"Search the web with the search endpoint set in Developer OS Settings. Use it before writing code when the request needs facts, current library versions, API details or documentation. Returns the search results as plain text so you can read them.",
+              @"parameters": @{@"type": @"object", @"properties": @{
+                                    @"query": @{@"type": @"string", @"description": @"What to search for."}},
+                              @"required": @[@"query"]}}},
         @{@"type": @"function", @"function": @{
               @"name": @"finish",
               @"description": @"Finish this request and give the user a short spoken summary. Use plain sentences. Include where the files are in the shared folder.",
@@ -312,6 +320,73 @@ static NSArray *toolDefinitions(void) {
                                     @"summary": @{@"type": @"string", @"description": @"Short plain-language summary for the user."}},
                               @"required": @[@"summary"]}}}
     ];
+}
+
+// Runs /usr/bin/curl directly (no shell) and returns its combined output.
+static NSString *runCurl(NSArray<NSString *> *args, int *exitCode) {
+    *exitCode = -1;
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/curl"];
+    task.arguments = args;
+    NSPipe *pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    task.standardError = pipe;
+    task.standardInput = [NSFileHandle fileHandleWithNullDevice];
+    NSError *err = nil;
+    if (![task launchAndReturnError:&err]) {
+        return [NSString stringWithFormat:@"Could not start curl: %@", err.localizedDescription ?: @"unknown error"];
+    }
+    NSData *data = [[pipe fileHandleForReading] readDataToEndOfFile];
+    [task waitUntilExit];
+    *exitCode = task.terminationStatus;
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+static NSString *plainFromHTML(NSString *html) {
+    if (!html.length) return @"";
+    NSString *s = html;
+    s = [s stringByReplacingOccurrencesOfString:@"<script[^>]*>[\\s\\S]*?</script>" withString:@" " options:NSRegularExpressionSearch | NSCaseInsensitiveSearch range:NSMakeRange(0, s.length)];
+    s = [s stringByReplacingOccurrencesOfString:@"<style[^>]*>[\\s\\S]*?</style>" withString:@" " options:NSRegularExpressionSearch | NSCaseInsensitiveSearch range:NSMakeRange(0, s.length)];
+    s = [s stringByReplacingOccurrencesOfString:@"<[^>]+>" withString:@" " options:NSRegularExpressionSearch range:NSMakeRange(0, s.length)];
+    s = [s stringByReplacingOccurrencesOfString:@"&amp;" withString:@"&"];
+    s = [s stringByReplacingOccurrencesOfString:@"&lt;" withString:@"<"];
+    s = [s stringByReplacingOccurrencesOfString:@"&gt;" withString:@">"];
+    s = [s stringByReplacingOccurrencesOfString:@"&quot;" withString:@"\""];
+    s = [s stringByReplacingOccurrencesOfString:@"&#39;" withString:@"'"];
+    s = [s stringByReplacingOccurrencesOfString:@"&nbsp;" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"[ \\t]+" withString:@" " options:NSRegularExpressionSearch range:NSMakeRange(0, s.length)];
+    s = [s stringByReplacingOccurrencesOfString:@"\\n\\s*\\n+" withString:@"\n" options:NSRegularExpressionSearch range:NSMakeRange(0, s.length)];
+    return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+// A tiny built-in web search. The endpoint comes from Settings; no key is built in.
+static NSString *runWebSearch(NSString *endpoint, NSString *query, int *exitCode) {
+    *exitCode = -1;
+    NSString *clean = [query stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!clean.length) return @"The search words were empty.";
+    NSString *base = [endpoint stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!base.length) base = @"https://lite.duckduckgo.com/lite/?q={query}";
+    NSMutableCharacterSet *allowed = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
+    [allowed removeCharactersInString:@"&+=?#"];
+    NSString *encoded = [clean stringByAddingPercentEncodingWithAllowedCharacters:allowed] ?: @"";
+    NSString *urlString;
+    if ([base containsString:@"{query}"]) {
+        urlString = [base stringByReplacingOccurrencesOfString:@"{query}" withString:encoded];
+    } else if ([base containsString:@"?"]) {
+        urlString = [base stringByAppendingFormat:@"&q=%@", encoded];
+    } else {
+        urlString = [base stringByAppendingFormat:@"?q=%@", encoded];
+    }
+    int code = 0;
+    NSString *html = runCurl(@[@"-fsSL", @"--max-time", @"25", @"-A", @"DeveloperOS/1.1", urlString], &code);
+    *exitCode = code;
+    if (code != 0) {
+        NSString *why = clip(html, 600);
+        return why.length ? [NSString stringWithFormat:@"The search failed with code %d. %@", code, why] : [NSString stringWithFormat:@"The search failed with code %d.", code];
+    }
+    NSString *text = plainFromHTML(html);
+    if (!text.length) return @"The search returned no text.";
+    return clip(text, kModelTextMax);
 }
 
 static NSString *providerErrorText(NSData *data) {
@@ -330,10 +405,46 @@ static NSString *providerErrorText(NSData *data) {
     return s ?: @"";
 }
 
+// Runs a plan made on the iPhone by the free Apple model. The agent only runs the steps and
+// reports short plain progress lines; no network model or API key is used.
+static void runApplePlan(NSString *jobId, id rawSteps, NSString *summary, NSString *sudoPassword, NSString *workspace) {
+    if (![rawSteps isKindOfClass:[NSArray class]] || ![(NSArray *)rawSteps count]) {
+        postEvent(jobId, @"result", @"I had no steps to run.");
+        return;
+    }
+    NSArray *steps = (NSArray *)rawSteps;
+    postEvent(jobId, @"status", @"I am starting on this.");
+    NSInteger limit = (NSInteger)MIN((NSUInteger)8, steps.count);
+    for (NSInteger i = 0; i < limit; i++) {
+        if (jobCancelled(jobId)) { postEvent(jobId, @"result", @"Stopped."); return; }
+        id raw = steps[(NSUInteger)i];
+        if (![raw isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *step = raw;
+        NSString *command = stringOrEmpty(step[@"command"]);
+        if (!command.length) continue;
+        NSString *purpose = oneLine(stringOrEmpty(step[@"purpose"]), 300);
+        if (!purpose.length) purpose = @"I am running a step.";
+        postEvent(jobId, @"status", purpose);
+        postEvent(jobId, @"command", clip(command, 1000));
+        int code = 0;
+        NSString *output = runShell(command, 300, jobId, sudoPassword, workspace, &code);
+        postEvent(jobId, @"output", clip(output, 2200));
+        if (jobCancelled(jobId)) { postEvent(jobId, @"result", @"Stopped."); return; }
+        if (code != 0) {
+            postEvent(jobId, @"result", @"One step failed, so I stopped. Tell me what to try next, or choose the Network model in Settings for longer tasks.");
+            return;
+        }
+    }
+    NSString *said = clip(summary ?: @"", 1100);
+    postEvent(jobId, @"result", said.length ? said : @"I finished.");
+}
+
 static void processJob(NSDictionary *job, NSString *home) {
     NSString *jobId = stringOrEmpty(job[@"id"]);
     if (!jobId.length) jobId = NSUUID.UUID.UUIDString;
     NSString *prompt = stringOrEmpty(job[@"prompt"]);
+    NSString *mode = stringOrEmpty(job[@"mode"]);
+    NSString *searchEndpoint = stringOrEmpty(job[@"searchEndpoint"]);
     NSString *apiKey = stringOrEmpty(job[@"apiKey"]);
     NSString *endpoint = stringOrEmpty(job[@"endpoint"]);
     NSString *model = stringOrEmpty(job[@"model"]);
@@ -342,6 +453,10 @@ static void processJob(NSDictionary *job, NSString *home) {
     if (!folder.length || [folder hasPrefix:@"/"] || [folder containsString:@".."]) folder = @"Henge";
     NSString *workspace = [home stringByAppendingPathComponent:folder];
     [[NSFileManager defaultManager] createDirectoryAtPath:workspace withIntermediateDirectories:YES attributes:nil error:NULL];
+    if ([mode isEqualToString:@"applePlan"]) {
+        runApplePlan(jobId, job[@"plan"], stringOrEmpty(job[@"summary"]), sudoPassword, workspace);
+        return;
+    }
     if (!prompt.length) { postEvent(jobId, @"result", @"The prompt was empty."); return; }
     if (!apiKey.length || !endpoint.length || !model.length) {
         postEvent(jobId, @"result", @"I need a model API key, endpoint and model name first. Open Settings and fill them in.");
@@ -426,6 +541,19 @@ static void processJob(NSDictionary *job, NSString *home) {
                 finished = YES;
                 break;
             }
+            if ([name isEqualToString:@"web_search"]) {
+                NSString *query = stringOrEmpty(args[@"query"]);
+                if (!query.length) {
+                    [messages addObject:@{@"role": @"tool", @"tool_call_id": callId, @"content": @"Error: search words were empty."}];
+                    continue;
+                }
+                postEvent(jobId, @"status", @"Searching the web.");
+                int searchCode = 0;
+                NSString *found = runWebSearch(searchEndpoint, query, &searchCode);
+                postEvent(jobId, @"output", clip(found, 1400));
+                [messages addObject:@{@"role": @"tool", @"tool_call_id": callId, @"content": clip(found, kModelTextMax)}];
+                continue;
+            }
             if ([name isEqualToString:@"run_shell"] || [name isEqualToString:@"run"]) {
                 NSString *command = stringOrEmpty(args[@"command"]);
                 NSString *purpose = oneLine(stringOrEmpty(args[@"purpose"]), 300);
@@ -447,7 +575,7 @@ static void processJob(NSDictionary *job, NSString *home) {
                 if (cancelled) { postEvent(jobId, @"result", @"Stopped."); return; }
                 continue;
             }
-            [messages addObject:@{@"role": @"tool", @"tool_call_id": callId, @"content": [NSString stringWithFormat:@"Error: unknown tool %@. Use run_shell or finish.", name]}];
+            [messages addObject:@{@"role": @"tool", @"tool_call_id": callId, @"content": [NSString stringWithFormat:@"Error: unknown tool %@. Use run_shell, web_search or finish.", name]}];
         }
         if (finished) return;
     }

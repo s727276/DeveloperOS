@@ -1,4 +1,4 @@
-name: Henge
+name: DeveloperOS
 options:
   bundleIdPrefix: com.henge
   deploymentTarget:
@@ -8,12 +8,11 @@ options:
 settings:
   base:
     # The app and its JIT helper follow this together (the helper's id sits under the app's).
-    # HengeVibe keeps Henge's bundle identifier on purpose: installed over Henge, it keeps the
-    # already set-up Mac and its disk. Change this to a new identifier for a side-by-side build.
-    HENGE_BUNDLE_IDENTIFIER: com.henge.app
+    # Developer OS has its own bundle identifier.
+    DEVELOPEROS_BUNDLE_IDENTIFIER: com.andrew.developeros
     # The app's entitlements file. Override on the xcodebuild command line (the JIT helper doesn't use it, so a
     # personal team can sign the app with fewer entitlements without touching the helper).
-    # HengeVibe ships with the free-Apple-ID entitlements (the same two keys upstream's personal team file has).
+    # Developer OS ships with the free-Apple-ID entitlements (the same two keys upstream's personal team file has).
     HENGE_ENTITLEMENTS: Henge/Henge.personal.entitlements
     ARCHS: arm64
     ONLY_ACTIVE_ARCH: YES
@@ -24,7 +23,7 @@ settings:
     CLANG_C_LANGUAGE_STANDARD: c11
 
 targets:
-  Henge:
+  DeveloperOS:
     type: application
     platform: iOS
     sources:
@@ -46,8 +45,8 @@ targets:
       - path: HengeJITHelper/HengeJITMessages.swift
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(HENGE_BUNDLE_IDENTIFIER)
-        PRODUCT_NAME: HengeVibe
+        PRODUCT_BUNDLE_IDENTIFIER: $(DEVELOPEROS_BUNDLE_IDENTIFIER)
+        PRODUCT_NAME: DeveloperOS
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         INFOPLIST_FILE: Henge/Info.plist
@@ -107,7 +106,7 @@ targets:
           - "UniformTypeIdentifiers"
     dependencies:
       # Built-in StikJIT's debugger process. Embedded into PlugIns/.
-      - target: HengeJITHelper
+      - target: DeveloperOSJITHelper
     preBuildScripts:
       - name: Build the engine
         script: |
@@ -166,7 +165,7 @@ targets:
 
   # Built-in StikJIT's debugger (Husk docs/06-built-in-jit.md): a process cannot
   # debug itself, so StikJIT runs here and attaches to the app. iOS 26 and later.
-  HengeJITHelper:
+  DeveloperOSJITHelper:
     type: app-extension
     platform: iOS
     deploymentTarget: "26.0"
@@ -176,7 +175,7 @@ targets:
           - "Info.plist"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(HENGE_BUNDLE_IDENTIFIER).JITHelper
+        PRODUCT_BUNDLE_IDENTIFIER: $(DEVELOPEROS_BUNDLE_IDENTIFIER).JITHelper
         INFOPLIST_FILE: HengeJITHelper/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         APPLICATION_EXTENSION_API_ONLY: YES

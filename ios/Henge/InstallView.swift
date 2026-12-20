@@ -50,6 +50,13 @@ struct InstallView: View {
 
     @ViewBuilder private var chooser: some View {
         DeskHeading("Version")
+        Text("This iPhone has about 196 GB free. Each version below says how much space it needs and which Xcode it can run.")
+            .font(.system(size: 13))
+            .foregroundStyle(Desk.dim)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+            .padding(.bottom, 6)
+            .accessibilityLabel("This iPhone has about 196 gigabytes free. Each version below says how much space it needs and which Xcode it can run.")
         VStack(spacing: 0) {
             ForEach(MacOSRelease.all) { r in
                 HStack(spacing: 0) {
@@ -124,7 +131,7 @@ struct InstallView: View {
         .buttonStyle(DeskButtonStyle(enabled: jitReady && !Device.chipTooOld))
         .disabled(!jitReady || Device.chipTooOld)
         .padding(.top, 20)
-        Text(Device.chipTooOld ? Device.chipTooOldText : jitReady ? "Keep Henge open and the \(Device.name) plugged in. Needs about \(ByteText.string(UInt64(Installer.spaceNeeded(release)))) free."
+        Text(Device.chipTooOld ? Device.chipTooOldText : jitReady ? "Keep Developer OS open and the \(Device.name) plugged in. Needs about \(ByteText.string(UInt64(Installer.spaceNeeded(release)))) free."
                                 : JITBootstrap.lastFailure ?? "Turn on JIT first. \(jit.automaticDescription)")
             .font(.system(size: 13))
             .foregroundStyle(Desk.dim)
@@ -151,6 +158,9 @@ struct InstallView: View {
                     Text("\(ByteText.string(UInt64(r.bytes))) download").font(.system(size: 13)).foregroundStyle(Desk.dim)
                 }
                 Text(r.note).font(.system(size: 13)).foregroundStyle(Desk.dim)
+                Text("Needs about \(ByteText.string(UInt64(Installer.spaceNeeded(r)))) free. \(r.xcodeLine)")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Desk.text)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             if release == r { Image(systemName: "checkmark").font(.system(size: 15, weight: .bold)).foregroundStyle(Desk.accentLight) }

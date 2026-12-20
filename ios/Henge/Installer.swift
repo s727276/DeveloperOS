@@ -36,6 +36,18 @@ struct MacOSRelease: Identifiable, Hashable {
 
     /// Selected in the Install tab when nothing is downloaded yet: the one Henge is tested with most.
     static let recommended = all.first { $0.id == "24G90" } ?? all[0]
+
+    /// Which Xcode this macOS can run, in one plain line.
+    var xcodeLine: String {
+        switch id {
+        case "22G120": return "Runs Xcode 15."
+        case "23G93": return "Runs Xcode 15 and 16, up to Xcode 16.2."
+        case "24G90": return "Runs Xcode 26, up to Xcode 26.3."
+        case "25G83": return "Runs Xcode 26 and Xcode 27. macOS 26.4 or later is the floor for Xcode 27."
+        case "26B123": return "Runs Xcode 27. macOS 26.4 or later is the floor for Xcode 27."
+        default: return ""
+        }
+    }
 }
 
 /// Downloads a restore image and installs it on a new virtual Mac, on the

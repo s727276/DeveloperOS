@@ -1,8 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// The shared folder in the app: Documents/Shared, the same folder macOS sees as ~/Henge and the
-/// Files app shows under On My iPhone, HengeVibe, Shared.
+/// The shared folder in the app: Documents/Shared, the folder the Files app shows under On My
+/// iPhone, Developer OS, Shared. The Mac never mounts it: the Mac writes to a private drop folder
+/// and the app copies finished files here one way. Nothing ever goes back into the drop folder.
 struct ProjectsView: View {
     var body: some View {
         NavigationStack {
@@ -56,7 +57,7 @@ private struct FileBrowserView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Open Files app") { openFilesApp() }
-                    .accessibilityHint("Opens the system Files app. Your shared folder is in On My iPhone, HengeVibe, Shared.")
+                    .accessibilityHint("Opens the system Files app. Your shared folder is in On My iPhone, Developer OS, Shared.")
             }
         }
         .onAppear { reload() }
@@ -68,7 +69,7 @@ private struct FileBrowserView: View {
             Text("Your files")
                 .font(.title2.weight(.bold))
                 .foregroundStyle(Desk.text)
-            Text("Projects and unsigned IPA files from the Mac appear here. This is the folder named Shared in the Files app, under On My iPhone, HengeVibe.")
+            Text("Finished projects, logs and unsigned IPA files from the Mac appear here. The app copies them one way from a private drop folder, so the agent can never edit or delete your existing files. This is the folder named Shared in the Files app, under On My iPhone, Developer OS.")
                 .font(.body)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)

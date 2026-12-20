@@ -1,31 +1,39 @@
-# HengeVibe guest setup, agent and limits
+# Developer OS guest setup, agent and limits
 
-See [vibe.md](vibe.md) for the overview and transport.
+See [vibe.md](vibe.md) for the overview, transport, model choice, drop folder, Red Store handoff and pairing details.
 
 ## Guest setup
 
-Auto-bootstrap opens Terminal and runs Henge's install script, then the `vibe-install` endpoint script. That script downloads the agent to `~/Library/Application Support/Henge/vibe-agent`, writes `~/Library/LaunchAgents/com.hengevibe.agent.plist` (Aqua, KeepAlive, Background) and starts it.
+Auto-bootstrap opens Terminal and runs Henge's install script, then the `vibe-install` endpoint script. That script downloads the agent to `~/Library/Application Support/DeveloperOS/vibe-agent`, writes `~/Library/LaunchAgents/com.andrew.developeros.agent.plist` (Aqua, KeepAlive, Background) and starts it. It also stops the older `com.hengevibe.agent` job when present.
 
 `VibeSession.driveAutoBootstrap()` injects keys: about 55 seconds after boot, if a Mac password is saved, Escape, password, Return; about 95 seconds, Escape, Cmd+Space, type `Terminal`, Return, wait 20 seconds, type the setup command, Return. It retries up to 6 times, 55 seconds apart, unless the heartbeat arrives first. This assumes the Mac is past Setup Assistant and at the login window or logged in. Fresh Setup Assistant is not solved blind. **Wake Mac helper** repeats the injection.
 
 ## Guest agent
 
-`tools/vibe-agent.m` is a Foundation-only Objective-C binary for arm64 macOS 12+, ad-hoc signed at build time. It uses raw sockets for plain HTTP to 10.0.2.4 and `NSURLSession` for HTTPS. It sends `model`, `messages`, tools `run_shell` and `finish`, `tool_choice: auto`, `temperature: 0.2` to an OpenAI-compatible Chat Completions URL (`/v1` or full `/chat/completions`).
+`tools/vibe-agent.m` is a Foundation-only Objective-C binary for arm64 macOS 12+, ad-hoc signed at build time. It uses raw sockets for plain HTTP to 10.0.2.4 and `NSURLSession` for HTTPS.
 
-The shell tool runs `/bin/zsh -lc` in `~/Henge` with Homebrew in PATH, output in a temporary file deleted after reading, a default 180-second timeout (1 to 1800) and cancel polling. If a Mac password is in the job, the helper uses it for administrator installs and keeps the sudo timestamp fresh during long installs. Events are `status`, `command`, `output` or `result`; `result` ends the busy state. Text is clipped for VoiceOver (status/result up to 3500 characters, output 2200 in chat, 12000 to the model).
+For a network-model job it sends `model`, `messages`, tools `run_shell`, `web_search` and `finish`, `tool_choice: auto`, `temperature: 0.2` to an OpenAI-compatible Chat Completions URL (`/v1` or full `/chat/completions`). For an Apple-model job (`mode: "applePlan"`) it runs the steps made on the iPhone in order, with no API key and no network model call. `web_search` uses the job's `searchEndpoint` and `/usr/bin/curl`; nothing is hardcoded except a default endpoint when Settings is empty.
+
+The shell tool runs `/bin/zsh -lc` in `~/Henge` (the private drop folder) with Homebrew in PATH, output in a temporary file deleted after reading, a default 180-second timeout (1 to 1800) and cancel polling. If a Mac password is in the job, the helper uses it for administrator installs and keeps the sudo timestamp fresh during long installs. Events are `status`, `command`, `output` or `result`; `result` ends the busy state. Progress lines are short and plain. Text is clipped for VoiceOver (status/result up to 3500 characters, output 2200 in chat, 12000 to the model).
 
 ## Keys, folder and VoiceOver
 
-The API key and optional Mac password live in the iOS keychain (service `com.henge.app.hengevibe`, `AfterFirstUnlockThisDeviceOnly`). They are read only to build a job JSON. They are not written to chat history, shared files, or the guest. The agent sends the key only as a Bearer header to the chosen model endpoint. No key is bundled.
+The model API key and optional Mac password live in the iOS keychain (service `com.andrew.developeros`, `AfterFirstUnlockThisDeviceOnly`). They are read only to build a job JSON. They are not written to chat history, shared files, or the guest. The agent sends the key only as a Bearer header to the chosen model endpoint. No key is bundled. The Free Apple model and the local model slot need no key.
 
-`Documents/Shared` is mounted at `~/Henge` and shown in Files under On My iPhone, HengeVibe, Shared. `ProjectsView` browses it and offers Share. HengeVibe does not sign IPAs. `ChatView` labels the status card, prompt field, Send, Stop and every bubble, and announces key status and results. All settings rows and buttons are labelled. The launch cover is black and the tab bar is red.
+The pairing file is stored in the same keychain (account `jit-pairing-file`), never in Documents, never shown and never logged. It goes only to the built-in JIT helper.
+
+The Mac mounts a private drop folder (`Application Support/DeveloperOS/Drop`) as `~/Henge`. The app copies finished files one way from that drop folder into `Documents/Shared`, shown in Files under On My iPhone › Developer OS › Shared. Copies never go back into the drop folder, and existing files in Documents are never edited or deleted. `ProjectsView` browses `Documents/Shared` and offers Share. Developer OS does not sign IPAs; Red Store or another signing app does that. `ChatView` labels the status card, prompt field, Send, Stop and every bubble, announces key status and results, and offers **Open in Red Store** after a successful IPA build. All settings rows and buttons are labelled. The launch cover is black and the tab bar is red.
+
+Settings has three model choices with plain words for cost, key and network. The default is the Free Apple model. The Network model keeps the OpenAI-compatible endpoint, model name and key fields. The Local model slot is marked coming later and has model file import from Files plus memory advice. The last settings row is the credits line: `Developer: Andrew · AI assistant that helped build this app: Freebuff AI`.
 
 ## Limits
 
-- Real-device behaviour (VM boot, JIT, VoiceOver, bootstrap, Homebrew, model call, IPA output) has not been tested by the fork author. CI compile-checks and builds the IPA.
+- Real-device behaviour (VM boot, JIT, VoiceOver, bootstrap, Homebrew, free Apple model planning, network model call, Red Store handoff, IPA output) has not been tested by the fork author. CI compile-checks and builds the IPA.
 - Fresh Setup Assistant is not solved blind.
-- A fully on-device model is not practical in version 1; network calls are by design.
+- The Free Apple model needs iOS 26 or later, Apple Intelligence on, a supported iPhone and a supported language. It plans small jobs; long tool loops need the Network model.
+- A local llama.cpp style model is coming later. Only the slot, file import and memory advice exist now. A small quantized model from 1.5B to 8B parameters fits; keep 4 to 8 GB free. Do not download giant models.
 - One running Mac per launch, as in Henge.
 - Legacy Henge screens still compile but are not reachable.
 
-GPL-2.0-or-later. Henge is by Leviidev. HengeVibe: https://github.com/s727276/HengeVibe.
+GPL-2.0-or-later. Henge is by Leviidev. Developer OS: https://github.com/s727276/DeveloperOS.
+Developer: Andrew · AI assistant that helped build this app: Freebuff AI.

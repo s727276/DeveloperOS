@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds HengeVibe for iOS and writes ~/Desktop/HengeVibe.ipa (or ~/Desktop/HengeVibe.tipa with --trollstore).
+# Builds Developer OS for iOS and writes ~/Desktop/DeveloperOS.ipa (or ~/Desktop/DeveloperOS.tipa with --trollstore).
 # Unsigned build, then signed ad hoc inside out with the entitlements file named by the
 # HENGE_ENTITLEMENTS environment variable (default Henge/Henge.personal.entitlements, which a
 # free Apple ID can re-sign), as Husk's package_ipa.sh does: the sideloader (SideStore, AltStore,
@@ -9,14 +9,14 @@ set -e
 IOS="$(cd "$(dirname "$0")/.." && pwd)"
 TROLLSTORE=false
 [ "$1" = "--trollstore" ] && TROLLSTORE=true
-OUT="${HENGE_IPA_OUT:-$HOME/Desktop/HengeVibe.ipa}" # HENGE_IPA_OUT: somewhere else (a trial build that must not replace the one on the Desktop)
-[ "$TROLLSTORE" = true ] && OUT="$HOME/Desktop/HengeVibe.tipa"
+OUT="${HENGE_IPA_OUT:-$HOME/Desktop/DeveloperOS.ipa}" # HENGE_IPA_OUT: somewhere else (a trial build that must not replace the one on the Desktop)
+[ "$TROLLSTORE" = true ] && OUT="$HOME/Desktop/DeveloperOS.tipa"
 [ -d "$IOS/deps/StikJIT.xcframework" ] || "$IOS/scripts/fetch_deps.sh"
 cd "$IOS"
 xcodegen generate >/dev/null
 DD="$IOS/build/DerivedData"
 mkdir -p "$IOS/build"
-xcodebuild -project Henge.xcodeproj -scheme Henge -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+xcodebuild -project DeveloperOS.xcodeproj -scheme DeveloperOS -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
     -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > "$DD.buildlog" 2>&1 || {
     # Never package what an older build left behind.
     grep -E "error:|BUILD" "$DD.buildlog" | sort -u
@@ -24,10 +24,10 @@ xcodebuild -project Henge.xcodeproj -scheme Henge -configuration Release -sdk ip
     exit 1
 }
 grep -E "BUILD" "$DD.buildlog" || true
-APP="$DD/Build/Products/Release-iphoneos/HengeVibe.app"
+APP="$DD/Build/Products/Release-iphoneos/DeveloperOS.app"
 rc=0
-for f in "$APP/HengeVibe" "$APP/henge-jit.js" "$APP/henge-agent.gz" "$APP/vibe-agent.gz" \
-         "$APP/PlugIns/HengeJITHelper.appex/HengeJITHelper" \
+for f in "$APP/DeveloperOS" "$APP/henge-jit.js" "$APP/henge-agent.gz" "$APP/vibe-agent.gz" \
+         "$APP/PlugIns/DeveloperOSJITHelper.appex/DeveloperOSJITHelper" \
          "$APP/Frameworks/StikJIT.framework/StikJIT" "$APP/Frameworks/StikJIT.framework/Info.plist"; do
     if [ -f "$f" ]; then printf "  ok       %s\n" "${f#$APP/}"; else echo "  MISSING  ${f#$APP/}" >&2; rc=1; fi
 done
@@ -42,7 +42,7 @@ ENT="$STAGE/entitlements.plist"
 cp "$IOS/${HENGE_ENTITLEMENTS:-Henge/Henge.personal.entitlements}" "$ENT"
 BANNED_KEYS=("com.apple.private.cs.debugger" "dynamic-codesigning" "com.apple.private.skip-library-validation")
 if [ "$TROLLSTORE" = true ]; then for k in "${BANNED_KEYS[@]}"; do plutil -remove "$k" "$ENT" 2>/dev/null || true; done; fi
-SAPP="$STAGE/Payload/HengeVibe.app"
+SAPP="$STAGE/Payload/DeveloperOS.app"
 plutil -insert HengeBuildCommit -string "$(git -C "$IOS/.." rev-parse --short=12 HEAD 2>/dev/null || echo unknown)" "$SAPP/Info.plist"
 plutil -insert HengeBuildDate -string "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SAPP/Info.plist"
 # Apple's boot ROM is fetched on the device (BootROM.swift) and must never ship. An older build folder can still
