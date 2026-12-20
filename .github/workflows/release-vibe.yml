@@ -1,0 +1,45 @@
+name: Attach IPA to a release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Build run id that holds the IPA artifact
+        required: true
+        type: string
+      tag:
+        description: Release tag to attach the IPA to
+        required: true
+        type: string
+      asset_name:
+        description: Name of the release asset
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the IPA artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euxo pipefail
+          ART=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[] | select(.name | startswith("HengeVibe-ipa-")) | .name' | head -1)
+          gh run download "$RUN_ID" -R "${{ github.repository }}" -n "$ART" -D dist
+          ls -lh dist
+      - name: Attach the IPA to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          ASSET: ${{ inputs.asset_name }}
+        run: |
+          set -euxo pipefail
+          cp dist/HengeVibe.ipa "dist/$ASSET"
+          gh release upload "$TAG" "dist/$ASSET" -R "${{ github.repository }}" --clobber
+          gh release view "$TAG" -R "${{ github.repository }}" --json assets --jq '.assets[] | [.name, .size] | @tsv'
