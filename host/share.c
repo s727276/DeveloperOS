@@ -36,6 +36,7 @@
 
 static char root[PATH_MAX];
 static char agent_path[PATH_MAX];
+static char vibe_agent_path[PATH_MAX];
 
 /* ---- the clipboard ---- */
 
@@ -577,6 +578,8 @@ static int do_lock(Conn *c, Request *r) {
     return rc;
 }
 
+#include "vibe_transport.inc"
+
 /* ---- /.henge/ ---- */
 
 /* What "curl -s http://10.0.2.4/.henge/install | sh" runs in macOS. */
@@ -719,6 +722,7 @@ static int serve_henge(Conn *c, Request *r) {
         return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", s, strlen(s));
     }
     if (!strcmp(what, "agent") && !strcmp(r->method, "GET")) return serve_agent(c, r);
+#include "vibe_routes.inc"
     if (!strcmp(what, "clipboard") && !strcmp(r->method, "GET")) return clipboard_get(c, r);
     if (!strcmp(what, "clipboard") && !strcmp(r->method, "PUT")) return clipboard_put(c, r);
     if (body_discard(c, r) != 0) return -1;
