@@ -13,17 +13,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
-      - name: Patch share server and setup command
+      - name: Fix the guest agent endpoint check
         run: python3 tools/patch_vibe.py
-      - name: Commit the patch
+      - name: Commit the fix
         run: |
           set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add host/share.c ios/Henge/Sharing.swift
+          git add tools/vibe-agent.m
           if git diff --cached --quiet; then
             echo "Nothing to change."
           else
-            git commit -m "Wire Vibe transport into the share server and setup command"
+            git commit -m "Fix Objective-C scheme check in the Vibe guest agent"
             git push
           fi
