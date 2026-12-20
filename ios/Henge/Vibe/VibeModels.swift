@@ -29,11 +29,38 @@ enum AppleModelPlanner {
 
     private enum Failure {
         case retry
+        case notReady
         case stop(String)
         case cancelled
     }
 
     private static let genericFailure = "The free Apple model could not make a plan just now. Try again, or choose the Network model in Settings."
+    private static let notReadyFailure = "The free Apple model is still getting ready. Wait a moment and try again, or choose the Network model in Settings."
+    private static let lastTryKey = "vibe.appleModelLastTry"
+
+    /// Short status line for Settings: one of the plain states Andrew asked for.
+    static var statusLine: String {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            let model = SystemLanguageModel.default
+            switch model.availability {
+            case .available:
+                return model.supportsLocale(Locale.current) ? "Available and ready." : "Language not supported."
+            case .unavailable(.deviceNotEligible):
+                return "Device not supported."
+            case .unavailable(.appleIntelligenceNotEnabled):
+                return "Apple Intelligence is off."
+            case .unavailable(.modelNotReady):
+                return "Model is downloading or not ready."
+            @unknown default:
+                return "Not available right now."
+            }
+        }
+        #endif
+        return "Needs iOS 26 or later."
+    }
+
+    static var statusText: String { statusLine }
 
     /// nil when the free Apple model can plan now; otherwise a short plain reason to speak.
     static var availabilityMessage: String? {
@@ -48,7 +75,7 @@ enum AppleModelPlanner {
             case .unavailable(.appleIntelligenceNotEnabled):
                 return "The free Apple model needs Apple Intelligence. Turn it on in iPhone Settings, then try again, or choose the Network model in Settings."
             case .unavailable(.modelNotReady):
-                return "The free Apple model is still getting ready. Wait a moment and try again, or choose the Network model in Settings."
+                return notReadyFailure
             @unknown default:
                 return "The free Apple model is not available right now. Choose the Network model in Settings."
             }
@@ -61,8 +88,58 @@ enum AppleModelPlanner {
         return "The free Apple model needs iOS 26 or later. Choose the Network model in Settings."
     }
 
-    static var statusText: String {
-        availabilityMessage ?? "Ready. Free, no key, no network for the model."
+    /// True when the FoundationModels framework can be loaded on this device.
+    static var frameworkPresent: Bool {
+        let paths = ["/System/Library/Frameworks/FoundationModels.framework/FoundationModels",
+                     "/System/Library/PrivateFrameworks/FoundationModels.framework/FoundationModels"]
+        return paths.contains { dlopen($0, RTLD_LAZY) != nil }
+    }
+
+    /// What the last planning try did, saved across launches for the Settings diagnostic line.
+    static var lastTryLine: String {
+        UserDefaults.standard.string(forKey: lastTryKey) ?? "No try yet."
+    }
+
+    private static func record(_ text: String) {
+        UserDefaults.standard.set(text, forKey: lastTryKey)
+    }
+
+    private static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        var text = "\(ns.domain) code \(ns.code)"
+        let detail = String(describing: error)
+        if !detail.isEmpty { text += ": \(detail)" }
+        let clean = text.replacingOccurrences(of: "\n", with: " ")
+        return String(clean.prefix(200))
+    }
+
+    /// A plain line for Andrew to read aloud. It names the device, system, framework, real
+    /// availability, language state and the exact last error.
+    static var diagnosticLine: String {
+        var parts: [String] = []
+        parts.append("Apple model check on \(UIDevice.current.model), iOS \(UIDevice.current.systemVersion).")
+        parts.append("Status: \(statusLine)")
+        parts.append("Framework: \(frameworkPresent ? "present" : "missing").")
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            let model = SystemLanguageModel.default
+            let intelligence: String
+            switch model.availability {
+            case .available: intelligence = "on"
+            case .unavailable(.appleIntelligenceNotEnabled): intelligence = "off"
+            case .unavailable(.deviceNotEligible): intelligence = "device not supported"
+            case .unavailable(.modelNotReady): intelligence = "on, model downloading"
+            @unknown default: intelligence = "unknown"
+            }
+            parts.append("Apple Intelligence: \(intelligence).")
+            parts.append("Language supported: \(model.supportsLocale(Locale.current) ? "yes" : "no").")
+            parts.append("Locale: \(Locale.current.identifier).")
+            let languages = model.supportedLanguages.prefix(6).map { String(describing: $0) }.joined(separator: ", ")
+            if !languages.isEmpty { parts.append("Model languages: \(languages).") }
+        }
+        #endif
+        parts.append("Last try: \(lastTryLine)")
+        return parts.joined(separator: " ")
     }
 
     static func plan(prompt: String) async throws -> Plan {
@@ -71,6 +148,7 @@ enum AppleModelPlanner {
             throw PlanError(spoken: "Type a prompt first.")
         }
         if let why = availabilityMessage {
+            record("Not tried: the model is not available. \(statusLine)")
             throw PlanError(spoken: why)
         }
         #if canImport(FoundationModels)
@@ -80,23 +158,30 @@ enum AppleModelPlanner {
                 try? Task.checkCancellation()
                 // The model can become not ready between attempts; check again each time.
                 if let why = availabilityMessage {
+                    record("Not tried: the model became unavailable. \(statusLine)")
                     throw PlanError(spoken: why)
                 }
                 do {
                     let raw = try await respondOnce(prompt: cleanPrompt)
-                    return try decodePlan(raw)
+                    let plan = try decodePlan(raw)
+                    record("Worked.")
+                    return plan
                 } catch let error as PlanError {
+                    record("Answered, but the plan could not be read: \(error.spoken)")
                     throw error
                 } catch is CancellationError {
+                    record("Stopped while planning.")
                     throw PlanError(spoken: "Planning stopped.")
                 } catch {
                     lastFailure = classify(error)
+                    let detail = describe(error)
+                    record("Failed on try \(attempt + 1): \(detail)")
                     switch lastFailure {
                     case .cancelled:
                         throw PlanError(spoken: "Planning stopped.")
                     case .stop(let why):
                         throw PlanError(spoken: why)
-                    case .retry:
+                    case .retry, .notReady:
                         // A fresh session and a short wait clear a rate limit, a busy
                         // responder or a model that was still finishing its setup.
                         if attempt < 2 {
@@ -109,10 +194,12 @@ enum AppleModelPlanner {
             switch lastFailure {
             case .stop(let why): throw PlanError(spoken: why)
             case .cancelled: throw PlanError(spoken: "Planning stopped.")
+            case .notReady: throw PlanError(spoken: notReadyFailure)
             case .retry: throw PlanError(spoken: genericFailure)
             }
         }
         #endif
+        record("Not tried: this build cannot load Foundation Models.")
         throw PlanError(spoken: "The free Apple model needs iOS 26 or later. Choose the Network model in Settings.")
     }
 
@@ -131,6 +218,7 @@ enum AppleModelPlanner {
     - To read facts from the web, use curl in a command.
     - Keep commands simple and local. Do not touch files outside the Henge folder.
     - Commands may prepare the hidden Mac, such as installing tools or writing files in the Henge folder. Do not change app settings or phone settings, and never overwrite the user's model choice, API key, search endpoint, pairing file, Mac password or drop folder choice.
+    - Do not turn on VoiceOver, Zoom, or other accessibility features in the Mac unless the user asks for that in the request. They can stop the Mac from being set up.
     - If the request is unclear, make a short plan that checks what is there.
     """
 
@@ -147,8 +235,15 @@ enum AppleModelPlanner {
 
     @available(iOS 26.0, *)
     private static func classify(_ error: Error) -> Failure {
-        // Xcode 27 and iOS 27 throw LanguageModelError; earlier systems throw GenerationError.
+        // Xcode 27 and iOS 27 throw LanguageModelError, SystemLanguageModel.Error or
+        // LanguageModelSession.Error; earlier systems throw GenerationError.
         if #available(iOS 27.0, *) {
+            if error is SystemLanguageModel.Error {
+                return .notReady
+            }
+            if error is LanguageModelSession.Error {
+                return .retry
+            }
             if let modelError = error as? LanguageModelError {
                 switch modelError {
                 case .rateLimited, .timeout:
@@ -168,8 +263,10 @@ enum AppleModelPlanner {
         }
         if let generation = error as? LanguageModelSession.GenerationError {
             switch generation {
-            case .rateLimited, .concurrentRequests, .assetsUnavailable:
+            case .rateLimited, .concurrentRequests:
                 return .retry
+            case .assetsUnavailable:
+                return .notReady
             case .guardrailViolation, .refusal:
                 return .stop("The free Apple model refused that request. Try other words, or choose the Network model in Settings.")
             case .unsupportedLanguageOrLocale:
@@ -255,6 +352,43 @@ enum AppleModelPlanner {
         }
         guard !steps.isEmpty else { return nil }
         return Plan(summary: summary, steps: steps)
+    }
+
+    // MARK: Direct spoken commands on the phone
+
+    /// Short direct commands Andrew can type in the chat. They are handled on the iPhone, need no
+    /// model and no key, run on the hidden Mac and end with one short spoken confirmation.
+    static func directPlan(prompt: String) -> Plan? {
+        let text = prompt.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        func has(_ words: [String]) -> Bool { words.contains { text.contains($0) } }
+        let off = has(["disable", "turn off", "turn it off", "shut off", "switch off", "stop", "kill", "off", "remove", "deactivate"])
+        guard off else { return nil }
+
+        if has(["voiceover", "voice over", "voice-over"]) {
+            return Plan(
+                summary: "VoiceOver is off in the Mac.",
+                steps: [Step(purpose: "I am turning off VoiceOver in the Mac.",
+                             command: "defaults write com.apple.universalaccess voiceOverTouchEnabled -bool false; defaults write com.apple.universalaccess voiceOverOnOffKey -bool false; killall VoiceOver 2>/dev/null || true")])
+        }
+        if has(["screen saver", "screensaver"]) {
+            return Plan(
+                summary: "The screen saver is off in the Mac.",
+                steps: [Step(purpose: "I am turning off the screen saver in the Mac.",
+                             command: "defaults -currentHost write com.apple.screensaver idleTime -int 0; defaults write com.apple.screensaver idleTime -int 0; killall ScreenSaverEngine 2>/dev/null || true")])
+        }
+        if has(["notification", "notifications", "notification prompts", "alerts", "pop-up", "popup", "pop-ups", "popups"]) {
+            return Plan(
+                summary: "Notification prompts and automatic update checks are off in the Mac.",
+                steps: [Step(purpose: "I am turning off notification prompts in the Mac.",
+                             command: "defaults -currentHost write com.apple.notificationcenterui doNotDisturb -bool true; defaults write com.apple.notificationcenterui doNotDisturb -bool true; defaults write com.apple.SoftwareUpdate AutomaticCheckEnabled -bool false; defaults write com.apple.SoftwareUpdate AutomaticDownload -bool false; defaults write com.apple.SoftwareUpdate CriticalUpdateInstall -bool false; killall NotificationCenter 2>/dev/null || true")])
+        }
+        if has(["software update", "automatic update", "update prompts", "update notifications", "updates"]) {
+            return Plan(
+                summary: "Automatic update checks are off in the Mac.",
+                steps: [Step(purpose: "I am turning off automatic update checks in the Mac.",
+                             command: "defaults write com.apple.SoftwareUpdate AutomaticCheckEnabled -bool false; defaults write com.apple.SoftwareUpdate AutomaticDownload -bool false; defaults write com.apple.SoftwareUpdate CriticalUpdateInstall -bool false")])
+        }
+        return nil
     }
 
     // MARK: Built-in simple plans on the iPhone

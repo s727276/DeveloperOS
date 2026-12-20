@@ -7,6 +7,7 @@ struct ChatView: View {
     @StateObject private var previewDisplay = DisplayRouter()
     @State private var draft = ""
     @State private var showInstall = false
+    @State private var showFullScreenMac = false
     @State private var handoffNote: String?
     @FocusState private var inputFocused: Bool
 
@@ -30,6 +31,14 @@ struct ChatView: View {
             .toolbarBackground(Desk.tabBar, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .sheet(isPresented: $showInstall) { InstallView() }
+            .fullScreenCover(isPresented: $showFullScreenMac, onDismiss: {
+                // The big view takes the Mac's display layer while it is open. Give the
+                // small square the layer back as soon as the big view is gone.
+                previewDisplay.refresh()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { previewDisplay.refresh() }
+            }) {
+                FullScreenMacView()
+            }
         }
     }
 
@@ -116,22 +125,27 @@ struct ChatView: View {
     /// A small square live view of the Mac screen, above the chat. The agent sets up and uses the
     /// Mac in it; the chat stays usable below.
     private var livePreview: some View {
-        VStack(spacing: 4) {
-            BootDisplay(display: previewDisplay, role: .device)
-                .frame(width: 96, height: 96)
-                .background(Color.black)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(session.agentReady ? Desk.good.opacity(0.75) : Desk.hairline, lineWidth: 1))
-                .accessibilityHidden(true)
-            Text(liveCaption)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(session.agentReady ? Desk.good : Desk.accentLight)
-                .lineLimit(1)
+        Button {
+            showFullScreenMac = true
+        } label: {
+            VStack(spacing: 4) {
+                BootDisplay(display: previewDisplay, role: .device)
+                    .frame(width: 96, height: 96)
+                    .background(Color.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(session.agentReady ? Desk.good.opacity(0.75) : Desk.hairline, lineWidth: 1))
+                Text(liveCaption)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(session.agentReady ? Desk.good : Desk.accentLight)
+                    .lineLimit(1)
+            }
         }
+        .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(liveAccessibilityLabel)
-        .accessibilityHint("Shows the Mac screen while the agent sets up and uses the Mac. The chat is below.")
+        .accessibilityHint("Shows the Mac screen while the agent sets up and uses the Mac. Double tap to open the full screen view of the Mac screen.")
+        .accessibilityAddTraits(.isButton)
     }
 
     private var liveCaption: String {
@@ -319,6 +333,60 @@ struct ChatView: View {
         let text = draft
         draft = ""
         session.send(text)
+    }
+}
+
+/// The whole Mac screen, live, at full size. Tapping the small square opens it. Close it with the
+/// Close button, a swipe down, or the VoiceOver escape gesture (two-finger scrub).
+private struct FullScreenMacView: View {
+    @StateObject private var display = DisplayRouter()
+    @Environment(\.dismiss) private var dismiss
+    @State private var dragDistance: CGFloat = 0
+    @AccessibilityFocusState private var closeFocused: Bool
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            BootDisplay(display: display, role: .device)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
+            Button {
+                dismiss()
+            } label: {
+                Label("Close", systemImage: "xmark.circle.fill")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(.black.opacity(0.65), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.5), lineWidth: 1))
+            }
+            .accessibilityLabel("Close full screen Mac view")
+            .accessibilityHint("Double tap to close. You can also swipe down, or use the VoiceOver escape gesture.")
+            .accessibilityFocused($closeFocused)
+            .padding(.top, 12)
+            .padding(.trailing, 16)
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 30)
+                .onChanged { value in dragDistance = max(0, value.translation.height) }
+                .onEnded { value in
+                    let down = value.translation.height > 90 || value.predictedEndTranslation.height > 180
+                    if down { dismiss() }
+                    dragDistance = 0
+                }
+        )
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Full screen Mac screen. Close button.")
+        .accessibilityAction(.escape) { dismiss() }
+        .onAppear {
+            UIAccessibility.post(notification: .screenChanged, argument: nil)
+            closeFocused = true
+        }
     }
 }
 

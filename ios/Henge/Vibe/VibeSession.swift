@@ -282,6 +282,13 @@ final class VibeSession: ObservableObject {
         let prompt = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         add(.user, .said, prompt)
+        // Short direct commands for the Mac (for example "disable VoiceOver") are planned on the
+        // iPhone, so they work with any model choice and need no key.
+        if let direct = AppleModelPlanner.directPlan(prompt: prompt) {
+            add(.agent, .status, "Running that command on the Mac.")
+            enqueue(prompt, plan: direct)
+            return
+        }
         switch VibeSettings.modelSource {
         case .network:
             guard VibeSettings.hasAPIKey else {

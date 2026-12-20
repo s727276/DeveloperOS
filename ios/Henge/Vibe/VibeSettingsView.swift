@@ -21,6 +21,7 @@ struct VibeSettingsView: View {
     @State private var showInstall = false
     @State private var showModelImporter = false
     @State private var importingPairing = false
+    @State private var appleCheckTick = 0
 
     private var keySaved: Bool { VibeSettings.hasAPIKey }
     private var macPasswordSaved: Bool { VibeSettings.hasMacPassword }
@@ -115,10 +116,24 @@ struct VibeSettingsView: View {
 
             switch modelSource {
             case .apple:
-                Text(AppleModelPlanner.statusText)
-                    .font(.footnote)
-                    .foregroundStyle(Desk.dim)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Apple model status: \(AppleModelPlanner.statusLine)")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Desk.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("Apple model status. \(AppleModelPlanner.statusLine)")
+                    Text(AppleModelPlanner.diagnosticLine)
+                        .font(.caption)
+                        .foregroundStyle(Desk.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .accessibilityLabel("Apple model diagnostic line. \(AppleModelPlanner.diagnosticLine)")
+                    Button("Check the Apple model again") { appleCheckTick += 1 }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Desk.accentLight)
+                        .accessibilityHint("Checks the Apple model status and the last try again.")
+                }
+                .id(appleCheckTick)
             case .network:
                 TextField("Endpoint URL", text: $endpoint)
                     .keyboardType(.URL)
@@ -344,7 +359,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "1.1.2")
+            LabeledContent("Version", value: "1.1.3")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)

@@ -4,7 +4,7 @@ See [vibe.md](vibe.md) for the overview, transport, model choice, drop folder, R
 
 ## Guest setup
 
-Auto-bootstrap opens Terminal and runs Henge's install script, then the `vibe-install` endpoint script. That script downloads the agent to `~/Library/Application Support/DeveloperOS/vibe-agent`, writes `~/Library/LaunchAgents/com.andrew.developeros.agent.plist` (Aqua, KeepAlive, Background) and starts it. It also stops the older `com.hengevibe.agent` job when present.
+Auto-bootstrap opens Terminal and runs Henge's install script, then the `vibe-install` endpoint script. That script first sets the Mac's system language to English (United States), the region to United States and the keyboard input to US (`defaults write -g AppleLanguages -array en-US`, `AppleLocale en_US`, `com.apple.HIToolbox` US layout). It then downloads the agent to `~/Library/Application Support/DeveloperOS/vibe-agent`, writes `~/Library/LaunchAgents/com.andrew.developeros.agent.plist` (Aqua, KeepAlive, Background) and starts it. It also stops the older `com.hengevibe.agent` job when present.
 
 `VibeSession.driveAutoBootstrap()` injects keys: about 55 seconds after boot, if a Mac password is saved, Escape, password, Return; about 95 seconds, Escape, Cmd+Space, type `Terminal`, Return, wait 20 seconds, type the setup command, Return. It retries up to 6 times, 55 seconds apart, unless the heartbeat arrives first. This assumes the Mac is past Setup Assistant and at the login window or logged in. Fresh Setup Assistant is not solved blind. **Wake Mac helper** repeats the injection.
 
@@ -37,6 +37,8 @@ The free Apple model checks availability before each attempt, retries a temporar
 - Real-device behaviour (VM boot, JIT, VoiceOver, bootstrap, Homebrew, free Apple model planning, network model call, boot progress bar, live square, Red Store handoff, IPA output) has not been tested by the fork author. CI compile-checks and builds the IPA.
 - Fresh Setup Assistant is not solved blind.
 - The Free Apple model needs iOS 26 or later, Apple Intelligence on, a supported iPhone and a supported language. It plans small jobs and falls back to built-in plans only for simple requests; long tool loops need the Network model.
+- The guest agent also sets the English language, US region and US keyboard input on every start. A language change needs a log out and back in, or a restart, to show.
+- The agent must not turn on VoiceOver, Zoom or other accessibility features unless Andrew asks in that request, and must not change the Mac's language, region or keyboard input. Short direct commands (disable VoiceOver, turn off screen saver, turn off notification prompts) are planned on the iPhone with no model call.
 - A local llama.cpp style model is coming later. Only the slot, file import and memory advice exist now. A small quantized model from 1.5B to 8B parameters fits; keep 4 to 8 GB free. Do not download giant models.
 - One running Mac per launch, as in Henge.
 - Legacy Henge screens still compile but are not reachable.

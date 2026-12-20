@@ -292,6 +292,7 @@ static NSString *systemPrompt(void) {
            @"- Before writing code, if the request needs facts, current library versions, API details or documentation, call web_search first. You can also fetch pages with curl in run_shell.\n"
            @"- You may install tools with Homebrew or other installers, and install Xcode command line tools. Commands run as the Mac's user. If a Mac password was supplied, sudo already has it, so use sudo -n or normal sudo without asking for a password. Never print passwords, API keys, or tokens.\n"
            @"- You may prepare the hidden Mac for the task, such as installing tools or creating files inside it. Do not change app settings or any phone settings. Never change or overwrite the user's model choice, API key, search endpoint, pairing file, Mac password, drop folder choice, shared folder rule, or any other saved option. Do not edit Developer OS app storage or preferences on the iPhone.\n"
+           @"- Never turn on VoiceOver, Zoom, or other accessibility features inside the Mac unless the user asks you to in that same request. They can stop the Mac from being set up. If the user asks you to turn one off, turn it off right away. Do not change the Mac's language, region, or keyboard input.\n"
            @"- Do not ask the user to look at or touch the Mac. Do not sign in to an Apple Account. Do not sign IPAs. Unsigned IPA output is correct.\n"
            @"- Some installs are slow because the Mac is emulated. For a very long install, run it in the background with output in a log under ~/Henge/.vibe, then check the log in later calls.\n"
            @"- Speak to the user in short, plain sentences. No markdown, no lists, no code blocks. Say what you found and what you will try next before each command. Keep progress lines short and plain.\n"
@@ -583,9 +584,33 @@ static void processJob(NSDictionary *job, NSString *home) {
     postEvent(jobId, @"result", @"I reached the step limit for one request. Tell me to keep going and I will continue.");
 }
 
+// Runs /usr/bin/defaults directly (no shell) so the guest Mac always uses English.
+static void runDefaults(NSArray<NSString *> *args) {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/defaults"];
+    task.arguments = args;
+    task.standardInput = [NSFileHandle fileHandleWithNullDevice];
+    task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+    task.standardError = [NSFileHandle fileHandleWithNullDevice];
+    [task launchAndReturnError:NULL];
+    [task waitUntilExit];
+}
+
+// Sets the system language and region to English (United States) and the keyboard input to US.
+// Runs on every helper start so the Mac is never left in another language.
+static void applyEnglishDefaults(void) {
+    runDefaults(@[@"write", @"-g", @"AppleLanguages", @"-array", @"en-US"]);
+    runDefaults(@[@"write", @"-g", @"AppleLocale", @"-string", @"en_US"]);
+    runDefaults(@[@"write", @"com.apple.HIToolbox", @"AppleCurrentKeyboardLayoutInputSourceID", @"-string", @"com.apple.keylayout.US"]);
+    NSString *usLayout = @"{ InputSourceKind = \"Keyboard Layout\"; \"KeyboardLayout ID\" = 0; \"KeyboardLayout Name\" = ABC; }";
+    runDefaults(@[@"write", @"com.apple.HIToolbox", @"AppleEnabledInputSources", @"-array", usLayout]);
+    runDefaults(@[@"write", @"com.apple.HIToolbox", @"AppleSelectedInputSources", @"-array", usLayout]);
+}
+
 int main(void) {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
+        applyEnglishDefaults();
         NSString *home = NSHomeDirectory();
         NSString *workspace = [home stringByAppendingPathComponent:@"Henge"];
         [[NSFileManager defaultManager] createDirectoryAtPath:workspace withIntermediateDirectories:YES attributes:nil error:NULL];
