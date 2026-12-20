@@ -8,6 +8,7 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var showInstall = false
     @State private var showFullScreenMac = false
+    @State private var showSetupHelp = false
     @State private var handoffNote: String?
     @FocusState private var inputFocused: Bool
 
@@ -31,6 +32,7 @@ struct ChatView: View {
             .toolbarBackground(Desk.tabBar, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .sheet(isPresented: $showInstall) { InstallView() }
+            .sheet(isPresented: $showSetupHelp) { SetupHelpSheet(session: session) }
             .fullScreenCover(isPresented: $showFullScreenMac, onDismiss: {
                 // The big view takes the Mac's display layer while it is open. Give the
                 // small square the layer back as soon as the big view is gone.
@@ -85,6 +87,14 @@ struct ChatView: View {
             }
 
             statusActions
+
+            Button("Setup help") {
+                showSetupHelp = true
+                session.setupReadAgain()
+            }
+            .buttonStyle(VibeButtonStyle(compact: true))
+            .accessibilityLabel("Setup help")
+            .accessibilityHint("Opens Setup help. It reads the Mac setup step and shows numbered choices, Next and Back.")
 
             if let ipa = session.builtIPA {
                 VStack(alignment: .leading, spacing: 8) {
@@ -227,6 +237,9 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
+                    if session.setupActive || session.setupNeedsYou || session.setupScreen != nil {
+                        SetupHelpPanel(session: session)
+                    }
                     if session.messages.count <= 1 {
                         quickStart
                     }
@@ -386,6 +399,84 @@ private struct FullScreenMacView: View {
         .onAppear {
             UIAccessibility.post(notification: .screenChanged, argument: nil)
             closeFocused = true
+        }
+    }
+}
+
+/// Setup Assistant help: reads the Mac screen, speaks the current step and its numbered choices,
+/// and clicks a choice, Next or Back in the Mac. No pointer is needed on the Mac screen.
+private struct SetupHelpPanel: View {
+    @ObservedObject var session: VibeSession
+
+    private var line: String {
+        session.setupSpokenText.isEmpty ? "No setup step has been read yet. Tap Read the Mac screen again." : session.setupSpokenText
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Setup help")
+                .font(.headline)
+                .foregroundStyle(Desk.text)
+            Text(line)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Desk.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(line)
+                .accessibilityAddTraits(.updatesFrequently)
+            if session.setupActing {
+                Text("Trying that step in the Mac.")
+                    .font(.footnote)
+                    .foregroundStyle(Desk.dim)
+            }
+            if let screen = session.setupScreen {
+                ForEach(Array(screen.choices.enumerated()), id: \.element.id) { index, item in
+                    Button("\(index + 1), \(item.label)") { session.setupChoose(item) }
+                        .buttonStyle(VibeButtonStyle(compact: true))
+                        .accessibilityLabel("Choice \(index + 1), \(item.label)")
+                        .accessibilityHint("Clicks this choice in the Mac.")
+                }
+                HStack(spacing: 10) {
+                    Button("Next") { session.setupNext() }
+                        .buttonStyle(VibeButtonStyle(compact: true))
+                        .accessibilityLabel("Next")
+                        .accessibilityHint("Presses Return in the Mac, or clicks the main button on this step.")
+                    Button("Back") { session.setupBack() }
+                        .buttonStyle(VibeButtonStyle(compact: true))
+                        .accessibilityLabel("Back")
+                        .accessibilityHint("Clicks the Back button in the Mac when there is one.")
+                }
+            }
+            Button("Read the Mac screen again") { session.setupReadAgain() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .accessibilityLabel("Read the Mac screen again")
+                .accessibilityHint("Reads the Mac screen and speaks the setup step and its choices again.")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Desk.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Desk.accent.opacity(0.5), lineWidth: 1))
+    }
+}
+
+private struct SetupHelpSheet: View {
+    @ObservedObject var session: VibeSession
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                SetupHelpPanel(session: session)
+                    .padding(16)
+            }
+            .background(Desk.page.ignoresSafeArea())
+            .navigationTitle("Setup help")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .accessibilityHint("Closes Setup help.")
+                }
+            }
         }
     }
 }

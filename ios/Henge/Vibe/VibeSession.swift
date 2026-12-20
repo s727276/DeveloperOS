@@ -21,13 +21,24 @@ final class VibeSession: ObservableObject {
     @Published private(set) var hasMachine = false
     @Published private(set) var errorNote: String?
     @Published private(set) var activeJobId: String?
+    @Published private(set) var setupScreen: VibeSetup.Screen?
+    @Published private(set) var setupSpokenText = ""
+    @Published private(set) var setupActive = false
+    @Published private(set) var setupNeedsYou = false
+    @Published private(set) var setupActing = false
 
     private var activated = false
     private var wantsRunning = false
     private var monitorTask: Task<Void, Never>?
     private var bootTask: Task<Void, Never>?
     private var bootstrapTask: Task<Void, Never>?
+    private var setupTask: Task<Void, Never>?
     private var dropTask: Task<Void, Never>?
+    private var setupDisplayWidth = 0
+    private var setupDisplayHeight = 0
+    private var setupAutoPausedUntil = Date.distantPast
+    private var setupLastStepKey = ""
+    private var stalledSetupNotified = false
     private struct PendingPrompt {
         let prompt: String
         let plan: AppleModelPlanner.Plan?
@@ -87,6 +98,13 @@ final class VibeSession: ObservableObject {
         builtIPA = Sharing.newestIPA()
         wantsRunning = true
         monitorTask = Task { [weak self] in await self?.monitor() }
+        setupTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                await self.setupTick()
+            }
+        }
         dropTask = Task { [weak self] in
             while !Task.isCancelled {
                 let copied = await Task.detached(priority: .utility) { Sharing.syncDropToShared() }.value
@@ -148,6 +166,9 @@ final class VibeSession: ObservableObject {
         JITBootstrap.releaseLingeringDebugger()
         Sharing.prepare()
         EngineTuning.apply()
+        setupDisplayWidth = mac.screen.width
+        setupDisplayHeight = mac.screen.height
+        resetSetup()
         henge_vm_set_display(UInt32(mac.screen.width), UInt32(mac.screen.height))
         henge_vm_set_display_mm(0, 0)
         henge_vm_set_account_compat(AccountCompatibility.engineFlag)
@@ -167,6 +188,7 @@ final class VibeSession: ObservableObject {
         bootstrapAttempts = 0
         nextBootstrapAt = Date.distantPast
         loginTried = false
+        stalledSetupNotified = false
         beginBootProgress()
         var buffer = [CChar](repeating: 0, count: 256)
         let rc = henge_vm_boot(mac.rom.path, mac.disk.path, mac.aux.path, mac.ecid, mac.seed, ram, 4, &buffer, buffer.count)
@@ -196,6 +218,7 @@ final class VibeSession: ObservableObject {
                     bootstrapTask?.cancel()
                     bootstrapTask = nil
                     errorNote = nil
+                    resetSetup()
                 }
             }
             if ready {
@@ -232,6 +255,8 @@ final class VibeSession: ObservableObject {
     /// If the Mac is at its login window, type the saved password once. Then, a little later, open
     /// Terminal through Spotlight and install the helper. Only the chat is visible to the user.
     private func driveAutoBootstrap() {
+        // Setup Assistant is not the login window: never type a password or open Terminal there.
+        guard !setupActive, !setupActing else { return }
         let elapsed = Date().timeIntervalSince(bootStartedAt)
         let password = VibeSettings.macPassword
         if !loginTried, !password.isEmpty, elapsed > 55, bootstrapAttempts == 0 {
@@ -459,6 +484,8 @@ final class VibeSession: ObservableObject {
         nextBootstrapAt = Date.distantPast
         bootstrapAttempts = 0
         loginTried = false
+        stalledSetupNotified = false
+        resetSetup()
         clearBootProgress()
         add(.agent, .status, "Starting the Mac.")
     }
@@ -469,6 +496,7 @@ final class VibeSession: ObservableObject {
         wantsRunning = false
         bootNote = nil
         clearBootProgress()
+        resetSetup()
         agentReady = false
         if henge_vm_state() == 1 || henge_vm_state() == 4 {
             henge_vm_stop()
@@ -535,6 +563,18 @@ final class VibeSession: ObservableObject {
             return
         }
 
+        // Fallback when the screen cannot be read as Setup Assistant: never sit at 97 percent.
+        if bootHelperAt == nil, bootLoginAt == nil, let graphicsAt = bootGraphicsAt, now.timeIntervalSince(graphicsAt) > 75 {
+            if !stalledSetupNotified {
+                stalledSetupNotified = true
+                bootProgress = nil
+                bootStageText = nil
+                bootNote = "The Mac is waiting at a first screen and needs a step from you. Open Setup help on the Chat tab."
+                add(.agent, .status, "The Mac is waiting at a first screen and needs a step from you. Open Setup help on the Chat tab.")
+            }
+            return
+        }
+
         let elapsed = now.timeIntervalSince(bootStartedAt)
         if now.timeIntervalSince(bootLastSampleAt) >= 1.0 {
             bootLastSampleAt = now
@@ -593,6 +633,237 @@ final class VibeSession: ObservableObject {
             if crossed == 75 { line = "The macOS desktop is starting." }
             else { line = "macOS is loading." }
             announce("Mac boot progress: \(crossed) percent. \(line)")
+        }
+    }
+
+    // MARK: Setup Assistant help and automatic first-boot setup
+
+    private func resetSetup() {
+        setupScreen = nil
+        setupSpokenText = ""
+        setupActive = false
+        setupNeedsYou = false
+        setupActing = false
+        setupLastStepKey = ""
+        setupAutoPausedUntil = .distantPast
+    }
+
+    private func setupTick() async {
+        guard wantsRunning, vmState == 1, !agentReady, setupDisplayWidth > 0, setupDisplayHeight > 0 else { return }
+        guard setupActive || setupNeedsYou || Date().timeIntervalSince(bootStartedAt) < 420 else { return }
+        guard VibeBootProgress.graphicsStarted else { return }
+        guard !setupActing, Date() >= setupAutoPausedUntil else { return }
+        await refreshSetup(auto: true)
+    }
+
+    /// Reads the Mac screen. While Setup Assistant is on screen the percentage bar stops and the
+    /// app speaks a plain line. With `auto`, it also tries the next safe step on its own.
+    private func refreshSetup(auto: Bool) async {
+        let width = setupDisplayWidth, height = setupDisplayHeight
+        guard width > 0, height > 0, vmState == 1 else { return }
+        let screen = await Task.detached(priority: .utility) {
+            VibeSetup.readScreen(displayWidth: width, displayHeight: height)
+        }.value
+        guard !Task.isCancelled, vmState == 1, !agentReady else { return }
+        setupScreen = screen
+        guard let screen else {
+            if setupActive || setupNeedsYou {
+                setupActive = false
+                setupNeedsYou = false
+                setupSpokenText = ""
+                setupLastStepKey = ""
+            }
+            return
+        }
+        let wasActive = setupActive
+        setupActive = true
+        setupSpokenText = screen.spoken
+        // The Mac waits at setup. Stop the bar: this is not 97 percent of a boot.
+        if bootProgress != nil { bootProgress = nil }
+        if bootStageText != nil { bootStageText = nil }
+        let baseNote = "The Mac is at setup and needs a step from you."
+        let key = screen.kind.rawValue + "|" + screen.choices.map(\.label).joined(separator: "|")
+        if !wasActive {
+            setupLastStepKey = key
+            setupNeedsYou = false
+            bootNote = "\(baseNote) Open Setup help on the Chat tab."
+            add(.agent, .status, "The Mac is at setup. I will try the setup steps for you. Setup help is on the Chat tab.")
+        } else if key != setupLastStepKey {
+            setupLastStepKey = key
+            setupNeedsYou = false
+            bootNote = "\(baseNote) Open Setup help on the Chat tab."
+            announce(screen.spoken)
+        }
+        if auto { await autoSetup(screen) }
+    }
+
+    private func markSetupNeedsYou(_ line: String) {
+        bootNote = line
+        guard !setupNeedsYou else { return }
+        setupNeedsYou = true
+        add(.agent, .status, line)
+    }
+
+    private func autoSetup(_ screen: VibeSetup.Screen) async {
+        guard Date() >= setupAutoPausedUntil, !setupActing else { return }
+        func exact(_ labels: [String]) -> VibeSetup.Item? {
+            screen.items.first { item in
+                labels.contains(item.label.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " …<>‹›.-–—")))
+            }
+        }
+        switch screen.kind {
+        case .hello, .privacy, .location, .timezone, .siri, .screenTime, .analytics, .appearance, .unknown:
+            if let primary = screen.primary, !primary.isBack { await performSetupTap(primary); return }
+        case .language:
+            if let primary = screen.primary, !primary.isBack { await performSetupTap(primary); return }
+            if let english = screen.items.first(where: { $0.label.lowercased().contains("english") && !$0.isBack && !$0.isPrimary }) {
+                await performSetupTap(english); return
+            }
+        case .country:
+            if let us = exact(["united states", "united states of america"]) { await performSetupTap(us); return }
+        case .network:
+            if let safer = exact(["not now", "set up later", "skip", "other network", "join other network"]) { await performSetupTap(safer); return }
+        case .appleAccount:
+            if let skip = exact(["set up later", "skip", "not now", "continue without signing in", "don't sign in", "do not sign in"]) { await performSetupTap(skip); return }
+        case .transfer:
+            if let fresh = exact(["don't transfer any data", "dont transfer any data", "set up as new", "skip", "not now"]) { await performSetupTap(fresh); return }
+        case .terms:
+            if let agree = exact(["agree"]) { await performSetupTap(agree); return }
+        case .account:
+            let password = VibeSettings.macPassword
+            guard !password.isEmpty else {
+                markSetupNeedsYou("The Mac is at setup and needs a step from you. Save your Mac password in Settings so I can create the computer account. Then open Setup help.")
+                return
+            }
+            if await fillSetupAccount(screen, password: password) { return }
+        case .ready:
+            if let primary = screen.primary, !primary.isBack { await performSetupTap(primary); return }
+        }
+        markSetupNeedsYou("The Mac is at setup and needs a step from you. Open Setup help on the Chat tab.")
+    }
+
+    private func performSetupTap(_ item: VibeSetup.Item) async {
+        setupActing = true
+        defer { setupActing = false }
+        await VibeSetup.click(item, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+    }
+
+    /// Creates the computer account for Andrew on the first-boot Setup Assistant screen, using the
+    /// Mac password saved in Settings. The fields are found by their labels on the Mac screen.
+    private func fillSetupAccount(_ screen: VibeSetup.Screen, password: String) async -> Bool {
+        func field(_ words: [String]) -> VibeSetup.Item? {
+            screen.fields.first { item in words.contains { item.label.lowercased().contains($0) } }
+        }
+        guard let full = field(["full name"]),
+              let account = field(["account name", "username", "user name"]) else { return false }
+        let passwordFields = screen.fields.filter { item in
+            let l = item.label.lowercased()
+            return !l.contains("hint") && (l.contains("password") || l.contains("verify") || l.contains("re-enter") || l.contains("confirm") || l.contains("again"))
+        }.sorted { $0.point.y < $1.point.y }
+        guard let firstPassword = passwordFields.first else { return false }
+        let verify = passwordFields.count > 1 ? passwordFields[1] : nil
+        setupActing = true
+        defer { setupActing = false }
+        let w = setupDisplayWidth, h = setupDisplayHeight
+        func clickAndType(_ item: VibeSetup.Item, _ text: String) async {
+            await VibeSetup.click(item, displayWidth: w, displayHeight: h)
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            await Keys.typeSlowly(text)
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        await clickAndType(full, "Andrew")
+        await clickAndType(account, "andrew")
+        await clickAndType(firstPassword, password)
+        if let verify { await clickAndType(verify, password) }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        if let primary = screen.primary {
+            await VibeSetup.click(primary, displayWidth: w, displayHeight: h)
+        } else {
+            Keys.press(28)
+        }
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        return true
+    }
+
+    // MARK: Setup help buttons
+
+    /// Reads the Mac screen again and speaks the current setup step and its numbered choices.
+    func setupReadAgain() {
+        setupAutoPausedUntil = Date().addingTimeInterval(25)
+        Task { @MainActor in
+            guard vmState == 1 else {
+                announce("The Mac is not running.")
+                return
+            }
+            await refreshSetup(auto: false)
+            if let screen = setupScreen { announce(screen.spoken) }
+            else { announce("The Mac screen does not show Setup Assistant right now.") }
+        }
+    }
+
+    /// Clicks one numbered choice in the Mac.
+    func setupChoose(_ item: VibeSetup.Item) {
+        setupAutoPausedUntil = Date().addingTimeInterval(25)
+        Task { @MainActor in
+            guard vmState == 1 else {
+                announce("The Mac is not running.")
+                return
+            }
+            setupActing = true
+            await VibeSetup.click(item, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            setupActing = false
+            await refreshSetup(auto: false)
+            if let screen = setupScreen { announce(screen.spoken) }
+        }
+    }
+
+    /// Presses Return in the Mac, or clicks the main button if Return did not move on.
+    func setupNext() {
+        setupAutoPausedUntil = Date().addingTimeInterval(25)
+        Task { @MainActor in
+            guard vmState == 1 else {
+                announce("The Mac is not running.")
+                return
+            }
+            if setupScreen == nil { await refreshSetup(auto: false) }
+            let before = setupScreen.map { $0.kind.rawValue + "|" + $0.choices.map(\.label).joined(separator: "|") }
+            setupActing = true
+            Keys.press(28)
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            await refreshSetup(auto: false)
+            let after = setupScreen.map { $0.kind.rawValue + "|" + $0.choices.map(\.label).joined(separator: "|") }
+            if let screen = setupScreen, after == before, let primary = screen.primary {
+                await VibeSetup.click(primary, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                await refreshSetup(auto: false)
+            }
+            setupActing = false
+            if let screen = setupScreen { announce(screen.spoken) }
+            else { announce("The Mac screen does not show Setup Assistant right now.") }
+        }
+    }
+
+    /// Clicks the Back button on the Mac setup screen when it is on screen.
+    func setupBack() {
+        setupAutoPausedUntil = Date().addingTimeInterval(25)
+        Task { @MainActor in
+            guard vmState == 1 else {
+                announce("The Mac is not running.")
+                return
+            }
+            if setupScreen == nil { await refreshSetup(auto: false) }
+            guard let back = setupScreen?.back else {
+                announce("There is no Back button on this setup step.")
+                return
+            }
+            setupActing = true
+            await VibeSetup.click(back, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            setupActing = false
+            await refreshSetup(auto: false)
+            if let screen = setupScreen { announce(screen.spoken) }
         }
     }
 }

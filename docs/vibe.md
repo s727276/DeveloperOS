@@ -1,6 +1,6 @@
 # Developer OS agent and hidden Mac
 
-Version 1.1.3 design, for maintainers. Guest setup, the agent, model choice, key storage and limits are in [vibe-setup.md](vibe-setup.md).
+Version 1.1.4 design, for maintainers. Guest setup, the agent, model choice, key storage and limits are in [vibe-setup.md](vibe-setup.md).
 
 ## Overview
 
@@ -42,6 +42,16 @@ A job has `id`, `prompt`, `sudoPassword`, `searchEndpoint`, `workspace` (`Henge`
 
 `ChatView` shows the bar, percentage and stage line in the status card with a combined VoiceOver label and value. The live square above the chat uses `BootDisplay(display: previewDisplay, role: .device)` at 96 points, clipped to a rounded square, with its own accessibility label (for example "Live Mac screen. The Mac is starting, 50 percent.") and a short caption. It is hidden from VoiceOver as a raw view so the combined label is read once.
 
+## Setup Assistant: automatic first-boot setup and Setup help
+
+This engine has no APFS driver, so the app cannot create the admin user or set `.AppleSetupDone` on the guest disk before boot (the restore is done by `idevicerestore` in `host/install.c`). Instead `VibeSession` handles Setup Assistant on the first boot without any pointer input:
+
+- `VibeSetup` (`ios/Henge/Vibe/VibeSetup.swift`) captures the Mac screen with `MacPreview.capture` (`henge_vm_snapshot`) and reads its text on the iPhone with Vision (`VNRecognizeTextRequest`, `en-US`, on-device, no network, no key). It classifies the screen (`hello`, `language`, `country`, `network`, `transfer`, `appleAccount`, `terms`, `account`, `privacy`, `location`, `timezone`, `siri`, `screenTime`, `analytics`, `appearance`, `ready`), finds buttons and list choices with their screen points, and builds the spoken line: `Step N of 8. <title>. 1, <choice>. 2, <choice>.`
+- `VibeSession.setupTick` runs every 2 s while the Mac runs before the helper answers. `refreshSetup` stops the boot bar and the percentage the moment a setup screen is read, sets the note "The Mac is at setup and needs a step from you. Open Setup help on the Chat tab.", and speaks "The Mac is at setup. I will try the setup steps for you. Setup help is on the Chat tab." on first sight, then the new step's spoken line on each change. A time fallback in `updateBootProgress` does the same if macOS graphics are up for 75 s with no sign-in or helper, so it never sits at 97 percent with no words.
+- `autoSetup` taps safe choices by their screen points (`VibeSetup.click`: pointer steps through `henge_vm_pointer`/`henge_vm_mouse_move`, then `henge_vm_mouse_button`): United States on the country step, "Set Up Later"/"Skip" for the Apple Account, "Don't Transfer Any Data"/"Set Up as New", "Agree", Continue on neutral screens and "Get Started" at the end. On the account step `fillSetupAccount` clicks the Full Name, Account Name, Password and Verify fields and types "Andrew", "andrew" and the Mac password saved in Settings (`Keys.typeSlowly`). If a step is unclear, the country is not United States, or no Mac password is saved, it stops and speaks the needs-you line. `driveAutoBootstrap` does not type a login password or open Terminal while a setup screen is active.
+- Manual actions pause the auto driver for 25 s: `setupChoose(item)` clicks the numbered choice, `setupNext()` presses Return and falls back to clicking the main button if the screen did not change, `setupBack()` clicks the detected Back button, `setupReadAgain()` reads and speaks the step again.
+- `ChatView` has a **Setup help** button in the status card that opens `SetupHelpSheet`, and shows `SetupHelpPanel` above the chat while setup is active. The panel shows the spoken line, one numbered button per choice, Next, Back and Read the Mac screen again, each with a plain VoiceOver label.
+
 ## Write-only drop folder
 
 The Mac never mounts `Documents/Shared`. `Sharing.prepare()` in `Sharing.swift` mounts the private drop folder at `Application Support/DeveloperOS/Drop` as `~/Henge`. `Sharing.syncDropToShared()` copies files one way from the drop folder into `Documents/Shared` (the Files-visible folder). Copies never go from Documents back into the drop folder. The sync never deletes or overwrites files already in Documents: if a name exists with different contents, the new copy gets a unique name such as `Project 2.zip`. Hidden names and symlinks are skipped. This is the enforced rule: the agent can save finished files out, and can never edit or delete files already in Andrew's Documents.
@@ -52,7 +62,7 @@ The Mac never mounts `Documents/Shared`. `Sharing.prepare()` in `Sharing.swift` 
 
 ## Web search and pairing
 
-The guest agent's system prompt (`systemPrompt()` in `tools/vibe-agent.m`) lets it prepare the hidden Mac for a task, such as installing tools or creating files, but forbids changing app settings or phone settings and forbids overwriting the model choice, API key, search endpoint, pairing file, Mac password, drop folder choice, shared folder rule or any other saved option. It also forbids turning on VoiceOver, Zoom or other accessibility features inside the Mac unless the user asks in that same request; they can stop the Mac from being set up. It forbids changing the Mac's language, region or keyboard input. The free Apple model's instructions in `AppleModelPlanner` carry the same rule. The agent runs inside the Mac and cannot reach the iPhone's app storage; this rule is a second guard.
+The guest agent's system prompt (`systemPrompt()` in `tools/vibe-agent.m`) lets it prepare the hidden Mac for a task, such as installing tools or creating files, but forbids changing app settings or phone settings and forbids overwriting the model choice, API key, search endpoint, pairing file, Mac password, drop folder choice, shared folder rule or any other saved option. It also forbids turning on VoiceOver, Zoom or other accessibility features inside the Mac unless the user asks in that same request; they can stop the Mac from being set up. It forbids changing the Mac's language, region or keyboard input. The automatic setup driver never turns on VoiceOver or other accessibility features either. The free Apple model's instructions in `AppleModelPlanner` carry the same rule. The agent runs inside the Mac and cannot reach the iPhone's app storage; this rule is a second guard.
 
 The guest agent and the `vibe-install` script set the Mac to English: `defaults write -g AppleLanguages -array en-US`, `AppleLocale en_US`, `com.apple.HIToolbox` current, enabled and selected keyboard input to the US layout. The agent runs this on every start (`applyEnglishDefaults`); the install script runs it during setup. A language change needs a log out and back in, or a restart, to show.
 
