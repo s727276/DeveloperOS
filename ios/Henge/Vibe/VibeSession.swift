@@ -35,7 +35,7 @@ final class VibeSession: ObservableObject {
     private var axJobId: String?
     private var axContinuation: CheckedContinuation<[String: Any]?, Never>?
     // The screen the chat last read, so plain words like "United States" or "Continue" can pick it.
-    private var liveScreen: MacScreenView?
+    private var liveScreen: MacScreenReading?
     private var screenAwaitingAnswer = false
     private var lastScreenPosted = ""
     private var lastScreenPostedAt = Date.distantPast
@@ -947,7 +947,7 @@ final class VibeSession: ObservableObject {
         }
     }
 
-    private func postScreenUnmatched(_ prompt: String, view: MacScreenView) {
+    private func postScreenUnmatched(_ prompt: String, view: MacScreenReading) {
         let picks = view.numbered.prefix(12).enumerated().map { "\($0.offset + 1), \($0.element.spokenLabel)" }.joined(separator: ". ")
         var line = "I could not match \"\(prompt)\" to anything on the Mac screen. \(view.intro) "
         if !picks.isEmpty {
@@ -973,7 +973,7 @@ final class VibeSession: ObservableObject {
 
     /// Reads the Mac screen once. After login with the helper running it uses the Mac
     /// accessibility tree through the agent. Before login it uses the Vision text reader.
-    private func readLiveScreen() async -> MacScreenView? {
+    private func readLiveScreen() async -> MacScreenReading? {
         let width = setupDisplayWidth, height = setupDisplayHeight
         guard vmState == 1, width > 0, height > 0 else {
             lastReadDetail = "The Mac is not running."

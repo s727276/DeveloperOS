@@ -29,11 +29,11 @@ struct MacScreenItem: Identifiable, Equatable {
     }
 
     /// Lowercased label with punctuation removed, used to match what Andrew types.
-    var key: String { MacScreenView.clean(label) }
+    var key: String { MacScreenReading.clean(label) }
 }
 
 /// What the Mac shows right now, as short text for the chat.
-struct MacScreenView: Equatable {
+struct MacScreenReading: Equatable {
     enum Source: Equatable { case vision, ax }
 
     let source: Source
@@ -90,7 +90,7 @@ struct MacScreenView: Equatable {
     /// Longer line for "what else is on screen": what is written plus the options.
     var fullLine: String {
         var parts = [intro]
-        let texts = lines.filter { !$0.actionable && !$0.key.isEmpty && $0.key != MacScreenView.clean(place) }.map { $0.label }
+        let texts = lines.filter { !$0.actionable && !$0.key.isEmpty && $0.key != MacScreenReading.clean(place) }.map { $0.label }
         if !texts.isEmpty {
             parts.append("It shows: \(Array(texts.prefix(14)).joined(separator: ", ")).")
         }
@@ -141,7 +141,7 @@ enum MacScreenMatch: Equatable {
 /// Andrew's plain words to one option. Nothing here uses a key, a model or the network.
 enum VibeScreen {
     struct AXAnswer {
-        let view: MacScreenView?
+        let view: MacScreenReading?
         /// nil when the tree was read. "not_trusted" when macOS has not allowed Accessibility for
         /// the helper. Other short codes: "no_window", "unknown".
         let error: String?
@@ -150,7 +150,7 @@ enum VibeScreen {
 
     // MARK: Building the view
 
-    static func fromVision(_ screen: VibeSetup.Screen) -> MacScreenView {
+    static func fromVision(_ screen: VibeSetup.Screen) -> MacScreenReading {
         func make(_ item: VibeSetup.Item, actionable: Bool, isBack: Bool, isPrimary: Bool) -> MacScreenItem {
             MacScreenItem(id: "vision-\(item.id)",
                           label: item.label,
@@ -165,7 +165,7 @@ enum VibeScreen {
         }
         let lines = screen.readingOrder.map { make($0, actionable: $0.actionable, isBack: $0.isBack, isPrimary: $0.isPrimary) }
         let options = screen.items.map { make($0, actionable: true, isBack: $0.isBack, isPrimary: $0.isPrimary) }
-        return MacScreenView(source: .vision, kind: screen.kind, appName: "", lines: lines, options: options)
+        return MacScreenReading(source: .vision, kind: screen.kind, appName: "", lines: lines, options: options)
     }
 
     /// Reads the JSON the guest agent sends for an `ax` job. Positions are screen points and are
@@ -199,7 +199,7 @@ enum VibeScreen {
             default:
                 actionable = true
             }
-            let key = MacScreenView.clean(label)
+            let key = MacScreenReading.clean(label)
             let isBack = actionable && (key == "back" || key == "go back" || key == "previous")
             let primaryKeys: Set<String> = ["continue", "next", "agree", "done", "ok", "get started",
                                             "install", "allow", "finish", "start using mac", "start using your mac"]
@@ -221,7 +221,7 @@ enum VibeScreen {
             if actionable { options.append(element) }
         }
         // Keep the numbered list short enough to speak comfortably.
-        let view = MacScreenView(source: .ax,
+        let view = MacScreenReading(source: .ax,
                                  kind: .unknown,
                                  appName: (json["app"] as? String) ?? "",
                                  lines: Array(lines.prefix(60)),
@@ -268,7 +268,7 @@ enum VibeScreen {
     private static let tails: [String] = [" button", " option", " choice", " please", " now", " for me", " on the mac", " in the mac"]
 
     private static func normalize(_ raw: String) -> String {
-        MacScreenView.clean(raw)
+        MacScreenReading.clean(raw)
     }
 
     private static func stripTail(_ text: String) -> String {
@@ -365,7 +365,7 @@ enum VibeScreen {
 
     /// Matches plain words to one item. Numbers are handled by the caller, since they are
     /// positions in the numbered list.
-    static func matchWords(_ raw: String, in view: MacScreenView) -> MacScreenItem? {
+    static func matchWords(_ raw: String, in view: MacScreenReading) -> MacScreenItem? {
         var w = stripTail(normalize(raw))
         guard !w.isEmpty else { return nil }
         for verb in verbs where w.hasPrefix(verb) {
@@ -405,7 +405,7 @@ enum VibeScreen {
     }
 
     /// Resolves a typed message to what the app should do on the current screen.
-    static func resolve(_ raw: String, in view: MacScreenView) -> MacScreenMatch {
+    static func resolve(_ raw: String, in view: MacScreenReading) -> MacScreenMatch {
         switch request(raw) {
         case .ask:
             return .ask
