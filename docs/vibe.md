@@ -1,10 +1,10 @@
 # Developer OS agent and hidden Mac
 
-Version 1.1 design, for maintainers. Guest setup, the agent, model choice, key storage and limits are in [vibe-setup.md](vibe-setup.md).
+Version 1.1.1 design, for maintainers. Guest setup, the agent, model choice, key storage and limits are in [vibe-setup.md](vibe-setup.md).
 
 ## Overview
 
-Developer OS (app name **Developer OS**, subtitle **A real macOS environment for AI agents for vibe coding**) is a fork of Henge by Leviidev, under GPL-2.0-or-later. The app (`ChatView`, `VibeSession`) leaves one job for a helper in the macOS VM. `tools/vibe-agent.m` polls for the job through the app's share server, runs shell commands in `~/Henge`, and posts short events back. The Mac desktop is never shown: Developer OS never calls `henge_vm_set_display_layer`. Henge's engine, JIT setup, installer and iOS wrappers are kept.
+Developer OS (app name **Developer OS**, subtitle **A real macOS environment for AI agents for vibe coding**) is a fork of Henge by Leviidev, under GPL-2.0-or-later. The app (`ChatView`, `VibeSession`) leaves one job for a helper in the macOS VM. `tools/vibe-agent.m` polls for the job through the app's share server, runs shell commands in `~/Henge`, and posts short events back. There is no full-screen Mac desktop or trackpad. A small square live view above the chat (`BootDisplay` with its own `DisplayRouter`) is the only layer attached to the Mac's display; it shows the boot screen, login and desktop while the agent works. Henge's engine, JIT setup, installer and iOS wrappers are kept.
 
 The bundle identifier is `com.andrew.developeros`. The Xcode project, scheme and app target are named `DeveloperOS`; the helper target is `DeveloperOSJITHelper`. The product name is `DeveloperOS`, and the display name is **Developer OS**.
 
@@ -29,9 +29,16 @@ A job has `id`, `prompt`, `sudoPassword`, `searchEndpoint`, `workspace` (`Henge`
 
 `VibeModelSource` in `VibeSupport.swift` has one active pick, stored under `vibe.modelSource`:
 
-1. `apple` (default): `AppleModelPlanner` in `VibeModels.swift` uses Apple's `FoundationModels` framework on iOS 26 or later (`SystemLanguageModel.default`). It checks `availability` and `supportsLocale(Locale.current)` before planning. It asks the model for one JSON plan with at most 6 short shell steps and sends that plan to the guest. The guest runs the steps in `~/Henge` and posts short status lines. No key and no network are used for the model. If the device, Apple Intelligence or the language is not supported, the app speaks a plain message and suggests the Network model.
+1. `apple` (default): `AppleModelPlanner` in `VibeModels.swift` uses Apple's `FoundationModels` framework on iOS 26 or later (`SystemLanguageModel.default`). It checks `availability` and `supportsLocale(Locale.current)` before planning and before every retry. It creates a fresh `LanguageModelSession` with short neutral instructions, prewarms it and asks for one JSON plan with at most 6 short shell steps. It handles both error types: `LanguageModelError` on iOS 27 (Xcode 27 SDK) and `LanguageModelSession.GenerationError` on iOS 26. A transient failure (`rateLimited`, `timeout`, `concurrentRequests`, `assetsUnavailable`, unknown) is retried up to 3 times with a short wait. A refusal, guardrail hit, unsupported language or oversized prompt gives a short plain sentence that suggests the Network model. JSON is read tolerantly (code fences, extra text, missing `purpose`).
+   If the model still fails, `localPlan(prompt:)` builds a small plan on the iPhone for simple requests only: install Homebrew, disk space, macOS version, system summary, list files, date and time, user name, current folder and a greeting. Other requests show the short error and are not guessed. The guest runs the steps in `~/Henge` and posts short status lines. No key and no network are used for the model.
 2. `network`: the existing OpenAI-compatible endpoint, model name and key. The guest runs the Chat Completions tool loop with `run_shell`, `web_search` and `finish`.
 3. `local`: `VibeLocalModelStore` in `VibeModels.swift` keeps the slot ready. It can import a model file from Files into Application Support and shows memory advice. This version does not load it; a message says it is coming later. A small 1.5B to 8B quantized model fits (about 1 to 5 GB for a 4-bit file); keep 4 to 8 GB free.
+
+## Boot progress and live view
+
+`VibeSession` publishes `bootProgress` (0...1) and `bootStageText` while the hidden Mac boots. `VibeBootProgress` in `VibeBootProgress.swift` reads real signals from the engine: `henge_vm_boot_display` (the kernel boot framebuffer, which holds Apple's own progress bar; `measureBar` finds the long centred bar and measures its filled part), `henge_vm_snapshot` (macOS graphics started), `henge_vm_blocks`/`henge_vm_guest_el0` (guest kernel runs), and the automatic sign-in and helper milestones in `driveAutoBootstrap`. The stages map to: start 4-9%, guest kernel 10%, boot screen 18% plus up to 42% from Apple's bar (time fallback 18-52% over 90 seconds), graphics 68-76%, sign-in 78%, helper 88-97%, first heartbeat 100%. The value never goes down. The bar shows at 100% for 2 seconds, then hides. VoiceOver announcements are sent at 25, 50, 75 and 100 percent only.
+
+`ChatView` shows the bar, percentage and stage line in the status card with a combined VoiceOver label and value. The live square above the chat uses `BootDisplay(display: previewDisplay, role: .device)` at 96 points, clipped to a rounded square, with its own accessibility label (for example "Live Mac screen. The Mac is starting, 50 percent.") and a short caption. It is hidden from VoiceOver as a raw view so the combined label is read once.
 
 ## Write-only drop folder
 

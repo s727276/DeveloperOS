@@ -15,6 +15,8 @@ final class VibeSession: ObservableObject {
     @Published private(set) var planning = false
     @Published private(set) var builtIPA: URL?
     @Published private(set) var bootNote: String?
+    @Published private(set) var bootProgress: Double?
+    @Published private(set) var bootStageText: String?
     @Published private(set) var jitReady = false
     @Published private(set) var hasMachine = false
     @Published private(set) var errorNote: String?
@@ -38,6 +40,18 @@ final class VibeSession: ObservableObject {
     private var nextBootstrapAt = Date.distantPast
     private var loginTried = false
     private var lastAnnouncement = ""
+    // Boot progress comes from real signals: the kernel boot screen and its bar, the start of
+    // macOS graphics, the automatic sign-in and helper steps, and the first agent heartbeat.
+    // Time only moves the bar between those signals.
+    private var bootFraction = 0.04
+    private var bootKernelAt: Date?
+    private var bootGraphicsAt: Date?
+    private var bootLoginAt: Date?
+    private var bootHelperAt: Date?
+    private var bootMeasuredBar: Double?
+    private var bootLastSampleAt = Date.distantPast
+    private var bootAnnouncedPercent = 0
+    private var bootDoneAt: Date?
 
     private init() {}
 
@@ -153,12 +167,14 @@ final class VibeSession: ObservableObject {
         bootstrapAttempts = 0
         nextBootstrapAt = Date.distantPast
         loginTried = false
+        beginBootProgress()
         var buffer = [CChar](repeating: 0, count: 256)
         let rc = henge_vm_boot(mac.rom.path, mac.disk.path, mac.aux.path, mac.ecid, mac.seed, ram, 4, &buffer, buffer.count)
         if rc != 0 {
             let why = String(cString: buffer)
             errorNote = why
             bootNote = nil
+            clearBootProgress()
             wantsRunning = false
             agentReady = false
             add(.agent, .error, "The Mac did not start. \(why)")
@@ -187,9 +203,11 @@ final class VibeSession: ObservableObject {
             } else if vmState == 1 {
                 driveAutoBootstrap()
             }
+            updateBootProgress()
             if vmState == 2 {
                 agentReady = false
                 bootNote = nil
+                clearBootProgress()
                 bootstrapTask?.cancel()
                 bootstrapTask = nil
                 let outcome = henge_vm_exit_outcome()
@@ -218,6 +236,7 @@ final class VibeSession: ObservableObject {
         let password = VibeSettings.macPassword
         if !loginTried, !password.isEmpty, elapsed > 55, bootstrapAttempts == 0 {
             loginTried = true
+            if bootLoginAt == nil { bootLoginAt = Date() }
             bootNote = "Trying to sign in to the Mac."
             Task { @MainActor in
                 Keys.press(Keys.escape)
@@ -234,6 +253,7 @@ final class VibeSession: ObservableObject {
             return
         }
         bootstrapAttempts += 1
+        if bootHelperAt == nil { bootHelperAt = Date() }
         nextBootstrapAt = Date().addingTimeInterval(55)
         bootNote = bootstrapAttempts == 1 ? "Waking the helper inside the Mac." : "Still waiting for the Mac helper."
         bootstrapTask = Task { @MainActor in
@@ -288,8 +308,15 @@ final class VibeSession: ObservableObject {
                     self.planning = false
                     let why = (error as? AppleModelPlanner.PlanError)?.spoken
                         ?? "The free Apple model could not make a plan just now. Try again, or choose the Network model in Settings."
-                    self.add(.agent, .error, why)
-                    self.announce("Problem. \(why)")
+                    if let local = AppleModelPlanner.localPlan(prompt: prompt) {
+                        // Simple requests still get done: the plan is made here on the iPhone.
+                        self.add(.agent, .status, "The free Apple model did not answer, so I am using a simple built-in plan on this iPhone.")
+                        self.announce("Using a simple built-in plan on this iPhone.")
+                        self.enqueue(prompt, plan: local)
+                    } else {
+                        self.add(.agent, .error, why)
+                        self.announce("Problem. \(why)")
+                    }
                 }
             }
         }
@@ -425,6 +452,7 @@ final class VibeSession: ObservableObject {
         nextBootstrapAt = Date.distantPast
         bootstrapAttempts = 0
         loginTried = false
+        clearBootProgress()
         add(.agent, .status, "Starting the Mac.")
     }
 
@@ -433,6 +461,7 @@ final class VibeSession: ObservableObject {
         pendingPrompts.removeAll()
         wantsRunning = false
         bootNote = nil
+        clearBootProgress()
         agentReady = false
         if henge_vm_state() == 1 || henge_vm_state() == 4 {
             henge_vm_stop()
@@ -457,5 +486,106 @@ final class VibeSession: ObservableObject {
 
     func clearError() {
         errorNote = nil
+    }
+
+    // MARK: Boot progress
+
+    private func beginBootProgress() {
+        bootFraction = 0.04
+        bootKernelAt = nil
+        bootGraphicsAt = nil
+        bootLoginAt = nil
+        bootHelperAt = nil
+        bootMeasuredBar = nil
+        bootLastSampleAt = Date.distantPast
+        bootAnnouncedPercent = 0
+        bootDoneAt = nil
+        bootProgress = bootFraction
+        bootStageText = "Starting the Mac."
+    }
+
+    private func clearBootProgress() {
+        bootProgress = nil
+        bootStageText = nil
+        bootDoneAt = nil
+    }
+
+    /// Moves the bar from real boot signals, with time only between signals. Never goes back.
+    private func updateBootProgress() {
+        guard bootProgress != nil else { return }
+        let now = Date()
+        if agentReady {
+            if bootDoneAt == nil {
+                bootDoneAt = now
+                bootFraction = 1.0
+                bootProgress = 1.0
+                bootStageText = "The Mac is ready."
+                bootAnnouncedPercent = 100
+                announce("Mac boot progress: 100 percent. The Mac is ready.")
+            } else if let bootDoneAt, now.timeIntervalSince(bootDoneAt) > 2.0 {
+                clearBootProgress()
+            }
+            return
+        }
+
+        let elapsed = now.timeIntervalSince(bootStartedAt)
+        if now.timeIntervalSince(bootLastSampleAt) >= 1.0 {
+            bootLastSampleAt = now
+            if let sample = VibeBootProgress.sample() {
+                if sample.graphicsStarted {
+                    if bootGraphicsAt == nil { bootGraphicsAt = now }
+                } else {
+                    if bootKernelAt == nil { bootKernelAt = now }
+                    if let bar = sample.barFraction { bootMeasuredBar = bar }
+                }
+            }
+        }
+
+        // Stage 1: the virtual machine starts.
+        var stage = 0.04 + min(max(elapsed / 20.0, 0), 1) * 0.05
+        // Stage 2: the guest kernel runs.
+        if henge_vm_blocks() > 0 || henge_vm_guest_el0() != 0 { stage = max(stage, 0.10) }
+        // Stage 3: the kernel boot screen is up; Apple's bar maps to 18...60 percent.
+        if let kernelAt = bootKernelAt {
+            let since = now.timeIntervalSince(kernelAt)
+            var kernelStage = 0.18 + min(since / 90.0, 1) * 0.34
+            if let bar = bootMeasuredBar { kernelStage = max(kernelStage, 0.18 + bar * 0.42) }
+            stage = max(stage, kernelStage)
+        }
+        // Stage 4: macOS graphics (login screen or desktop) starts drawing.
+        if let graphicsAt = bootGraphicsAt {
+            let since = now.timeIntervalSince(graphicsAt)
+            stage = max(stage, 0.68 + min(since / 40.0, 1) * 0.08)
+        }
+        // Stage 5: automatic sign-in and the helper inside the Mac.
+        if bootLoginAt != nil { stage = max(stage, 0.78) }
+        if let helperAt = bootHelperAt {
+            let since = now.timeIntervalSince(helperAt)
+            stage = max(stage, 0.88 + min(since / 90.0, 1) * 0.09)
+        }
+        stage = min(max(stage, bootFraction), 0.97)
+        bootFraction = stage
+        bootProgress = stage
+
+        let text: String
+        if bootHelperAt != nil { text = "Setting up the helper inside the Mac." }
+        else if bootLoginAt != nil { text = "Signing in to the Mac." }
+        else if bootGraphicsAt != nil { text = "The macOS desktop is starting." }
+        else if bootKernelAt != nil { text = "macOS is loading." }
+        else if henge_vm_blocks() > 0 { text = "The Mac is starting." }
+        else { text = "Starting the Mac." }
+        if bootStageText != text { bootStageText = text }
+
+        // Speak only at quarter marks, and never jump over one silently.
+        let percent = Int(stage * 100)
+        var crossed = 0
+        for mark in [25, 50, 75] where bootAnnouncedPercent < mark && percent >= mark { crossed = mark }
+        if crossed > 0 {
+            bootAnnouncedPercent = crossed
+            let line: String
+            if crossed == 75 { line = "The macOS desktop is starting." }
+            else { line = "macOS is loading." }
+            announce("Mac boot progress: \(crossed) percent. \(line)")
+        }
     }
 }

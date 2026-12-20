@@ -7,6 +7,10 @@ import FoundationModels
 
 /// The free Apple model runs on the iPhone. It plans the work and writes small code edits as shell
 /// commands. The commands then go to the hidden Mac's agent. No API key and no network are used.
+///
+/// Planning is built to fail softly: it checks availability before every attempt, retries a
+/// transient failure with a fresh session, maps model errors to short plain sentences, and uses a
+/// small built-in plan on the iPhone for simple requests when the model still cannot answer.
 enum AppleModelPlanner {
     struct Step: Codable {
         let purpose: String
@@ -23,6 +27,14 @@ enum AppleModelPlanner {
         var errorDescription: String? { spoken }
     }
 
+    private enum Failure {
+        case retry
+        case stop(String)
+        case cancelled
+    }
+
+    private static let genericFailure = "The free Apple model could not make a plan just now. Try again, or choose the Network model in Settings."
+
     /// nil when the free Apple model can plan now; otherwise a short plain reason to speak.
     static var availabilityMessage: String? {
         #if canImport(FoundationModels)
@@ -32,11 +44,11 @@ enum AppleModelPlanner {
             case .available:
                 break
             case .unavailable(.deviceNotEligible):
-                return "The free Apple model is not available on this iPhone because this device does not support Apple Intelligence. Choose the Network model in Settings, or try on an iPhone that supports it."
+                return "This iPhone does not support the free Apple model. Choose the Network model in Settings."
             case .unavailable(.appleIntelligenceNotEnabled):
-                return "The free Apple model needs Apple Intelligence. Turn on Apple Intelligence in iPhone Settings, then try again, or choose the Network model in Settings."
+                return "The free Apple model needs Apple Intelligence. Turn it on in iPhone Settings, then try again, or choose the Network model in Settings."
             case .unavailable(.modelNotReady):
-                return "The free Apple model is not ready yet. Wait a moment and try again, or choose the Network model in Settings."
+                return "The free Apple model is still getting ready. Wait a moment and try again, or choose the Network model in Settings."
             @unknown default:
                 return "The free Apple model is not available right now. Choose the Network model in Settings."
             }
@@ -46,7 +58,7 @@ enum AppleModelPlanner {
             return nil
         }
         #endif
-        return "The free Apple model needs iOS 26 or later. This iPhone cannot use it. Choose the Network model in Settings."
+        return "The free Apple model needs iOS 26 or later. Choose the Network model in Settings."
     }
 
     static var statusText: String {
@@ -63,47 +75,242 @@ enum AppleModelPlanner {
         }
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
-            let instructions = """
-            You plan shell work for a hidden macOS virtual Mac used by a blind user who talks by voice.
-            You cannot run commands yourself. The hidden Mac's agent will run your commands in order inside ~/Henge, a private drop folder. The app copies finished files one way into the user's Files app. You cannot see or change the user's existing Documents.
-            Return only one JSON object. No markdown and no text outside the JSON.
-            The JSON shape is: {"summary":"one short plain sentence","steps":[{"purpose":"one short plain sentence","command":"one non-interactive zsh command"}]}
-            Use at most 6 steps. Each command must be non-interactive. Use heredocs to write files. Do not sign IPAs. Do not ask for passwords, API keys or Apple Account details. For a small code edit, put the whole edit in one command. For facts that need the web, include a curl command to read the needed page or documentation.
-            """
-            do {
-                let session = LanguageModelSession(instructions: instructions)
-                let response = try await session.respond(to: cleanPrompt)
-                let plan = try decodePlan(response.content)
-                return plan
-            } catch let error as PlanError {
-                throw error
-            } catch {
-                throw PlanError(spoken: "The free Apple model could not make a plan just now. Try again, or choose the Network model in Settings.")
+            var lastFailure: Failure = .retry
+            for attempt in 0..<3 {
+                try? Task.checkCancellation()
+                // The model can become not ready between attempts; check again each time.
+                if let why = availabilityMessage {
+                    throw PlanError(spoken: why)
+                }
+                do {
+                    let raw = try await respondOnce(prompt: cleanPrompt)
+                    return try decodePlan(raw)
+                } catch let error as PlanError {
+                    throw error
+                } catch is CancellationError {
+                    throw PlanError(spoken: "Planning stopped.")
+                } catch {
+                    lastFailure = classify(error)
+                    switch lastFailure {
+                    case .cancelled:
+                        throw PlanError(spoken: "Planning stopped.")
+                    case .stop(let why):
+                        throw PlanError(spoken: why)
+                    case .retry:
+                        // A fresh session and a short wait clear a rate limit, a busy
+                        // responder or a model that was still finishing its setup.
+                        if attempt < 2 {
+                            try? await Task.sleep(nanoseconds: attempt == 0 ? 900_000_000 : 1_900_000_000)
+                            continue
+                        }
+                    }
+                }
+            }
+            switch lastFailure {
+            case .stop(let why): throw PlanError(spoken: why)
+            case .cancelled: throw PlanError(spoken: "Planning stopped.")
+            case .retry: throw PlanError(spoken: genericFailure)
             }
         }
         #endif
         throw PlanError(spoken: "The free Apple model needs iOS 26 or later. Choose the Network model in Settings.")
     }
 
+    // MARK: Talking to the Apple model
+
+    /// Instructions kept short and neutral: they describe the JSON plan and safe shell rules
+    /// without words that trip the system safety guardrails on their own.
+    private static let instructions = """
+    You write short, safe shell plans for a macOS computer. Reply with one JSON object and nothing else. Do not use markdown.
+    The JSON shape is: {"summary":"one short sentence","steps":[{"purpose":"one short sentence","command":"one zsh command"}]}
+    Rules:
+    - Use 1 to 6 steps.
+    - Commands run one after another in a folder named Henge in the home folder, with no person at the keyboard.
+    - Every command must finish on its own. Never wait for typed input.
+    - To write a file, use a heredoc inside one command.
+    - To read facts from the web, use curl in a command.
+    - Keep commands simple and local. Do not touch files outside the Henge folder.
+    - If the request is unclear, make a short plan that checks what is there.
+    """
+
+    #if canImport(FoundationModels)
+    @available(iOS 26.0, *)
+    private static func respondOnce(prompt: String) async throws -> String {
+        // A new session for each attempt: a session that failed may hold a broken transcript.
+        let session = LanguageModelSession(instructions: instructions)
+        session.prewarm()
+        let options = GenerationOptions(samplingMode: nil, temperature: 0.2, maximumResponseTokens: 900)
+        let response = try await session.respond(to: prompt, options: options)
+        return response.content
+    }
+
+    @available(iOS 26.0, *)
+    private static func classify(_ error: Error) -> Failure {
+        // Xcode 27 and iOS 27 throw LanguageModelError; earlier systems throw GenerationError.
+        if #available(iOS 27.0, *) {
+            if let modelError = error as? LanguageModelError {
+                switch modelError {
+                case .rateLimited, .timeout:
+                    return .retry
+                case .guardrailViolation, .refusal:
+                    return .stop("The free Apple model refused that request. Try other words, or choose the Network model in Settings.")
+                case .unsupportedLanguageOrLocale:
+                    return .stop("The free Apple model does not support this language yet. Use English, or choose the Network model in Settings.")
+                case .contextSizeExceeded:
+                    return .stop("That prompt is too long for the free Apple model. Make it shorter, or choose the Network model in Settings.")
+                case .unsupportedCapability, .unsupportedTranscriptContent, .unsupportedGenerationGuide:
+                    return .stop("The free Apple model could not handle that prompt. Try other words, or choose the Network model in Settings.")
+                default:
+                    return .retry
+                }
+            }
+        }
+        if let generation = error as? LanguageModelSession.GenerationError {
+            switch generation {
+            case .rateLimited, .concurrentRequests, .assetsUnavailable:
+                return .retry
+            case .guardrailViolation, .refusal:
+                return .stop("The free Apple model refused that request. Try other words, or choose the Network model in Settings.")
+            case .unsupportedLanguageOrLocale:
+                return .stop("The free Apple model does not support this language yet. Use English, or choose the Network model in Settings.")
+            case .exceededContextWindowSize:
+                return .stop("That prompt is too long for the free Apple model. Make it shorter, or choose the Network model in Settings.")
+            case .decodingFailure, .unsupportedGuide:
+                return .retry
+            default:
+                return .retry
+            }
+        }
+        // Timeouts and other system errors are often temporary.
+        return .retry
+    }
+    #endif
+
+    // MARK: Reading the answer
+
+    /// Reads the first JSON object in the answer that looks like a plan, even if the model added
+    /// a code fence or a sentence around it.
     private static func decodePlan(_ raw: String) throws -> Plan {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start <= end else {
-            throw PlanError(spoken: "The free Apple model gave an answer I could not read. Try again, or choose the Network model in Settings.")
+        var searchFrom = raw.startIndex
+        while let start = raw[searchFrom...].firstIndex(of: "{") {
+            if let end = closingBrace(in: raw, from: start) {
+                let candidate = String(raw[start...end])
+                if let data = candidate.data(using: .utf8), let plan = parsePlan(from: data) {
+                    let steps = plan.steps
+                        .map { Step(purpose: $0.purpose.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    command: $0.command.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                        .filter { !$0.command.isEmpty }
+                    guard !steps.isEmpty else {
+                        throw PlanError(spoken: "The free Apple model did not give me a step to run. Try asking again in a different way, or choose the Network model in Settings.")
+                    }
+                    let summary = plan.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return Plan(summary: summary.isEmpty ? "I finished the plan." : summary, steps: Array(steps.prefix(8)))
+                }
+            }
+            searchFrom = raw.index(after: start)
         }
-        let json = String(text[start...end])
-        guard let data = json.data(using: .utf8),
-              let plan = try? JSONDecoder().decode(Plan.self, from: data) else {
-            throw PlanError(spoken: "The free Apple model gave an answer I could not read. Try again, or choose the Network model in Settings.")
+        throw PlanError(spoken: "The free Apple model gave an answer I could not read. Try again, or choose the Network model in Settings.")
+    }
+
+    /// The index of the brace that closes the object at start, skipping braces inside strings.
+    private static func closingBrace(in text: String, from start: String.Index) -> String.Index? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var index = start
+        while index < text.endIndex {
+            let ch = text[index]
+            if inString {
+                if escaped { escaped = false }
+                else if ch == "\\" { escaped = true }
+                else if ch == "\"" { inString = false }
+            } else {
+                if ch == "\"" { inString = true }
+                else if ch == "{" { depth += 1 }
+                else if ch == "}" {
+                    depth -= 1
+                    if depth == 0 { return index }
+                }
+            }
+            index = text.index(after: index)
         }
-        let steps = plan.steps
-            .map { Step(purpose: $0.purpose.trimmingCharacters(in: .whitespacesAndNewlines),
-                        command: $0.command.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            .filter { !$0.command.isEmpty }
-        guard !steps.isEmpty else {
-            throw PlanError(spoken: "The free Apple model did not give me a step to run. Try asking again in a different way, or choose the Network model in Settings.")
+        return nil
+    }
+
+    private static func parsePlan(from data: Data) -> Plan? {
+        if let plan = try? JSONDecoder().decode(Plan.self, from: data) {
+            return plan
         }
-        let summary = plan.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Plan(summary: summary.isEmpty ? "I finished the plan." : summary, steps: Array(steps.prefix(8)))
+        // Some answers leave out "purpose" or add extra keys; read the plan by hand.
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let summary = (object["summary"] as? String) ?? ""
+        let rawSteps = (object["steps"] as? [[String: Any]]) ?? []
+        var steps: [Step] = []
+        for raw in rawSteps {
+            guard let command = (raw["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !command.isEmpty else { continue }
+            let purpose = ((raw["purpose"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            steps.append(Step(purpose: purpose.isEmpty ? "Run a command." : purpose, command: command))
+        }
+        guard !steps.isEmpty else { return nil }
+        return Plan(summary: summary, steps: steps)
+    }
+
+    // MARK: Built-in simple plans on the iPhone
+
+    /// A small plan made on the iPhone for simple, safe requests, used only when the Apple model
+    /// cannot answer. Complex requests still need the model. Returns nil for anything not covered.
+    static func localPlan(prompt: String) -> Plan? {
+        let text = prompt.lowercased()
+        func says(_ phrases: [String]) -> Bool { phrases.contains { text.contains($0) } }
+
+        if says(["install homebrew", "install brew", "get homebrew", "set up homebrew", "setup homebrew"]) {
+            return Plan(summary: "I will install Homebrew with the official installer.",
+                        steps: [Step(purpose: "I am installing Homebrew.",
+                                     command: "NONINTERACTIVE=1 /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""),
+                                Step(purpose: "I am checking that Homebrew is ready.",
+                                     command: "({ /opt/homebrew/bin/brew --version || /usr/local/bin/brew --version; } 2>&1)")])
+        }
+        if says(["disk space", "free space", "free storage", "storage left", "how much space"]) {
+            return Plan(summary: "I will check the free space on the Mac.",
+                        steps: [Step(purpose: "I am checking the free space.", command: "df -h /"),
+                                Step(purpose: "I am checking the Henge folder size.", command: "du -sh ~/Henge 2>/dev/null || true")])
+        }
+        if says(["macos version", "os version", "system version", "which macos", "mac version", "about this mac", "what version"]) {
+            return Plan(summary: "I will check which macOS this Mac runs.",
+                        steps: [Step(purpose: "I am checking the macOS version.", command: "sw_vers"),
+                                Step(purpose: "I am checking the Mac hardware.", command: "uname -a"),
+                                Step(purpose: "I am checking the free space.", command: "df -h /")])
+        }
+        if says(["system info", "system information", "specs", "how much memory", "show memory"]) {
+            return Plan(summary: "I will show a short summary of this Mac.",
+                        steps: [Step(purpose: "I am reading the hardware summary.", command: "system_profiler SPHardwareDataType 2>/dev/null | head -30"),
+                                Step(purpose: "I am checking the free space.", command: "df -h /")])
+        }
+        if says(["list files", "list my files", "show files", "what files", "files in my folder", "files in the folder"]) {
+            return Plan(summary: "I will list the files in the Henge folder.",
+                        steps: [Step(purpose: "I am listing the Henge folder.", command: "ls -la ~/Henge"),
+                                Step(purpose: "I am listing files inside it.", command: "find ~/Henge -maxdepth 2 -type f 2>/dev/null | head -40")])
+        }
+        if says(["what time", "what date", "what day", "current time", "current date", "today's date", "todays date", "what is the date", "what is the time"]) {
+            return Plan(summary: "I will read the date and time on the Mac.",
+                        steps: [Step(purpose: "I am reading the Mac clock.", command: "date")])
+        }
+        if says(["who am i", "user name", "username", "which user", "hostname"]) {
+            return Plan(summary: "I will show the user and the Mac name.",
+                        steps: [Step(purpose: "I am reading the user name.", command: "whoami"),
+                                Step(purpose: "I am reading the Mac name.", command: "hostname")])
+        }
+        if says(["where am i", "current folder", "working folder"]) {
+            return Plan(summary: "I will show the current folder.",
+                        steps: [Step(purpose: "I am reading the folder.", command: "pwd")])
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["hi", "hello", "hey", "hello there", "hi there"].contains(trimmed) || trimmed.contains("say hello") {
+            return Plan(summary: "I will say hello from your Mac.",
+                        steps: [Step(purpose: "I am saying hello from the Mac.", command: "echo \"Hello from your Mac.\"")])
+        }
+        return nil
     }
 }
 

@@ -26,11 +26,17 @@ The Mac mounts a private drop folder (`Application Support/DeveloperOS/Drop`) as
 
 Settings has three model choices with plain words for cost, key and network. The default is the Free Apple model. The Network model keeps the OpenAI-compatible endpoint, model name and key fields. The Local model slot is marked coming later and has model file import from Files plus memory advice. The last settings row is the credits line: `Developer: Andrew · AI assistant that helped build this app: Freebuff AI`.
 
+## Boot feedback and model fallback
+
+While the hidden Mac boots, the Chat status card shows a progress bar with a percentage and a short stage line ("Starting the Mac", "macOS is loading", "The macOS desktop is starting", "Signing in to the Mac", "Setting up the helper inside the Mac", "The Mac is ready"). The percentage is driven by the kernel boot screen and Apple's own progress bar, the start of macOS graphics, the automatic sign-in and helper steps, and the first heartbeat; time only moves it between signals. VoiceOver hears it at 25, 50, 75 and 100 percent. The small live square above the chat shows the Mac screen (Apple boot screen, login, desktop) and is announced as one element, for example "Live Mac screen. The agent is ready on the Mac." The chat stays usable below it.
+
+The free Apple model checks availability before each attempt, retries a temporary error up to 3 times with a new session, and reports refusals, guardrails, unsupported language and long prompts in one short sentence. If it still fails, a small built-in plan on the iPhone covers simple requests (Homebrew install, disk space, macOS version, system summary, list files, date and time, user name, current folder, greeting). Complex requests are not guessed; the short error suggests the Network model.
+
 ## Limits
 
-- Real-device behaviour (VM boot, JIT, VoiceOver, bootstrap, Homebrew, free Apple model planning, network model call, Red Store handoff, IPA output) has not been tested by the fork author. CI compile-checks and builds the IPA.
+- Real-device behaviour (VM boot, JIT, VoiceOver, bootstrap, Homebrew, free Apple model planning, network model call, boot progress bar, live square, Red Store handoff, IPA output) has not been tested by the fork author. CI compile-checks and builds the IPA.
 - Fresh Setup Assistant is not solved blind.
-- The Free Apple model needs iOS 26 or later, Apple Intelligence on, a supported iPhone and a supported language. It plans small jobs; long tool loops need the Network model.
+- The Free Apple model needs iOS 26 or later, Apple Intelligence on, a supported iPhone and a supported language. It plans small jobs and falls back to built-in plans only for simple requests; long tool loops need the Network model.
 - A local llama.cpp style model is coming later. Only the slot, file import and memory advice exist now. A small quantized model from 1.5B to 8B parameters fits; keep 4 to 8 GB free. Do not download giant models.
 - One running Mac per launch, as in Henge.
 - Legacy Henge screens still compile but are not reachable.

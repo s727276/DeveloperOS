@@ -4,6 +4,7 @@ import SwiftUI
 struct ChatView: View {
     @ObservedObject var session: VibeSession
     @ObservedObject private var jit = JITCoordinator.shared
+    @StateObject private var previewDisplay = DisplayRouter()
     @State private var draft = ""
     @State private var showInstall = false
     @State private var handoffNote: String?
@@ -37,31 +38,41 @@ struct ChatView: View {
     @ViewBuilder private var statusCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 14, height: 14)
-                    .padding(.top, 6)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(session.macStatusText)
-                        .font(.headline)
-                        .foregroundStyle(Desk.text)
-                    Text(session.macStatusDetail)
-                        .font(.subheadline)
-                        .foregroundStyle(Desk.dim)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 12) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 14, height: 14)
+                            .padding(.top, 6)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(session.macStatusText)
+                                .font(.headline)
+                                .foregroundStyle(Desk.text)
+                            Text(session.macStatusDetail)
+                                .font(.subheadline)
+                                .foregroundStyle(Desk.dim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Mac status. \(session.macStatusText). \(session.macStatusDetail)")
+
+                    if let error = session.errorNote {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(Desk.bad)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel("Problem. \(error)")
+                    }
                 }
                 Spacer(minLength: 0)
+                livePreview
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Mac status. \(session.macStatusText). \(session.macStatusDetail)")
 
-            if let error = session.errorNote {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(Desk.bad)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("Problem. \(error)")
+            if let progress = session.bootProgress {
+                bootProgressView(progress)
             }
 
             statusActions
@@ -98,6 +109,75 @@ struct ChatView: View {
         if !session.jitReady { return Desk.warn }
         if !session.hasMachine { return Desk.warn }
         return session.agentReady ? Desk.good : Desk.accentLight
+    }
+
+    // MARK: Live Mac view and boot progress
+
+    /// A small square live view of the Mac screen, above the chat. The agent sets up and uses the
+    /// Mac in it; the chat stays usable below.
+    private var livePreview: some View {
+        VStack(spacing: 4) {
+            BootDisplay(display: previewDisplay, role: .device)
+                .frame(width: 96, height: 96)
+                .background(Color.black)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(session.agentReady ? Desk.good.opacity(0.75) : Desk.hairline, lineWidth: 1))
+                .accessibilityHidden(true)
+            Text(liveCaption)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(session.agentReady ? Desk.good : Desk.accentLight)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(liveAccessibilityLabel)
+        .accessibilityHint("Shows the Mac screen while the agent sets up and uses the Mac. The chat is below.")
+    }
+
+    private var liveCaption: String {
+        if !session.hasMachine { return "No Mac yet" }
+        if session.agentReady { return "Live · Ready" }
+        if session.bootProgress != nil || session.vmState == 1 || session.vmState == 3 || session.vmState == 4 { return "Live" }
+        return "Mac stopped"
+    }
+
+    private var liveAccessibilityLabel: String {
+        if !session.hasMachine { return "Live Mac screen. No Mac is installed yet." }
+        if session.agentReady { return "Live Mac screen. The agent is ready on the Mac." }
+        if let progress = session.bootProgress {
+            let percent = progress >= 0.999 ? 100 : min(99, Int(progress * 100))
+            return "Live Mac screen. The Mac is starting, \(percent) percent."
+        }
+        if session.vmState == 1 || session.vmState == 3 || session.vmState == 4 {
+            return "Live Mac screen. The Mac is starting."
+        }
+        return "Live Mac screen. The Mac is stopped."
+    }
+
+    private func bootProgressView(_ progress: Double) -> some View {
+        let percent = progress >= 0.999 ? 100 : min(99, Int(progress * 100))
+        let stage = session.bootStageText ?? "Starting the Mac."
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("Booting the Mac")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Desk.text)
+                Spacer(minLength: 0)
+                Text("\(percent)%")
+                    .font(.footnote.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(Desk.accentLight)
+            }
+            DeskBar(fraction: progress, height: 10)
+            Text(stage)
+                .font(.caption)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Mac boot progress")
+        .accessibilityValue("\(percent) percent. \(stage)")
+        .accessibilityAddTraits(.updatesFrequently)
     }
 
     @ViewBuilder private var statusActions: some View {
