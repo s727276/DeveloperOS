@@ -1,0 +1,27 @@
+name: Temp 1.2.0 upload
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Download artifact and upload IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/s727276/DeveloperOS/actions/artifacts/17402086943/zip" -o /tmp/art.zip
+          mkdir -p dist/art && unzip -o -q /tmp/art.zip -d dist/art
+          cp dist/art/DeveloperOS.ipa dist/DeveloperOS-1.2.0-unsigned.ipa
+          sha256sum dist/DeveloperOS-1.2.0-unsigned.ipa
+          gh release upload v1.2.0 dist/DeveloperOS-1.2.0-unsigned.ipa --clobber
