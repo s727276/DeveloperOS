@@ -20,23 +20,33 @@ jobs:
           git apply --check /tmp/v140.patch
           git apply /tmp/v140.patch
           echo APPLIED
-      - name: Parse check
+      - name: Diagnose
         run: |
-          set +e
-          xcrun --sdk iphoneos swiftc -frontend -parse ios/Henge/Vibe/VibeWebRemote.swift ios/Henge/Vibe/VibeSession.swift ios/Henge/Vibe/VibeSettingsView.swift > /tmp/tc.log 2>&1
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "PARSE_FAIL $rc"; head -c 14000 /tmp/tc.log > /tmp/err.txt; echo x > /tmp/failed; exit 1; fi
-          echo PARSE_OK
-          python3 -c "import subprocess; p='ios/Henge/Vibe/VibeWebRemote.swift'; o=open(p).read(); i=o.index('    static let pageHTML = #' + chr(34)*3); open('/tmp/W.orig','w').write(o); open(p,'w').write(o[:i]+'    static let pageHTML = \"\"\n}\n'); r=subprocess.run(['xcrun','--sdk','iphoneos','swiftc','-frontend','-parse',p],capture_output=True,text=True); print('WITHOUT_PAGEHTML_RC', r.returncode); print((r.stdout+r.stderr)[:3000]); open(p,'w').write(o)"
-      - name: Publish error log
-        if: failure()
-        run: |
-          if [ -f /tmp/failed ]; then
-            cp /tmp/err.txt tc-error.txt
-            git checkout -B v140-err
-            git add -f tc-error.txt
-            git config user.name "Andrew"
-            git config user.email "s727276@users.noreply.github.com"
-            git commit -m "v140 typecheck error log"
-            git push -f origin v140-err
-          fi
+          python3 - > /tmp/tc.log 2>&1 <<'PY'
+          import subprocess
+          p='ios/Henge/Vibe/VibeWebRemote.swift'
+          o=open(p).read()
+          def parse(text, label):
+              open('/tmp/T.swift','w').write(text)
+              r=subprocess.run(['xcrun','--sdk','iphoneos','swiftc','-frontend','-parse','/tmp/T.swift'],capture_output=True,text=True)
+              out=(r.stdout+r.stderr)
+              lines=[l for l in out.splitlines() if 'error:' in l]
+              print(label, 'rc=', r.returncode, 'errors=', lines[:6])
+          parse(o, 'A_asis')
+          i=o.index('    static let pageHTML = #' + chr(34)*3)
+          parse(o[:i]+'    static let pageHTML = \"\"\n}\n', 'B_no_page')
+          j=o.index('    private static func loginHTML')
+          parse(o[:j]+'}\n', 'C_no_pages_at_all')
+          parse(o.replace('static let shared = VibeWebRemote()', 'static let sharedThing = VibeWebRemote()'), 'D_rename_shared')
+          lines=o.splitlines()
+          print('LINES28_36', [repr(x) for x in lines[27:36]])
+          print('HAS_CR', '\r' in o, 'NONASCII_BEFORE_667', [(n+1, repr(l)) for n,l in enumerate(lines[:666]) if any(ord(c)>127 for c in l)][:10])
+          PY
+          cat /tmp/tc.log
+          cp /tmp/tc.log tc-error.txt
+          git checkout -B v140-err
+          git add -f tc-error.txt
+          git config user.name "Andrew"
+          git config user.email "s727276@users.noreply.github.com"
+          git commit -m "v140 diagnose log"
+          git push -f origin v140-err
