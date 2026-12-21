@@ -4,7 +4,7 @@ import UIKit
 /// The Mac key row that sits above the normal iPhone keyboard. It is an input accessory view,
 /// not a keyboard: the typed keys come from the standard iOS keyboard. Every button is plain
 /// and big, with a short VoiceOver label and a spoken result.
-struct MacKeyRow: View {
+struct VibeMacKeyRow: View {
     @ObservedObject private var keys = MacKeyboardState.shared
 
     private let modifiers: [KeyRowItem] = [
@@ -149,7 +149,7 @@ private struct ModifierItem: Identifiable {
     let name: String
 }
 
-/// The chat text field. It uses the normal iOS keyboard and adds `MacKeyRow` as its input
+/// The chat text field. It uses the normal iOS keyboard and adds `VibeMacKeyRow` as its input
 /// accessory view. In chat mode text goes into the chat box; in Mac mode text goes to the Mac.
 struct MacComposerField: UIViewRepresentable {
     @Binding var text: String
@@ -237,14 +237,14 @@ struct MacComposerField: UIViewRepresentable {
         var parent: MacComposerField
         weak var field: Field?
         var lastFocusTicket = 0
-        private var rowHost: UIHostingController<MacKeyRow>?
+        private var rowHost: UIHostingController<VibeMacKeyRow>?
 
         init(_ parent: MacComposerField) {
             self.parent = parent
         }
 
         func makeAccessory() -> UIView {
-            let host = UIHostingController(rootView: MacKeyRow())
+            let host = UIHostingController(rootView: VibeMacKeyRow())
             host.sizingOptions = []
             host.view.backgroundColor = .clear
             host.view.frame = CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 100)
