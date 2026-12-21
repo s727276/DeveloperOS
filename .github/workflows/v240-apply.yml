@@ -1,0 +1,47 @@
+name: Temp apply 2.4.0
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply 2.4.0 patch
+        run: |
+          set -euo pipefail
+          curl -fsSL https://paste.rs/3XOFs -o /tmp/p.b64
+          base64 -D -i /tmp/p.b64 | gunzip > /tmp/p.diff
+          git apply --whitespace=nowarn /tmp/p.diff
+      - name: Check plists
+        run: |
+          plutil -lint ios/Henge/Info.plist ios/Henge/Henge.entitlements ios/Henge/Henge.personal.entitlements
+      - name: Typecheck app Swift sources
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios17.0 -sdk "$SDK" \
+            -import-objc-header ios/Henge/HengeBridge.h \
+            -I core -I host -I devices -I ios/Henge/Native -I third_party \
+            $(find ios/Henge -name '*.swift' -print) ios/HengeJITHelper/HengeJITMessages.swift
+      - name: Mock fill path
+        run: |
+          set -euo pipefail
+          xcrun swiftc tests/vibe_account_fill_mock.swift ios/Henge/Vibe/VibeAccountFillPolicy.swift -o /tmp/account-fill-mock
+          /tmp/account-fill-mock
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "Andrew"
+          git config user.email "s727276@users.noreply.github.com"
+          git add ios/Henge/Vibe/VibeAccountFill.swift ios/Henge/Vibe/VibeAccountFillPolicy.swift ios/Henge/Vibe/VibeSession.swift ios/Henge/Vibe/VibeSettingsView.swift ios/Henge/Info.plist README.md docs/vibe.md tests/vibe_account_fill_mock.swift
+          git commit -m "Version 2.4.0: fill Mac account in Setup Assistant from Settings with no agent"
+          git push origin HEAD:main
