@@ -35,8 +35,10 @@ jobs:
       - name: Mock fill path
         run: |
           set -euo pipefail
-          xcrun swiftc tests/vibe_account_fill_mock.swift ios/Henge/Vibe/VibeAccountFillPolicy.swift -o /tmp/account-fill-mock
-          /tmp/account-fill-mock
+          mkdir -p /tmp/mock
+          cp tests/vibe_account_fill_mock.swift /tmp/mock/main.swift
+          xcrun swiftc ios/Henge/Vibe/VibeAccountFillPolicy.swift /tmp/mock/main.swift -o /tmp/mock/account-fill-mock
+          /tmp/mock/account-fill-mock | tee /tmp/mock/out.txt
       - name: Commit and push
         run: |
           set -euo pipefail
