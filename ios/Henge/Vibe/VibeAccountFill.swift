@@ -45,7 +45,9 @@ enum VibeAccountFill {
             let action = VibeAccountFillPolicy.action(step: step, snapshot: snapshot, account: account, macRunning: session.vmState == 1)
             switch action {
             case .stop(let line):
-                return latest.isEmpty ? line : latest + ". " + line
+                if latest.isEmpty { return line }
+                // After a filled field the line already says which field it waits for.
+                return line.hasPrefix("Waiting for the ") ? latest + " Nothing typed." : latest + " " + line
             case .type(let field, let text, let line, let nextStep):
                 await Keys.typeSlowly(text)
                 try? await Task.sleep(nanoseconds: 250_000_000)

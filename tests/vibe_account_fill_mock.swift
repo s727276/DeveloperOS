@@ -107,9 +107,9 @@ for focus in focuses {
 check(fields == [.fullName, .accountName, .password, .confirmPassword], "fills name, account name, password and confirm password in order")
 check(texts.count == 4 && texts[0] == account.fullName && texts[1] == account.accountName, "name and account name are the saved values")
 check(texts.count == 4 && texts[2] == account.password && texts[3] == account.password, "password and confirm password are the saved password")
-check(lines.count == 4 && lines[0] == "Name filled", "name filled line")
-check(lines.count == 4 && lines[1] == "Account name filled", "account name filled line")
-check(lines.count == 4 && lines[2] == "Password filled", "password filled line")
+check(lines.count == 4 && lines[0] == "Name filled. Waiting for the account name field.", "name filled line")
+check(lines.count == 4 && lines[1] == "Account name filled. Waiting for the password field.", "account name filled line")
+check(lines.count == 4 && lines[2] == "Password filled. Waiting for the confirm password field.", "password filled line")
 check(lines.count == 4 && lines[3] == "Confirm password filled. Mac account filled.", "confirm password filled line ends with Mac account filled")
 check(step == 0, "progress resets after the form is filled")
 

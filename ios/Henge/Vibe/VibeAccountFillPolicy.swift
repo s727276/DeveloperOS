@@ -60,6 +60,19 @@ enum VibeAccountField: Int, CaseIterable, Equatable {
         }
     }
 
+    /// Full spoken line after this field is filled, with the next field to focus or the done line.
+    /// Each line is a full literal so the IPA string check can find it in the built app.
+    func lineFilled(next: VibeAccountField?) -> String {
+        switch (self, next) {
+        case (.fullName, .accountName): return "Name filled. Waiting for the account name field."
+        case (.accountName, .password): return "Account name filled. Waiting for the password field."
+        case (.password, .confirmPassword): return "Password filled. Waiting for the confirm password field."
+        case (.password, nil): return "Password filled. Mac account filled."
+        case (.confirmPassword, nil): return "Confirm password filled. Mac account filled."
+        default: return filledLine
+        }
+    }
+
     /// True for the two fields that hold the password. They take text only from a secure field.
     var isSecure: Bool { self == .password || self == .confirmPassword }
 }
@@ -174,8 +187,8 @@ enum VibeAccountFillPolicy {
         }
         let next = index + 1
         if next >= fields.count {
-            return .type(field: expected, text: text, line: "\(expected.filledLine). \(completeLine)", nextStep: 0)
+            return .type(field: expected, text: text, line: expected.lineFilled(next: nil), nextStep: 0)
         }
-        return .type(field: expected, text: text, line: expected.filledLine, nextStep: next)
+        return .type(field: expected, text: text, line: expected.lineFilled(next: fields[next]), nextStep: next)
     }
 }
