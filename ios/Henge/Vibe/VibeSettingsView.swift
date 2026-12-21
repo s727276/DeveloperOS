@@ -9,14 +9,14 @@ struct VibeSettingsView: View {
     @ObservedObject private var keepAwake = VibeKeepAwake.shared
     @ObservedObject private var remote = VibeWebRemote.shared
     @ObservedObject private var vault = VibeVault.shared
+    @ObservedObject private var modelDownloader = VibeLocalModelDownloader.shared
 
-    @State private var modelSource = VibeSettings.modelSource
-    @State private var endpoint = VibeSettings.endpoint
-    @State private var model = VibeSettings.model
-    @State private var apiKey = ""
+    @State private var localChoice = VibeSettings.localModelChoice
+    @State private var localBackend = VibeSettings.localBackend
+    @State private var storageHeavy = VibeSettings.localStorageHeavy
+    @State private var localTesting = false
     @State private var searchEndpoint = VibeSettings.searchEndpoint
     @State private var macPassword = ""
-    @State private var savedNote: String?
     @State private var searchNote: String?
     @State private var macNote: String?
     @State private var pairingNote: String?
@@ -24,7 +24,6 @@ struct VibeSettingsView: View {
     @State private var showInstall = false
     @State private var showModelImporter = false
     @State private var importingPairing = false
-    @State private var appleCheckTick = 0
     @State private var keepAwakeOn = VibeSettings.keepAwake
     @State private var webRemoteOn = VibeSettings.webRemoteOn
     @State private var webPIN = VibeSettings.webPIN
@@ -46,7 +45,6 @@ struct VibeSettingsView: View {
     @State private var setupAccountNote: String?
     @State private var proximityLockOn = VibeSettings.proximityLockOn
 
-    private var keySaved: Bool { VibeSettings.hasAPIKey }
     private var macPasswordSaved: Bool { VibeSettings.hasMacPassword }
     private var appleIDSaved: Bool { VibeSettings.hasAppleID }
     private var applePasswordSaved: Bool { VibeSettings.hasApplePassword }
@@ -58,8 +56,7 @@ struct VibeSettingsView: View {
         NavigationStack {
             Form {
                 agentSection
-                modelSection
-                searchSection
+                localModelSection
                 macSection
                 appleIDSection
                 setupAccountSection
@@ -86,16 +83,24 @@ struct VibeSettingsView: View {
             .fileImporter(isPresented: $showModelImporter, allowedContentTypes: [.data, .item]) { result in
                 switch result {
                 case .success(let url):
-                    do {
-                        try VibeLocalModelStore.importFile(from: url)
-                        localNote = "Model file imported: \(VibeLocalModelStore.summaryText). Loading a local model comes later in this version."
-                    } catch {
-                        localNote = error.localizedDescription
+                    localNote = "Importing the model file. This can take a minute for a large file."
+                    UIAccessibility.post(notification: .announcement, argument: localNote)
+                    Task { @MainActor in
+                        do {
+                            let summary = try await Task.detached(priority: .userInitiated) { () -> String in
+                                try VibeLocalModelStore.importFile(from: url)
+                                return VibeLocalModelStore.summaryText
+                            }.value
+                            localNote = "Model file imported. \(summary)"
+                        } catch {
+                            localNote = "The model file was not imported: \(error.localizedDescription)"
+                        }
+                        if let localNote { UIAccessibility.post(notification: .announcement, argument: localNote) }
                     }
                 case .failure(let failure):
                     localNote = "The model file was not imported: \(failure.localizedDescription)"
+                    UIAccessibility.post(notification: .announcement, argument: localNote)
                 }
-                if let localNote { UIAccessibility.post(notification: .announcement, argument: localNote) }
             }
             .fileImporter(isPresented: $importingPairing, allowedContentTypes: [.propertyList, .data]) { result in
                 switch result {
@@ -145,138 +150,153 @@ struct VibeSettingsView: View {
         .listRowBackground(Desk.card)
     }
 
-    // MARK: Model choice
+    // MARK: Local model
 
-    private var modelSection: some View {
+    private var localStatusText: String {
+        if modelDownloader.downloading {
+            return "Downloading. \(Int((modelDownloader.progress * 100).rounded())) percent."
+        }
+        return VibeLocalModelStore.statusText
+    }
+
+    private var localModelSection: some View {
         Section {
-            ForEach(VibeModelSource.allCases) { source in
+            ForEach(VibeLocalModelChoice.allCases) { choice in
                 Button {
-                    selectModel(source)
+                    setLocalChoice(choice)
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 10) {
-                            Text(source.title)
+                            Text(choice.title)
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(Desk.text)
                             Spacer(minLength: 0)
-                            if modelSource == source {
+                            if localChoice == choice {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(Desk.good)
                                     .accessibilityHidden(true)
                             }
                         }
-                        Text(source.plainSummary)
+                        Text("\(choice.sizeText). \(choice.detail)")
                             .font(.footnote)
                             .foregroundStyle(Desk.dim)
                             .fixedSize(horizontal: false, vertical: true)
                             .multilineTextAlignment(.leading)
-                        Text(modelSource == source ? "Selected" : "Tap to use this model")
+                        if VibeLocalModelStore.isDownloaded(choice) {
+                            Text("Downloaded on this iPhone.")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Desk.good)
+                        }
+                        Text(localChoice == choice ? "Selected" : "Tap to use this model")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(modelSource == source ? Desk.good : Desk.accentLight)
+                            .foregroundStyle(localChoice == choice ? Desk.good : Desk.accentLight)
                     }
                     .padding(.vertical, 4)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(source.title). \(source.plainSummary) \(modelSource == source ? "Selected." : "Double tap to select.")")
-                .accessibilityAddTraits(modelSource == source ? .isSelected : [])
+                .accessibilityLabel("\(choice.title). \(choice.sizeText). \(choice.detail) \(VibeLocalModelStore.isDownloaded(choice) ? "Downloaded on this iPhone. " : "")\(localChoice == choice ? "Selected." : "Double tap to use this model.")")
+                .accessibilityAddTraits(localChoice == choice ? .isSelected : [])
             }
 
-            switch modelSource {
-            case .apple:
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Apple model status: \(AppleModelPlanner.statusLine)")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Desk.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel("Apple model status. \(AppleModelPlanner.statusLine)")
-                    Text(AppleModelPlanner.diagnosticLine)
-                        .font(.caption)
-                        .foregroundStyle(Desk.dim)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .accessibilityLabel("Apple model diagnostic line. \(AppleModelPlanner.diagnosticLine)")
-                    Button("Check the Apple model again") { appleCheckTick += 1 }
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Desk.accentLight)
-                        .accessibilityHint("Checks the Apple model status and the last try again.")
-                }
-                .id(appleCheckTick)
-            case .network:
-                TextField("Endpoint URL", text: $endpoint)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.body)
-                    .accessibilityLabel("Model endpoint URL")
-                    .accessibilityHint("An OpenAI-compatible web address. For example, https api dot openai dot com slash v one.")
-                TextField("Model name", text: $model)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.body)
-                    .accessibilityLabel("Model name")
-                    .accessibilityHint("The model the agent should use.")
-                SecureField(keySaved ? "New API key, leave empty to keep the saved one" : "API key", text: $apiKey)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.body)
-                    .accessibilityLabel("Model API key")
-                    .accessibilityHint(keySaved ? "A key is saved. Type a new one only to replace it." : "Paste your model provider API key. It is stored in the keychain.")
-                LabeledContent("API key", value: keySaved ? "Saved in keychain" : "Not set")
-                    .accessibilityLabel("API key status: \(keySaved ? "saved in keychain" : "not set")")
-                Button("Save model settings") { saveModel() }
+            LabeledContent("Model", value: localChoice.title)
+                .accessibilityLabel("Model name: \(localChoice.title)")
+            LabeledContent("Size", value: localChoice.sizeText)
+                .accessibilityLabel("Model size: \(localChoice.sizeText)")
+            LabeledContent("Status", value: localStatusText)
+                .accessibilityLabel("Local model status: \(localStatusText)")
+
+            if modelDownloader.downloading {
+                ProgressView(value: modelDownloader.progress)
+                    .tint(Desk.accent)
+                    .accessibilityLabel("Model download progress")
+                Text(modelDownloader.statusLine)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(modelDownloader.statusLine)
+                Button("Cancel download") { cancelDownload() }
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Desk.accentLight)
+                    .accessibilityHint("Stops the model download. Nothing is saved.")
+            } else if !VibeLocalModelStore.isDownloaded(localChoice) {
+                Button("Download \(localChoice.title)") { startDownload() }
                     .buttonStyle(VibeButtonStyle(compact: true))
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-                    .accessibilityHint("Saves the endpoint, model name and API key on this phone.")
-                if keySaved {
-                    Button("Remove saved API key", role: .destructive) { removeKey() }
-                        .font(.body.weight(.semibold))
-                        .accessibilityHint("Deletes the API key from the keychain.")
-                }
-                Text("The agent calls this model over the internet from inside the Mac. The key stays in this phone's keychain. It goes only to the Mac helper while a task runs. Use an OpenAI-compatible endpoint that supports tool calling.")
-                    .font(.footnote)
-                    .foregroundStyle(Desk.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-            case .local:
-                Text(VibeLocalModelStore.summaryText)
-                    .font(.footnote)
-                    .foregroundStyle(Desk.dim)
-                Button("Import model file from Files") { showModelImporter = true }
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Desk.accentLight)
-                    .accessibilityHint("Opens the Files picker. Pick a small quantized model file, such as a GGUF file. The file is copied into the app's private storage. No download starts.")
-                if VibeLocalModelStore.isImported {
-                    Button("Remove imported model file", role: .destructive) {
-                        VibeLocalModelStore.remove()
-                        localNote = "Imported model file removed."
-                        UIAccessibility.post(notification: .announcement, argument: localNote)
-                    }
-                    .font(.body.weight(.semibold))
-                    .accessibilityHint("Deletes the imported model file from the app's private storage.")
-                }
-                Text(VibeLocalModelStore.advice)
-                    .font(.footnote)
-                    .foregroundStyle(Desk.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let localNote {
-                    Text(localNote)
-                        .font(.footnote)
-                        .foregroundStyle(Desk.good)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                    .accessibilityLabel("Download \(localChoice.title)")
+                    .accessibilityHint("Downloads the model from Hugging Face once. It is \(localChoice.spokenSize). Progress is shown and spoken.")
             }
-            if let savedNote, modelSource == .network {
-                Text(savedNote)
+
+            Button("Import GGUF file from Files") { showModelImporter = true }
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Desk.accentLight)
+                .accessibilityHint("Opens the Files picker. Pick a GGUF model file. The file is copied into the app's private storage.")
+
+            if !modelDownloader.downloading {
+                Picker("Run on", selection: Binding(get: { localBackend }, set: { setLocalBackend($0) })) {
+                    ForEach(VibeLocalBackend.allCases) { backend in
+                        Text(backend.title).tag(backend)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityLabel("Run the local model on")
+                .accessibilityHint("Choose Metal GPU or CPU only. Storage-heavy mode always uses the CPU.")
+                Text(localBackend == .gpu
+                     ? "Metal GPU: faster answers on the iPhone GPU. Uses the shared iPhone memory."
+                     : "CPU only: slower answers. Keeps the GPU free.")
+                    .font(.footnote)
+                    .foregroundStyle(Desk.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Toggle("Storage-heavy mode", isOn: Binding(get: { storageHeavy }, set: { setStorageHeavy($0) }))
+                    .font(.body.weight(.semibold))
+                    .accessibilityLabel("Storage-heavy mode")
+                    .accessibilityHint("Keeps RAM low while the Mac runs. Uses the CPU only, a smaller context and unloads the model between turns. Unused weights stay on storage.")
+                Text(storageHeavy
+                     ? "Storage-heavy mode is on. The model uses the CPU only, a smaller context and unloads between turns. The weights stay memory mapped on storage, so the Mac has more RAM."
+                     : "Storage-heavy mode is off. The model stays loaded between turns and uses your engine choice above.")
+                    .font(.footnote)
+                    .foregroundStyle(Desk.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if VibeLocalModelStore.hasAnyModelFile {
+                Button("Delete model from this iPhone", role: .destructive) { deleteModel() }
+                    .font(.body.weight(.semibold))
+                    .accessibilityHint("Deletes the model files from this iPhone and frees the space.")
+            }
+
+            Button(localTesting ? "Testing the local model" : "Test local model") { testLocalModel() }
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Desk.accentLight)
+                .disabled(localTesting || modelDownloader.downloading || !VibeLocalModelStore.isReady)
+                .accessibilityLabel("Test local model")
+                .accessibilityHint("Loads the model and asks it for a short answer. It says plainly if the model answered.")
+
+            if let localNote {
+                Text(localNote)
                     .font(.footnote)
                     .foregroundStyle(Desk.good)
-                    .accessibilityLabel(savedNote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(localNote)
             }
+            if !modelDownloader.statusLine.isEmpty, localNote != modelDownloader.statusLine {
+                Text(modelDownloader.statusLine)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(modelDownloader.statusLine)
+            }
+            Text(VibeLocalModelStore.advice)
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
         } header: {
-            Text("Model choice").font(.headline).foregroundStyle(Desk.text)
+            Text("Local model").font(.headline).foregroundStyle(Desk.text)
         } footer: {
-            Text("You can change the model at any time. The Free Apple model is the default and needs no key.")
+            Text("This local model is the agent's brain. It runs on this iPhone with llama.cpp. No cloud model is used for agent turns.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
         }
@@ -822,12 +842,16 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "2.4.0")
+            LabeledContent("Version", value: "2.5.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Developer OS is a fork of Henge by Leviidev, under GPL-2.0-or-later. It keeps Henge's emulator engine, JIT setup and macOS install flow.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Version 2.5.0 gives the agent a brain on the iPhone: an uncensored Qwen2.5-Coder abliterated model that runs locally with llama.cpp. Settings, Local model shows the model name and size, not downloaded or ready, and has buttons to download the 7B model (the default, about 4.7 GB) or the stronger 14B model (about 9 GB) from Hugging Face, to import a GGUF file from Files, to delete the model to free space, to choose Metal GPU or CPU only, to turn on storage-heavy mode, and to run a short test that says the model answered. Download progress is shown and spoken. The model is loaded with memory mapping so unused parts stay on storage. Agent turns go to this local model only: there is no cloud model, no API key and no internet request for an agent turn. The agent stays idle until Andrew speaks, then gets the Mac screen state and chooses each action itself from free-form words, even while the Mac is still early in Setup Assistant. It clicks controls by name, asks which one when several match, types into named fields only after focus is checked, keeps what it saw on the Mac screen in its memory, and fills passwords and Apple ID only from the keychain. The password never appears in a reply, status line or log and is never typed into a plain field.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -866,13 +890,12 @@ struct VibeSettingsView: View {
     // MARK: Actions
 
     private func reload() {
-        modelSource = VibeSettings.modelSource
-        endpoint = VibeSettings.endpoint
-        model = VibeSettings.model
+        localChoice = VibeSettings.localModelChoice
+        localBackend = VibeSettings.localBackend
+        storageHeavy = VibeSettings.localStorageHeavy
+        localTesting = false
         searchEndpoint = VibeSettings.searchEndpoint
-        apiKey = ""
         macPassword = ""
-        savedNote = nil
         searchNote = nil
         macNote = nil
         pairingNote = nil
@@ -993,21 +1016,73 @@ struct VibeSettingsView: View {
         UIAccessibility.post(notification: .announcement, argument: line)
     }
 
-    private func selectModel(_ source: VibeModelSource) {
-        VibeSettings.modelSource = source
-        modelSource = source
-        savedNote = nil
-        UIAccessibility.post(notification: .announcement, argument: "Model set to \(source.title).")
+    // MARK: Local model actions
+
+    private func setLocalChoice(_ choice: VibeLocalModelChoice) {
+        VibeSettings.localModelChoice = choice
+        localChoice = choice
+        VibeLocalModelRunner.shared.unload()
+        let ready = VibeLocalModelStore.isDownloaded(choice) || VibeLocalModelStore.hasImported
+        let line = "Local model set to \(choice.title). \(choice.sizeText). \(ready ? "It is ready on this iPhone." : "It is not downloaded yet.")"
+        localNote = line
+        UIAccessibility.post(notification: .announcement, argument: line)
     }
 
-    private func saveModel() {
-        let newKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        VibeSettings.save(endpoint: endpoint, model: model, apiKey: newKey.isEmpty ? VibeSettings.apiKey : newKey)
-        endpoint = VibeSettings.endpoint
-        model = VibeSettings.model
-        apiKey = ""
-        savedNote = VibeSettings.hasAPIKey ? "Model settings saved. The key is in the keychain." : "Model settings saved. No API key is set yet."
-        UIAccessibility.post(notification: .announcement, argument: savedNote)
+    private func startDownload() {
+        let choice = localChoice
+        if let why = VibeLocalModelDownloader.shared.start(choice) {
+            localNote = why
+            UIAccessibility.post(notification: .announcement, argument: why)
+        } else {
+            localNote = "Downloading \(choice.title). \(choice.sizeText). You can keep using the app."
+        }
+    }
+
+    private func cancelDownload() {
+        VibeLocalModelDownloader.shared.cancel()
+        localNote = "Download cancelled. The model was not saved."
+        UIAccessibility.post(notification: .announcement, argument: localNote)
+    }
+
+    private func deleteModel() {
+        VibeLocalModelStore.removeAll()
+        localNote = "Local model deleted. The space is free again."
+        UIAccessibility.post(notification: .announcement, argument: localNote)
+    }
+
+    private func setLocalBackend(_ backend: VibeLocalBackend) {
+        VibeSettings.localBackend = backend
+        localBackend = backend
+        VibeLocalModelRunner.shared.unload()
+        let line = backend == .gpu
+            ? "The local model will use the Metal GPU."
+            : "The local model will use the CPU only."
+        localNote = line
+        UIAccessibility.post(notification: .announcement, argument: line)
+    }
+
+    private func setStorageHeavy(_ on: Bool) {
+        VibeSettings.localStorageHeavy = on
+        storageHeavy = on
+        VibeLocalModelRunner.shared.unload()
+        let line = on
+            ? "Storage-heavy mode on. The model uses the CPU only, a smaller context and unloads between turns so the Mac has more memory."
+            : "Storage-heavy mode off. The local model uses your engine choice and stays loaded between turns."
+        localNote = line
+        UIAccessibility.post(notification: .announcement, argument: line)
+    }
+
+    private func testLocalModel() {
+        guard !localTesting else { return }
+        localTesting = true
+        localNote = "Testing the local model. The first load can take a little while."
+        UIAccessibility.post(notification: .announcement, argument: localNote)
+        Task { @MainActor in
+            let line = await VibeLocalAgent.testModel()
+            localTesting = false
+            localNote = line
+            UIAccessibility.post(notification: .announcement, argument: line)
+        }
     }
 
     private func saveSearch() {
@@ -1016,13 +1091,6 @@ struct VibeSettingsView: View {
         searchEndpoint = VibeSettings.searchEndpoint
         searchNote = "Search endpoint saved."
         UIAccessibility.post(notification: .announcement, argument: searchNote)
-    }
-
-    private func removeKey() {
-        VibeKeychain.save("", account: VibeSettings.apiKeyAccount)
-        apiKey = ""
-        savedNote = "Saved API key removed."
-        UIAccessibility.post(notification: .announcement, argument: savedNote)
     }
 
     private func saveMacPassword() {

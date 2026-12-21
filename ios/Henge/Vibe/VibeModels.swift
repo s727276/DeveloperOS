@@ -5,8 +5,9 @@ import UIKit
 import FoundationModels
 #endif
 
-/// The free Apple model runs on the iPhone. It plans the work and writes small code edits as shell
-/// commands. The commands then go to the hidden Mac's agent. No API key and no network are used.
+/// Short built-in Mac commands and simple plans made on the iPhone. In version 2.5.0 the agent
+/// turn itself always goes to the local on-device model (VibeLocalBrain.swift). No API key, no
+/// cloud model and no network are used for agent turns.
 ///
 /// Planning is built to fail softly: it checks availability before every attempt, retries a
 /// transient failure with a fresh session, maps model errors to short plain sentences, and uses a
@@ -470,70 +471,5 @@ enum AppleModelPlanner {
                         steps: [Step(purpose: "I am saying hello from the Mac.", command: "echo \"Hello from your Mac.\"")])
         }
         return nil
-    }
-}
-
-/// Slot for a future on-device llama.cpp style model. The file is imported from Files and kept in
-/// Application Support. This version does not load or download any model.
-enum VibeLocalModelStore {
-    private static let nameKey = "vibe.localModelName"
-    private static let sizeKey = "vibe.localModelSize"
-    private static let dateKey = "vibe.localModelDate"
-
-    static let advice = "A small quantized model from 1.5B to 8B parameters fits on this iPhone. A 4-bit file is about 1 to 5 GB. Keep 4 to 8 GB free because the hidden Mac shares the phone's memory. Do not download huge models; this version does not load a local model yet."
-
-    static var folder: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("DeveloperOS/Models", isDirectory: true)
-    }
-
-    static var fileURL: URL { folder.appendingPathComponent("model.gguf") }
-
-    static var isImported: Bool { FileManager.default.fileExists(atPath: fileURL.path) }
-
-    static var displayName: String {
-        if let name = UserDefaults.standard.string(forKey: nameKey), !name.isEmpty { return name }
-        return isImported ? "model.gguf" : ""
-    }
-
-    static var sizeText: String {
-        var bytes = Int64(UserDefaults.standard.double(forKey: sizeKey))
-        if bytes <= 0, let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey]), let size = values.fileSize {
-            bytes = Int64(size)
-        }
-        return bytes > 0 ? ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) : ""
-    }
-
-    static var summaryText: String {
-        guard isImported else { return "No model file imported." }
-        let size = sizeText
-        return size.isEmpty ? "Imported: \(displayName)" : "Imported: \(displayName), \(size)"
-    }
-
-    static func importFile(from source: URL) throws {
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let fm = FileManager.default
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        let temp = folder.appendingPathComponent("model-import.tmp")
-        try? fm.removeItem(at: temp)
-        try fm.copyItem(at: source, to: temp)
-        let size = (try? temp.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        guard size > 0 else {
-            try? fm.removeItem(at: temp)
-            throw NSError(domain: "DeveloperOS", code: 20, userInfo: [NSLocalizedDescriptionKey: "That model file is empty. Pick a model file such as a GGUF file."])
-        }
-        if fm.fileExists(atPath: fileURL.path) { try fm.removeItem(at: fileURL) }
-        try fm.moveItem(at: temp, to: fileURL)
-        UserDefaults.standard.set(source.lastPathComponent, forKey: nameKey)
-        UserDefaults.standard.set(Double(size), forKey: sizeKey)
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: dateKey)
-    }
-
-    static func remove() {
-        try? FileManager.default.removeItem(at: fileURL)
-        UserDefaults.standard.removeObject(forKey: nameKey)
-        UserDefaults.standard.removeObject(forKey: sizeKey)
-        UserDefaults.standard.removeObject(forKey: dateKey)
     }
 }

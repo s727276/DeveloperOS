@@ -43,32 +43,18 @@ enum VibeKeychain {
     }
 }
 
-/// Which model does the planning. The default is Apple's free on-device model.
+/// Which model does the planning. In version 2.5.0 the only agent brain is the local on-device
+/// model (Qwen2.5-Coder abliterated with llama.cpp). No cloud model is used for agent turns.
 enum VibeModelSource: String, CaseIterable, Identifiable {
-    case apple
-    case network
     case local
 
     var id: String { rawValue }
 
-    var title: String {
-        switch self {
-        case .apple: return "Free Apple model"
-        case .network: return "Network model"
-        case .local: return "Local model (coming later)"
-        }
-    }
+    var title: String { "Local model on this iPhone" }
 
     /// Plain words: cost, key and network.
     var plainSummary: String {
-        switch self {
-        case .apple:
-            return "Free. No key. No network for the model. Runs on this iPhone with Apple Intelligence on iOS 26 or later. It plans the work and makes small code edits. If this iPhone or its language is not supported, it says so out loud and you can choose the Network model."
-        case .network:
-            return "Costs what your model provider charges. Needs an API key and an internet connection. The agent calls an OpenAI-compatible endpoint from inside the Mac. Best for large jobs and long tool loops."
-        case .local:
-            return "Free and private. No key. No network once the model file is on the iPhone. Coming later in this version. A small 4-bit model from 1.5B to 8B parameters fits; the file is about 1 to 5 GB. Keep 4 to 8 GB free. Apple's free model or the Network model are used for now."
-        }
+        "Free and private. No key. The model file is downloaded once or imported from Files, then runs on this iPhone with llama.cpp. The agent's brain is always this local model."
     }
 }
 
@@ -92,9 +78,7 @@ enum VibeSettings {
 
     static var modelSource: VibeModelSource {
         get {
-            guard let raw = UserDefaults.standard.string(forKey: modelSourceKey),
-                  let value = VibeModelSource(rawValue: raw) else { return .apple }
-            return value
+            return .local
         }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: modelSourceKey) }
     }

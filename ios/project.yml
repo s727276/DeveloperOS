@@ -91,6 +91,11 @@ targets:
           - "-lbz2"
           # On-device pairing for Built-in StikJIT (from Husk's src/rppairing-ios).
           - "-lhusk_rppairing"
+          # On-device local model (2.5.0): llama.cpp static framework built for iOS in CI,
+          # copied into ios/deps/llama.xcframework before packaging. C++ runtime + Accelerate.
+          - "-lc++"
+          - "-framework"
+          - "Accelerate"
           - "-framework"
           - "Metal"
           - "-framework"
@@ -116,6 +121,9 @@ targets:
       - target: DeveloperOSJITHelper
       # Pairing-session install used by the install step in Build and install.
       - package: Minimuxer
+      # llama.cpp for the on-device local model (static xcframework, built by build-vibe.yml).
+      - framework: deps/llama.xcframework
+        embed: false
     preBuildScripts:
       - name: Build the engine
         script: |

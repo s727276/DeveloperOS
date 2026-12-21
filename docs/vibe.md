@@ -105,6 +105,18 @@ A pairing file imported with the Files picker is stored in the app's keychain (`
 
 `InstallView` keeps Henge's picker. Each version row adds one line with the space it needs (`Installer.spaceNeeded`) and the Xcode it can run: Ventura 13.6 runs Xcode 15; Sonoma 14.6.1 runs Xcode 15 and 16 up to 16.2; Sequoia 15.6.1 runs Xcode 26 up to 26.3; Tahoe 26.6.2 runs Xcode 26 and 27; macOS 27.2 runs Xcode 27. The rows state that macOS 26.4 or later is the floor for Xcode 27. The picker notes that this iPhone has about 196 GB free.
 
+## Version 2.5.0
+
+On-device agent brain with llama.cpp on top of 2.4.0.
+
+- **Local model** — `VibeLocalModelCatalog.swift` holds the two Hugging Face GGUF models: Qwen2.5-Coder 7B abliterated Q4_K_M (default, about 4.7 GB) and Qwen2.5-Coder 14B abliterated Q4_K_M (about 9 GB). `VibeLocalModel.swift` stores files in Application Support, downloads with URLSession and spoken progress milestones, imports a GGUF file from Files, deletes files, and keeps the model, engine and storage-heavy settings.
+- **Runner** — `VibeLlama.c` wraps llama.cpp (pinned b13551) with `LLAMA_LOAD_MODE_MMAP`; Metal GPU uses all layers on the GPU, CPU only restricts devices to the CPU. `VibeLocalModelRunner.swift` keeps the model loaded between turns, or unloads after each turn in storage-heavy mode. The llama.cpp static xcframework is built in `build-vibe.yml` and linked through `ios/project.yml`.
+- **Agent brain** — `VibeLocalBrain.swift` (Foundation only) holds the system prompt, ChatML prompt, tool-call JSON reader, screen memory text, scroll mapping, typing safety routing and the turn loop. `VibeSession.swift` runs the loop on the iPhone with the local model, feeds it the Mac screen state, runs the tools (click, scroll, type_text, type_saved, press_key, find, run_shell, request_install, finish), asks which match when several fit, and keeps a capped screen memory. Agent turns never send a cloud endpoint, model name or API key.
+- **Guest helper** — `tools/vibe-agent.m` has no model loop, no API key and no HTTPS model code. It only runs plan steps from the iPhone and reads the accessibility tree.
+- **Safety** — Passwords and Apple ID come only from the keychain through `type_saved`; the model prompt, memory, replies and logs never contain them. `type_text` refuses saved secrets and password fields. Focus is checked before any typing.
+- **Kept** — Fill Mac account in Setup Assistant (2.4.0), pairing-file install (2.3.0), screen agent (2.2.0), Apple ID/keychain handling, lid lock, web remote page and the 1.7.2 typing fix. The Red Store app is not touched.
+- **Tests** — `tests/vibe_local_brain_mock.swift` runs a mock model reply sequence through the real turn loop (click, type into named field, saved secret routing, scroll, finish), checks several-match asking and the no-cloud rules. `vibe-local-tests.yml` runs it on ubuntu-latest. CI typecheck, IPA string checks and the llama.cpp iOS build cover the rest.
+
 ## Version 2.4.0
 
 - **Fill Mac account in Setup Assistant (`VibeAccountFill.swift`, `VibeAccountFillPolicy.swift`, `VibeSettingsView.setupAccountSection`)** — Settings, Mac account has a new button **Fill Mac account in Setup Assistant** with one VoiceOver element per row and a spoken label and hint. It calls `VibeAccountFill.run(session:)` on the main actor. No prompt is sent, no agent job starts, no model is called and nothing is added to the chat; the agent stays idle. The result is a short line in the status row and a VoiceOver announcement, never in chat.
