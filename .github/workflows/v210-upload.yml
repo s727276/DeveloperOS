@@ -1,0 +1,28 @@
+name: v210 upload
+on: workflow_dispatch
+permissions:
+  actions: read
+  contents: write
+jobs:
+  upload:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: DeveloperOS-ipa-358dc00059b6e97daaf715f5b69f209c93a9991f
+          run-id: 50748699712
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dist
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ls -lR dist
+          file="$(find dist -name '*.ipa' | head -1)"
+          test -n "$file"
+          cp "$file" DeveloperOS-2.1.0-unsigned.ipa
+          shasum -a 256 DeveloperOS-2.1.0-unsigned.ipa
+          gh release upload v2.1.0 DeveloperOS-2.1.0-unsigned.ipa --clobber
