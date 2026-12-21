@@ -8,6 +8,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: DeveloperOS-ipa-bb0125a7308395cc784d85a1ea34716bbba22307
