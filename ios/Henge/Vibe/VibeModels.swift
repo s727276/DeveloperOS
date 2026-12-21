@@ -230,7 +230,11 @@ enum AppleModelPlanner {
         // A new session for each attempt: a session that failed may hold a broken transcript.
         let session = LanguageModelSession(instructions: instructions)
         session.prewarm()
+        #if compiler(>=6.4)
         let options = GenerationOptions(samplingMode: nil, temperature: 0.2, maximumResponseTokens: 900)
+        #else
+        let options = GenerationOptions(sampling: nil, temperature: 0.2, maximumResponseTokens: 900)
+        #endif
         let response = try await session.respond(to: prompt, options: options)
         return response.content
     }
@@ -239,6 +243,7 @@ enum AppleModelPlanner {
     private static func classify(_ error: Error) -> Failure {
         // Xcode 27 and iOS 27 throw LanguageModelError, SystemLanguageModel.Error or
         // LanguageModelSession.Error; earlier systems throw GenerationError.
+        #if compiler(>=6.4)
         if #available(iOS 27.0, *) {
             if error is SystemLanguageModel.Error {
                 return .notReady
@@ -263,6 +268,7 @@ enum AppleModelPlanner {
                 }
             }
         }
+        #endif
         if let generation = error as? LanguageModelSession.GenerationError {
             switch generation {
             case .rateLimited, .concurrentRequests:
