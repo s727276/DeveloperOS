@@ -41,7 +41,7 @@ struct VibeMacKeyOption: Identifiable {
         }
         for digit in "1234567890" {
             if let code = Keys.code(for: digit) {
-                list.append(VibeMacKeyOption(id: "digit-\(digit)", label: digit, spoken: String(digit), code: code))
+                list.append(VibeMacKeyOption(id: "digit-\(digit)", label: String(digit), spoken: String(digit), code: code))
             }
         }
         let specials: [(String, String, UInt16)] = [
