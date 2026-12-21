@@ -82,6 +82,9 @@ enum VibeSettings {
     static let appleIDAccount = "apple-id"
     static let applePasswordAccount = "apple-password"
     static let appleTwoFactorAccount = "apple-2fa"
+    static let setupFullNameAccount = "setup-full-name"
+    static let setupAccountNameAccount = "setup-account-name"
+    static let setupPasswordAccount = "setup-password"
     static let proximityLockKey = "vibe.proximityLock"
     static let defaultEndpoint = "https://api.openai.com/v1"
     static let defaultModel = "gpt-5-mini"
@@ -171,6 +174,30 @@ enum VibeSettings {
     static var applePassword: String { VibeKeychain.read(account: applePasswordAccount) }
     static var hasAppleID: Bool { !appleID.isEmpty }
     static var hasApplePassword: Bool { !applePassword.isEmpty }
+    /// Mac account details for Setup Assistant. Kept in the keychain so the agent never sees the
+    /// password in chat. Saving the password also updates the Mac password used to unlock the Mac.
+    static var setupFullName: String { VibeKeychain.read(account: setupFullNameAccount) }
+    static var setupAccountName: String { VibeKeychain.read(account: setupAccountNameAccount) }
+    static var setupPassword: String { VibeKeychain.read(account: setupPasswordAccount) }
+    static var hasSetupPassword: Bool { !setupPassword.isEmpty }
+    static var hasSetupAccount: Bool { !setupFullName.isEmpty && !setupAccountName.isEmpty && !setupPassword.isEmpty }
+
+    static func saveSetupAccount(fullName: String, accountName: String, password: String) {
+        let name = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let account = accountName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { VibeKeychain.save(name, account: setupFullNameAccount) }
+        if !account.isEmpty { VibeKeychain.save(account, account: setupAccountNameAccount) }
+        if !password.isEmpty {
+            VibeKeychain.save(password, account: setupPasswordAccount)
+            VibeKeychain.save(password, account: macPasswordAccount)
+        }
+    }
+
+    static func removeSetupAccount() {
+        VibeKeychain.save("", account: setupFullNameAccount)
+        VibeKeychain.save("", account: setupAccountNameAccount)
+        VibeKeychain.save("", account: setupPasswordAccount)
+    }
 
     /// Lid lock is on by default: covering the proximity sensor locks the Mac.
     static var proximityLockOn: Bool {

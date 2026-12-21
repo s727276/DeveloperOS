@@ -294,7 +294,7 @@ static NSString *systemPrompt(void) {
            @"- To install any extra tool or app on the Mac, call request_install first with the exact command. The user sees the command and approves or denies it in the app. This covers Xcode, the Xcode command line tools, Homebrew packages and other software. Never install software with run_shell without approval. When you install Xcode, use a command that installs only the iOS SDK, with no simulators and no macOS command line tools, unless the user asks for more. Commands run as the Mac's user. If a Mac password was supplied, sudo already has it, so use sudo -n or normal sudo without asking for a password. Never print passwords, API keys, or tokens.\n"
            @"- You may prepare the hidden Mac for the task, such as installing tools or creating files inside it. Do not change app settings or any phone settings. Never change or overwrite the user's model choice, API key, search endpoint, pairing file, Mac password, drop folder choice, shared folder rule, or any other saved option. Do not edit Developer OS app storage or preferences on the iPhone.\n"
            @"- Never turn on VoiceOver, Zoom, or other accessibility features inside the Mac unless the user asks you to in that same request. They can stop the Mac from being set up. If the user asks you to turn one off, turn it off right away. Do not change the Mac's language, region, or keyboard input.\n"
-           @"- Never touch macOS Setup Assistant. Setup Assistant belongs to the user. Do not click, type or run commands to get past its screens. If the Mac is still at Setup Assistant, stop and tell the user that Setup Assistant is waiting for them.\n"
+           @"- Never run commands to skip or bypass macOS Setup Assistant. The app's screen agent walks Setup Assistant with the user through find, pick, scroll and type commands. If a Setup Assistant step needs a choice, stop and tell the user what is on the screen. Never ask for the Mac account password in chat.\n"
            @"- Do not ask the user to look at or touch the Mac. The user signs in to the Apple Account from Settings in the app, and the app types the Apple ID and password from secure fields. Never ask for the Apple ID or password in chat and never type them yourself. If the Mac asks for a two-factor code, tell the user to type it in Settings. You may build apps. The app handles signing and installing the IPA; do not claim to sign or install it.\n"
            @"- Some installs are slow because the Mac is emulated. For a very long install, run it in the background with output in a log under ~/Henge/.vibe, then check the log in later calls.\n"
            @"- Speak to the user in short, plain sentences. No markdown, no lists, no code blocks. Say what you found and what you will try next before each command. Keep progress lines short and plain.\n"
@@ -505,11 +505,15 @@ static BOOL axFrame(AXUIElementRef el, CGRect *frame) {
     return ok;
 }
 
-static NSString *axPlainRole(NSString *role) {
-    if ([role isEqualToString:@"AXButton"]) return @"button";
+static NSString *axPlainRole(NSString *role, NSString *subrole) {
+    if ([role isEqualToString:@"AXButton"]) {
+        if ([subrole isEqualToString:@"AXCloseButton"]) return @"close button";
+        return @"button";
+    }
     if ([role isEqualToString:@"AXLink"]) return @"link";
     if ([role isEqualToString:@"AXStaticText"]) return @"text";
-    if ([role isEqualToString:@"AXTextField"] || [role isEqualToString:@"AXTextArea"] || [role isEqualToString:@"AXSecureTextField"]) return @"text field";
+    if ([role isEqualToString:@"AXSecureTextField"]) return @"secure text field";
+    if ([role isEqualToString:@"AXTextField"] || [role isEqualToString:@"AXTextArea"] || [role isEqualToString:@"AXSearchField"]) return @"text field";
     if ([role isEqualToString:@"AXCheckBox"] || [role isEqualToString:@"AXSwitch"]) return @"check box";
     if ([role isEqualToString:@"AXRadioButton"]) return @"radio button";
     if ([role isEqualToString:@"AXPopUpButton"]) return @"pop-up button";
@@ -533,15 +537,19 @@ static void axCollect(AXUIElementRef el, int depth, CGRect screen, NSMutableArra
     NSString *desc = axStringAttr(el, kAXDescriptionAttribute);
     NSString *value = axValueAttr(el, kAXValueAttribute);
     NSString *placeholder = axStringAttr(el, kAXPlaceholderValueAttribute);
-    NSString *plain = axPlainRole(role);
+    NSString *help = axStringAttr(el, kAXHelpAttribute);
+    NSString *subrole = axStringAttr(el, kAXSubroleAttribute);
+    NSString *plain = axPlainRole(role, subrole);
     BOOL enabled = axBoolAttr(el, kAXEnabledAttribute, YES, NULL);
     CGRect frame = CGRectZero;
     BOOL hasFrame = axFrame(el, &frame);
     if (plain && enabled && hasFrame && frame.size.width > 1 && frame.size.height > 1 && CGRectIntersectsRect(frame, screen)) {
-        NSString *label = title.length ? title : (desc.length ? desc : placeholder);
+        NSString *label = title.length ? title : (desc.length ? desc : (placeholder.length ? placeholder : help));
         if (!label.length && [role isEqualToString:@"AXStaticText"]) label = value;
+        if (!label.length && [plain isEqualToString:@"secure text field"]) label = placeholder.length ? placeholder : @"Password";
         if (!label.length && [plain isEqualToString:@"text field"]) label = @"Text field";
-        if (!label.length && ([plain isEqualToString:@"button"] || [plain isEqualToString:@"check box"] || [plain isEqualToString:@"radio button"] || [plain isEqualToString:@"pop-up button"])) label = value;
+        if (!label.length && [plain isEqualToString:@"close button"]) label = @"Close";
+        if (!label.length && ([plain isEqualToString:@"button"] || [plain isEqualToString:@"check box"] || [plain isEqualToString:@"radio button"] || [plain isEqualToString:@"pop-up button"] || [plain isEqualToString:@"menu button"])) label = value;
         if (label.length) {
             NSMutableDictionary *item = [NSMutableDictionary dictionary];
             item[@"label"] = oneLine(label, 160);
@@ -551,6 +559,7 @@ static void axCollect(AXUIElementRef el, int depth, CGRect screen, NSMutableArra
             item[@"w"] = @(frame.size.width);
             item[@"h"] = @(frame.size.height);
             if (axBoolAttr(el, kAXSelectedAttribute, NO, NULL)) item[@"selected"] = @YES;
+            if (axBoolAttr(el, kAXFocusedAttribute, NO, NULL)) item[@"focused"] = @YES;
             BOOL checkedFound = NO;
             BOOL checked = axBoolAttr(el, kAXValueAttribute, NO, &checkedFound);
             if (checkedFound && [plain isEqualToString:@"check box"]) item[@"checked"] = @(checked);
@@ -585,6 +594,22 @@ static NSString *axTreeJSON(void) {
         CFTypeRef appRef = NULL;
         NSMutableArray *elements = [NSMutableArray array];
         NSString *appName = @"";
+        NSString *focusedRole = @"";
+        NSString *focusedLabel = @"";
+        CFTypeRef focusedRef = NULL;
+        if (AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute, &focusedRef) == kAXErrorSuccess && focusedRef) {
+            AXUIElementRef f = (AXUIElementRef)focusedRef;
+            NSString *frole = axStringAttr(f, kAXRoleAttribute);
+            NSString *fsub = axStringAttr(f, kAXSubroleAttribute);
+            NSString *fplain = axPlainRole(frole, fsub);
+            if (fplain.length) focusedRole = fplain;
+            NSString *flabel = axStringAttr(f, kAXTitleAttribute);
+            if (!flabel.length) flabel = axStringAttr(f, kAXDescriptionAttribute);
+            if (!flabel.length) flabel = axStringAttr(f, kAXPlaceholderValueAttribute);
+            if (!flabel.length && [frole isEqualToString:@"AXSecureTextField"]) flabel = @"Password";
+            if (flabel.length) focusedLabel = oneLine(flabel, 160);
+            CFRelease(focusedRef);
+        }
         if (AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute, &appRef) == kAXErrorSuccess && appRef) {
             AXUIElementRef app = (AXUIElementRef)appRef;
             NSString *title = axStringAttr(app, kAXTitleAttribute);
@@ -603,7 +628,7 @@ static NSString *axTreeJSON(void) {
                 CFRelease(windows);
             }
             CFRelease(appRef);
-            payload = @{@"ok": @YES, @"app": appName, @"width": @(screen.size.width), @"height": @(screen.size.height), @"elements": elements};
+            payload = @{@"ok": @YES, @"app": appName, @"width": @(screen.size.width), @"height": @(screen.size.height), @"elements": elements, @"focusedRole": focusedRole, @"focusedLabel": focusedLabel};
         } else {
             payload = @{@"ok": @NO, @"error": @"no_window"};
         }

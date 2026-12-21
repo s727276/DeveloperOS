@@ -299,4 +299,27 @@ enum VibeSetup {
         try? await Task.sleep(nanoseconds: 120_000_000)
         henge_vm_mouse_button(button, 0)
     }
+
+    /// Moves the Mac pointer to the middle of the screen and scrolls the wheel. Positive dy scrolls
+    /// up, negative scrolls down (same as the two-finger trackpad path). Screen points in guest
+    /// display pixels.
+    @MainActor
+    static func scroll(dy: Int32, displayWidth: Int, displayHeight: Int) async {
+        let targetX = Int32(max(1, displayWidth / 2))
+        let targetY = Int32(max(1, displayHeight / 2))
+        var px: Int32 = 0, py: Int32 = 0
+        for _ in 0..<2500 {
+            guard henge_vm_pointer(&px, &py) == 0 else { break }
+            let dx = targetX - px, ddy = targetY - py
+            if abs(dx) < 3 && abs(ddy) < 3 { break }
+            henge_vm_mouse_move(max(-16, min(16, dx)), max(-16, min(16, ddy)))
+            try? await Task.sleep(nanoseconds: 8_000_000)
+        }
+        let steps = max(1, Int(abs(dy)) / 3)
+        let sign: Int32 = dy < 0 ? -1 : 1
+        for _ in 0..<steps {
+            henge_vm_mouse_scroll(0, sign * 3)
+            try? await Task.sleep(nanoseconds: 45_000_000)
+        }
+    }
 }

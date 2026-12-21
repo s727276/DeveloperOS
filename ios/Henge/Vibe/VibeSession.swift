@@ -985,12 +985,14 @@ final class VibeSession: ObservableObject {
         case .terms:
             if let agree = exact(["agree"]) { await performSetupTap(agree); return }
         case .account:
-            let password = VibeSettings.macPassword
-            guard !password.isEmpty else {
-                markSetupNeedsYou("Save your Mac password in Settings so I can create the computer account, or tell me what to do.")
+            let fullName = VibeSettings.setupFullName
+            let accountName = VibeSettings.setupAccountName
+            let password = VibeSettings.setupPassword.isEmpty ? VibeSettings.macPassword : VibeSettings.setupPassword
+            guard !fullName.isEmpty, !accountName.isEmpty, !password.isEmpty else {
+                markSetupNeedsYou("Save your Mac account full name, account name and password in Settings, Mac account, so I can create the computer account, or tell me what to do.")
                 return
             }
-            if await fillSetupAccount(screen, password: password) { return }
+            if await fillSetupAccount(screen, fullName: fullName, accountName: accountName, password: password) { return }
         case .ready:
             if let primary = screen.primary, !primary.isBack { await performSetupTap(primary); return }
         }
@@ -1007,7 +1009,7 @@ final class VibeSession: ObservableObject {
 
     /// Creates the computer account for Andrew on the first-boot Setup Assistant screen, using the
     /// Mac password saved in Settings. The fields are found by their labels on the Mac screen.
-    private func fillSetupAccount(_ screen: VibeSetup.Screen, password: String) async -> Bool {
+    private func fillSetupAccount(_ screen: VibeSetup.Screen, fullName: String, accountName: String, password: String) async -> Bool {
         guard VibeSettings.agentOn else { return false }
         func field(_ words: [String]) -> VibeSetup.Item? {
             screen.fields.first { item in words.contains { item.label.lowercased().contains($0) } }
@@ -1029,8 +1031,8 @@ final class VibeSession: ObservableObject {
             await Keys.typeSlowly(text)
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
-        await clickAndType(full, "Andrew")
-        await clickAndType(account, "andrew")
+        await clickAndType(full, fullName)
+        await clickAndType(account, accountName)
         await clickAndType(firstPassword, password)
         if let verify { await clickAndType(verify, password) }
         try? await Task.sleep(nanoseconds: 300_000_000)
@@ -1055,10 +1057,10 @@ final class VibeSession: ObservableObject {
             // Before login the Mac is at setup (or starting): all words are about the screen.
             if setupActive || setupNeedsYou { return true }
             switch req {
-            case .number, .back, .next, .click: return true
+            case .number, .back, .next, .click, .find, .scroll, .type, .saved, .fillAccount: return true
             case .phrase(let words):
                 guard let view = liveScreen else { return false }
-                return VibeScreen.matchWords(words, in: view) != nil
+                return !VibeScreen.findMatches(words, in: view).isEmpty
             default: return false
             }
         }
@@ -1066,19 +1068,33 @@ final class VibeSession: ObservableObject {
             // Right after the app posted options, short answers belong to the screen.
             switch req {
             case .phrase(let words):
-                if let view = liveScreen, VibeScreen.matchWords(words, in: view) != nil { return true }
+                if let view = liveScreen, !VibeScreen.findMatches(words, in: view).isEmpty { return true }
                 return words.split(separator: " ").count <= 2
             default: return true
             }
         }
         switch req {
-        case .ask, .number, .back, .click: return true
+        case .ask, .number, .back, .click, .scroll, .saved, .fillAccount: return true
+        case .find(let query):
+            guard !busy else { return false }
+            if query == nil { return true }
+            let q = MacScreenReading.clean(query ?? "")
+            if VibeScreen.roleFilter(q) != nil { return true }
+            if ["controls", "control", "everything", "all", "buttons and fields"].contains(q) { return true }
+            if let view = liveScreen, !VibeScreen.find(query ?? "", in: view).isEmpty { return true }
+            return screenAwaitingAnswer && q.split(separator: " ").count <= 3
+        case .type(let text, let field):
+            guard !busy, !text.isEmpty else { return false }
+            if field != nil { return true }
+            guard let view = liveScreen else { return false }
+            if view.source == .ax, view.focusedRole == "text field" || view.focusedRole == "secure text field" { return true }
+            return screenAwaitingAnswer
         case .next:
             guard !busy, let view = liveScreen else { return false }
             return view.numbered.contains { $0.key == "next" || $0.key == "continue" }
         case .phrase(let words):
             guard !busy, let view = liveScreen else { return false }
-            return VibeScreen.matchWords(words, in: view) != nil
+            return !VibeScreen.findMatches(words, in: view).isEmpty
         case .unknown: return false
         }
     }
@@ -1107,6 +1123,25 @@ final class VibeSession: ObservableObject {
                 return
             }
             self.liveScreen = view
+            switch req {
+            case .find(let query):
+                self.handleFind(query, view: view)
+                return
+            case .scroll(let move):
+                await self.scrollScreen(move)
+                return
+            case .type(let text, let field):
+                await self.typeTextOnScreen(text, field: field, view: view)
+                return
+            case .saved(let field):
+                await self.typeSavedOnScreen(field, view: view)
+                return
+            case .fillAccount:
+                await self.fillAccountFromKeychain(view: view)
+                return
+            default:
+                break
+            }
             switch VibeScreen.resolve(prompt, in: view) {
             case .ask:
                 self.postScreenText(self.setupLine(view.fullLine), force: true)
@@ -1116,6 +1151,9 @@ final class VibeSession: ObservableObject {
                     return
                 }
                 await self.actOnScreenItem(item)
+            case .many(let items):
+                let query = MacScreenReading.clean(prompt)
+                self.postScreenText(VibeScreen.manyLine(items, query: query, in: view) + self.idleTail, force: true)
             case .pressReturn:
                 guard VibeSettings.agentOn else {
                     self.postScreenText("Agent off. The agent will not press keys in the Mac. You control it.", force: true, keepAwaiting: false)
@@ -1128,6 +1166,339 @@ final class VibeSession: ObservableObject {
                 } else {
                     self.postScreenUnmatched(prompt, view: view)
                 }
+            }
+        }
+    }
+
+    /// Plain words at the end of each action so Andrew always knows the agent is idle again.
+    private var idleTail: String { " I am idle and waiting for your next instruction." }
+
+    // MARK: Finding controls, scrolling and typing on the Mac screen
+
+    private func handleFind(_ query: String?, view: MacScreenReading) {
+        let items = VibeScreen.find(query, in: view)
+        let q = MacScreenReading.clean(query ?? "")
+        if items.isEmpty {
+            let controls = VibeScreen.allControls(in: view)
+            var line = "I did not find \(query ?? "a control") on the Mac screen. \(view.intro) "
+            if controls.isEmpty {
+                let labels = view.lines.filter { !$0.label.isEmpty }.prefix(6).map { $0.label }
+                line += labels.isEmpty ? "I can read no controls or text." : "I can read: \(labels.joined(separator: ", "))."
+            } else {
+                line += "Controls I can read: \(VibeScreen.listLine(controls, in: view))."
+            }
+            postScreenText(line + idleTail, force: true)
+            return
+        }
+        if items.count == 1 {
+            let item = items[0]
+            let numbered = view.numbered
+            let number = numbered.firstIndex(where: { $0.id == item.id }).map { $0 + 1 }
+            let numberText = number.map { "Number \($0) on the list. " } ?? ""
+            let roleText = item.role.isEmpty ? "" : " It is a \(item.role)."
+            postScreenText("I found one match: \(item.spokenLabel). \(numberText)It is on the \(view.place).\(roleText)\(idleTail)", force: true)
+            return
+        }
+        let generic = query == nil || ["controls", "control", "everything", "all", "options", "things", "what can i pick", "what is here", "buttons and fields"].contains(q) || VibeScreen.roleFilter(q) != nil
+        if generic {
+            let label = query == nil || q == "controls" || q == "control" ? "controls" : (q.hasSuffix("s") ? q : q + "s")
+            let line = "I found \(items.count) \(label) on the \(view.place): \(VibeScreen.listLine(items, in: view)). Which one do you mean? Say its number or a more exact name."
+            postScreenText(line + idleTail, force: true)
+        } else {
+            postScreenText(VibeScreen.manyLine(items, query: query ?? "that", in: view) + idleTail, force: true)
+        }
+    }
+
+    /// Scrolls the Mac screen up or down and reads the new view. Nothing is clicked or typed.
+    private func scrollScreen(_ move: VibeScrollMove) async {
+        guard VibeSettings.agentOn else {
+            postScreenText("Agent off. The agent will not scroll the Mac. You control it.", force: true, keepAwaiting: false)
+            return
+        }
+        setupAutoPausedUntil = Date().addingTimeInterval(30)
+        setupActing = true
+        await VibeSetup.scroll(dy: move.dy, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+        try? await Task.sleep(nanoseconds: 850_000_000)
+        let after = await readLiveScreen()
+        setupActing = false
+        if let after {
+            liveScreen = after
+            postScreenText("Scrolled \(move.spoken). \(after.shortLine)\(idleTail)", force: true)
+        } else {
+            postScreenText("Scrolled \(move.spoken), but I cannot read the Mac screen now. \(lastReadDetail)\(idleTail)", force: true, keepAwaiting: false)
+        }
+    }
+
+    private func fieldItems(in view: MacScreenReading, matching query: String, secure: Bool) -> [MacScreenItem] {
+        let all = VibeScreen.allControls(in: view).filter { item in
+            secure ? item.role == "secure text field" : item.role == "text field"
+        }
+        let matches = VibeScreen.findMatches(query, in: view).filter { item in
+            all.contains(where: { $0.id == item.id }) || (secure ? item.role == "secure text field" : item.role == "text field")
+        }
+        if !matches.isEmpty { return matches }
+        let key = MacScreenReading.clean(query)
+        if key.isEmpty { return all }
+        return all.filter { item in key.split(separator: " ").contains(where: { item.key.contains("\($0)") }) }
+    }
+
+    /// True only when the field we clicked (or the current focus) is really the focused field.
+    /// With the accessibility tree this checks the focused role and label. Before login the Vision
+    /// reader cannot see focus, so it confirms the clicked field still exists at its place.
+    private func focusIsRight(_ target: MacScreenItem, secure: Bool, in fresh: MacScreenReading) -> Bool {
+        guard fresh.source == .ax else { return true }
+        let want = secure ? "secure text field" : "text field"
+        guard fresh.focusedRole == want else { return false }
+        let fl = MacScreenReading.clean(fresh.focusedLabel)
+        let tl = MacScreenReading.clean(target.label)
+        if !fl.isEmpty && !tl.isEmpty {
+            return fl == tl || fl.contains(tl) || tl.contains(fl)
+        }
+        if let focusedItem = fresh.lines.first(where: { $0.focused }), focusedItem.id == target.id { return true }
+        let sameRole = fresh.lines.filter { $0.focused && $0.role == want }
+        return !sameRole.isEmpty || (fl.isEmpty && tl.isEmpty)
+    }
+
+    /// Clicks a field, waits for it to take focus, and returns the fresh screen when focus is right.
+    private func clickAndCheckFocus(_ target: MacScreenItem, secure: Bool) async -> MacScreenReading? {
+        setupAutoPausedUntil = Date().addingTimeInterval(30)
+        setupActing = true
+        defer { setupActing = false }
+        await VibeSetup.click(point: target.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+        try? await Task.sleep(nanoseconds: 550_000_000)
+        var fresh = await readLiveScreen()
+        if let f = fresh, focusIsRight(target, secure: secure, in: f) { return f }
+        // Nothing has focus yet: wait once more and check again.
+        try? await Task.sleep(nanoseconds: 650_000_000)
+        fresh = await readLiveScreen()
+        if let f = fresh, focusIsRight(target, secure: secure, in: f) { return f }
+        return nil
+    }
+
+    /// Types normal text only into the focused text field, or into a named field after focus is
+    /// verified. It never types when no field has focus.
+    private func typeTextOnScreen(_ text: String, field: String?, view: MacScreenReading) async {
+        guard VibeSettings.agentOn else {
+            postScreenText("Agent off. The agent will not type in the Mac. You control it.", force: true, keepAwaiting: false)
+            return
+        }
+        guard vmState == 1 else { add(.agent, .status, "The Mac is not running."); return }
+        var target: MacScreenItem? = nil
+        if let field, !MacScreenReading.clean(field).isEmpty {
+            let fields = fieldItems(in: view, matching: field, secure: false)
+            if fields.isEmpty {
+                postScreenText("I did not find a text field called \(field) on the Mac screen. \(view.intro) I did not type. Tell me the field name again.", force: true)
+                return
+            }
+            if fields.count > 1 {
+                postScreenText(VibeScreen.manyLine(fields, query: field, in: view) + " I did not type." + idleTail, force: true)
+                return
+            }
+            target = fields[0]
+        }
+        if let target {
+            guard let after = await clickAndCheckFocus(target, secure: false) else {
+                postScreenText("The \(target.label) field did not get focus, so I did not type.\(idleTail)", force: true)
+                return
+            }
+            liveScreen = after
+            await Keys.typeSlowly(text)
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            postScreenText("I typed \"\(text)\" in the \(target.label) field. Step done.\(idleTail)", force: true)
+            return
+        }
+        // No field named: use only the field that already has focus, after checking it is a text field.
+        let fresh = await readLiveScreen() ?? view
+        liveScreen = fresh
+        guard fresh.source == .ax else {
+            postScreenText("I cannot check which field has focus yet, so I did not type. Tell me the field name, for example: type hello in the name field.\(idleTail)", force: true)
+            return
+        }
+        if fresh.focusedRole == "secure text field" {
+            postScreenText("A password field has focus. Say type password so I use the saved password. I did not type.\(idleTail)", force: true)
+            return
+        }
+        guard fresh.focusedRole == "text field" else {
+            postScreenText("No text field has focus, so I did not type. Tell me the field name, for example: type hello in the name field.\(idleTail)", force: true)
+            return
+        }
+        let focusedLabel = fresh.focusedLabel.isEmpty ? (fresh.lines.first(where: { $0.focused && $0.role == "text field" })?.label ?? "") : fresh.focusedLabel
+        let textFields = VibeScreen.allControls(in: fresh).filter { $0.role == "text field" }
+        guard !focusedLabel.isEmpty || textFields.count == 1 else {
+            postScreenText("I cannot tell which text field has focus, so I did not type. Tell me the field name, for example: type hello in the name field.\(idleTail)", force: true)
+            return
+        }
+        await Keys.typeSlowly(text)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        let name = focusedLabel.isEmpty ? textFields[0].label : focusedLabel
+        postScreenText("I typed \"\(text)\" in the \(name) field. Step done.\(idleTail)", force: true)
+    }
+
+    /// Types a saved secret from the app keychain into the right focused field, through the same
+    /// secure typing path. The value is never posted, spoken or logged.
+    private func typeSavedOnScreen(_ field: VibeSavedField, view: MacScreenReading) async {
+        guard VibeSettings.agentOn else {
+            postScreenText("Agent off. The agent will not type in the Mac. You control it.", force: true, keepAwaiting: false)
+            return
+        }
+        guard vmState == 1 else { add(.agent, .status, "The Mac is not running."); return }
+        let secure: Bool
+        let savePath: String
+        let query: String
+        let secret: String
+        switch field {
+        case .password:
+            secure = true
+            savePath = "Settings, Mac account"
+            query = "password"
+            secret = VibeSettings.setupPassword.isEmpty ? VibeSettings.macPassword : VibeSettings.setupPassword
+        case .appleID:
+            secure = false
+            savePath = "Settings, Apple ID"
+            query = "apple id"
+            secret = VibeSettings.appleID
+        case .applePassword:
+            secure = true
+            savePath = "Settings, Apple ID"
+            query = "password"
+            secret = VibeSettings.applePassword
+        }
+        guard !secret.isEmpty else {
+            postScreenText("There is no saved value for this field. Save it in \(savePath) first. I did not type.\(idleTail)", force: true)
+            return
+        }
+        var target: MacScreenItem? = nil
+        if field == .appleID {
+            let fields = VibeScreen.allControls(in: view).filter { $0.role == "text field" }
+            let named = fields.filter { item in
+                let k = item.key
+                return k.contains("apple") || k.contains("email") || k.contains("account") || k.contains("address")
+            }
+            if named.count == 1 {
+                target = named[0]
+            } else if named.count > 1 {
+                postScreenText(VibeScreen.manyLine(named, query: "Apple ID field", in: view) + " I did not type." + idleTail, force: true)
+                return
+            } else if view.source == .ax, view.focusedRole == "text field", view.focusedLabel.lowercased().contains("apple") || view.focusedLabel.lowercased().contains("email") || view.focusedLabel.lowercased().contains("account") {
+                // Focused field is the Apple ID field; type without clicking.
+                await Keys.typeSlowly(secret)
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                postScreenText("Filled the Apple ID field from the saved keychain. I did not see or say the value. Step done.\(idleTail)", force: true)
+                return
+            } else {
+                postScreenText("I did not find an Apple ID or email text field on the Mac screen. I did not type.\(idleTail)", force: true)
+                return
+            }
+        } else {
+            var secureFields = VibeScreen.allControls(in: view).filter { $0.role == "secure text field" }
+            if secureFields.isEmpty { secureFields = VibeScreen.allControls(in: view).filter { $0.key.contains("password") } }
+            let passwordFields = secureFields.filter { item in
+                let k = item.key
+                return !k.contains("verify") && !k.contains("confirm") && !k.contains("re enter") && !k.contains("again") && !k.contains("hint")
+            }
+            let pool = passwordFields.isEmpty ? secureFields : passwordFields
+            if pool.count == 1 {
+                target = pool[0]
+            } else if pool.count > 1 {
+                postScreenText(VibeScreen.manyLine(pool, query: "password field", in: view) + " I did not type." + idleTail, force: true)
+                return
+            } else {
+                postScreenText("I did not find a password field on the Mac screen. I did not type.\(idleTail)", force: true)
+                return
+            }
+        }
+        guard let target else { return }
+        guard let after = await clickAndCheckFocus(target, secure: secure) else {
+            postScreenText("The \(target.label) field did not get focus, so I did not type.\(idleTail)", force: true)
+            return
+        }
+        liveScreen = after
+        await Keys.typeSlowly(secret)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        let name = field == .appleID ? "Apple ID" : target.label
+        postScreenText("Filled the \(name) field from the saved keychain. I did not see or say the value. Step done.\(idleTail)", force: true)
+    }
+
+    /// Fills the Setup Assistant computer account form from the app keychain, one step at a time,
+    /// and says each step it did and which step it is on. The password never appears in chat.
+    private func fillAccountFromKeychain(view: MacScreenReading) async {
+        guard VibeSettings.agentOn else {
+            postScreenText("Agent off. The agent will not type in the Mac. You control it.", force: true, keepAwaiting: false)
+            return
+        }
+        let fullName = VibeSettings.setupFullName
+        let accountName = VibeSettings.setupAccountName
+        let password = VibeSettings.setupPassword
+        guard !fullName.isEmpty, !accountName.isEmpty, !password.isEmpty else {
+            postScreenText("I need your Mac account details first. Open Settings, Mac account, and save your full name, account name and password. The password stays in the keychain. I did not type.\(idleTail)", force: true)
+            return
+        }
+        struct Step { let title: String; let query: String; let value: String; let secure: Bool }
+        var steps = [Step(title: "Full Name", query: "full name", value: fullName, secure: false),
+                     Step(title: "Account Name", query: "account name", value: accountName, secure: false),
+                     Step(title: "Password", query: "password", value: password, secure: true)]
+        let hasVerify = view.options.contains { item in
+            let k = item.key
+            return k.contains("verify") || k.contains("re enter") || k.contains("confirm") || k.contains("again")
+        }
+        if hasVerify { steps.append(Step(title: "Verify Password", query: "verify", value: password, secure: true)) }
+        let total = steps.count
+        for (index, step) in steps.enumerated() {
+            let stepNo = index + 1
+            let current = await readLiveScreen() ?? view
+            var matches = fieldItems(in: current, matching: step.query, secure: step.secure)
+            if step.secure && step.query == "password" {
+                let pwd = matches.filter { item in
+                    let k = item.key
+                    return !k.contains("verify") && !k.contains("confirm") && !k.contains("re enter") && !k.contains("again") && !k.contains("hint")
+                }
+                if !pwd.isEmpty { matches = pwd }
+            }
+            if step.query == "verify" && matches.isEmpty {
+                matches = VibeScreen.allControls(in: current).filter { item in item.role == "secure text field" && (item.key.contains("verify") || item.key.contains("again") || item.key.contains("confirm") || item.key.contains("re enter")) }
+            }
+            guard let target = matches.first else {
+                postScreenText("Step \(stepNo) of \(total) did not finish: I did not find the \(step.title) field on the Mac screen. I did not type. I am on step \(stepNo) of \(total).\(idleTail)", force: true, keepAwaiting: false)
+                return
+            }
+            guard let after = await clickAndCheckFocus(target, secure: step.secure) else {
+                postScreenText("Step \(stepNo) of \(total) did not finish: the \(step.title) field did not get focus, so I did not type. I am still on step \(stepNo) of \(total).\(idleTail)", force: true, keepAwaiting: false)
+                return
+            }
+            liveScreen = after
+            await Keys.typeSlowly(step.value)
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            let secretNote = step.secure ? " I did not see or say the password." : ""
+            if stepNo < total {
+                postScreenText("Step \(stepNo) of \(total) done: filled \(step.title).\(secretNote) Next is step \(stepNo + 1) of \(total): \(steps[index + 1].title).", force: true)
+            } else {
+                postScreenText("Step \(stepNo) of \(total) done: filled \(step.title).\(secretNote)", force: true)
+            }
+        }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let beforeDone = await readLiveScreen() ?? view
+        let primaryKeys: Set<String> = ["continue", "next", "create account", "done", "ok", "set up", "finish"]
+        if let primary = VibeScreen.allControls(in: beforeDone).first(where: { primaryKeys.contains($0.key) }) {
+            setupActing = true
+            await VibeSetup.click(point: primary.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            setupActing = false
+            let after = await readLiveScreen()
+            if let after {
+                liveScreen = after
+                postScreenText("All \(total) steps done. Clicked \(primary.label). The Mac is on the \(after.place). \(after.shortLine)\(idleTail)", force: true)
+            } else {
+                postScreenText("All \(total) steps done. Clicked \(primary.label). I cannot read the Mac screen now. I am on the next step.\(idleTail)", force: true, keepAwaiting: false)
+            }
+        } else {
+            Keys.press(28)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            let after = await readLiveScreen()
+            if let after {
+                liveScreen = after
+                postScreenText("All \(total) steps done. I pressed Return. The Mac is on the \(after.place). \(after.shortLine)\(idleTail)", force: true)
+            } else {
+                postScreenText("All \(total) steps done. I pressed Return. I cannot read the Mac screen now.\(idleTail)", force: true, keepAwaiting: false)
             }
         }
     }
@@ -1150,7 +1521,7 @@ final class VibeSession: ObservableObject {
         setupActing = false
         if let after {
             liveScreen = after
-            postScreenText(after.shortLine, force: true)
+            postScreenText("Clicked \(item.label). \(after.shortLine)\(idleTail)", force: true)
         } else {
             postScreenText("I clicked \(item.label), but I cannot read the Mac screen now. \(lastReadDetail) Tell me what to do next.", force: true, keepAwaiting: false)
         }
@@ -1170,22 +1541,23 @@ final class VibeSession: ObservableObject {
         setupActing = false
         if let after {
             liveScreen = after
-            postScreenText(after.shortLine, force: true)
+            postScreenText("Pressed Return. \(after.shortLine)\(idleTail)", force: true)
         } else {
             postScreenText("I pressed Return in the Mac, but I cannot read the Mac screen now. \(lastReadDetail) Tell me what to do next.", force: true, keepAwaiting: false)
         }
     }
 
     private func postScreenUnmatched(_ prompt: String, view: MacScreenReading) {
-        let picks = view.numbered.prefix(12).enumerated().map { "\($0.offset + 1), \($0.element.spokenLabel)" }.joined(separator: ". ")
-        var line = "I could not match \"\(prompt)\" to anything on the Mac screen. \(view.intro) "
+        let controls = VibeScreen.allControls(in: view)
+        let picks = VibeScreen.listLine(controls, in: view)
+        var line = "I did not find \"\(prompt)\" on the Mac screen. \(view.intro) "
         if !picks.isEmpty {
-            line += "Options: \(picks)."
+            line += "Controls I can read: \(picks)."
         } else {
             let labels = view.lines.filter { !$0.label.isEmpty }.prefix(8).map { $0.label }
-            line += labels.isEmpty ? "I found no text or options." : "I can read: \(labels.joined(separator: ", "))."
+            line += labels.isEmpty ? "I found no text or controls." : "I can read: \(labels.joined(separator: ", "))."
         }
-        line += " Say a number or a word from that list."
+        line += " Say a number or a word from that list.\(idleTail)"
         postScreenText(line, force: true)
     }
 
@@ -1213,9 +1585,22 @@ final class VibeSession: ObservableObject {
         if agentReady {
             if let ax = await requestAXTree() {
                 guard vmState == 1 else { lastReadDetail = "The Mac stopped."; return nil }
-                if let view = ax.view {
+                if let view = ax.view, !view.options.isEmpty {
                     lastReadDetail = ""
                     return view
+                }
+                if let axView = ax.view, axView.options.isEmpty {
+                    // The accessibility tree had no controls: try the Vision reader before giving up.
+                    let screen = await Task.detached(priority: .utility) {
+                        VibeSetup.readScreen(displayWidth: width, displayHeight: height)
+                    }.value
+                    if let screen {
+                        liveScreen = axView
+                        lastReadDetail = ""
+                        return VibeScreen.fromVision(screen)
+                    }
+                    lastReadDetail = ""
+                    return axView
                 }
                 if ax.error == "not_trusted" {
                     note = "Accessibility is off in the Mac, and the text reader found nothing."

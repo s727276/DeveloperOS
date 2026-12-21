@@ -40,12 +40,19 @@ struct VibeSettingsView: View {
     @State private var applePasswordField = ""
     @State private var appleCodeField = ""
     @State private var appleNote: String?
+    @State private var setupFullNameField = ""
+    @State private var setupAccountNameField = ""
+    @State private var setupPasswordField = ""
+    @State private var setupAccountNote: String?
     @State private var proximityLockOn = VibeSettings.proximityLockOn
 
     private var keySaved: Bool { VibeSettings.hasAPIKey }
     private var macPasswordSaved: Bool { VibeSettings.hasMacPassword }
     private var appleIDSaved: Bool { VibeSettings.hasAppleID }
     private var applePasswordSaved: Bool { VibeSettings.hasApplePassword }
+    private var setupFullNameSaved: Bool { !VibeSettings.setupFullName.isEmpty }
+    private var setupAccountNameSaved: Bool { !VibeSettings.setupAccountName.isEmpty }
+    private var setupPasswordSaved: Bool { VibeSettings.hasSetupPassword }
 
     var body: some View {
         NavigationStack {
@@ -55,6 +62,7 @@ struct VibeSettingsView: View {
                 searchSection
                 macSection
                 appleIDSection
+                setupAccountSection
                 VibeBuildStatusView(session: session, loop: session.buildLoop)
                 setupSection
                 lidLockSection
@@ -459,6 +467,95 @@ struct VibeSettingsView: View {
 
     // MARK: Lid lock
 
+    // MARK: Mac account for Setup Assistant
+
+    private var setupAccountSection: some View {
+        Section {
+            Text("For the Mac account screen in Setup Assistant. The agent asks for these details here instead of in the chat. They stay in this iPhone's keychain, and the agent fills the fields without seeing the password.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField(setupFullNameSaved ? "New full name (leave empty to keep the saved one)" : "Full name", text: $setupFullNameField)
+                .textContentType(.name)
+                .font(.body)
+                .accessibilityLabel("Mac account full name")
+                .accessibilityHint("Your full name for the Mac computer account. Stored in the keychain.")
+            TextField(setupAccountNameSaved ? "New account name (leave empty to keep the saved one)" : "Account name", text: $setupAccountNameField)
+                .textContentType(.username)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.body)
+                .accessibilityLabel("Mac account name")
+                .accessibilityHint("The short account name for the Mac computer account, for example andrew. Stored in the keychain.")
+            SecureField(setupPasswordSaved ? "New account password (leave empty to keep the saved one)" : "Mac account password", text: $setupPasswordField)
+                .textContentType(.password)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.body)
+                .accessibilityLabel("Mac account password")
+                .accessibilityHint(setupPasswordSaved ? "A password is saved. Type a new one only to replace it." : "Used to create the Mac computer account in Setup Assistant. Stored in the keychain and typed into the Mac without being shown in chat.")
+            LabeledContent("Full name", value: setupFullNameSaved ? "Saved in keychain" : "Not set")
+                .accessibilityLabel("Mac account full name status: \(setupFullNameSaved ? "saved in keychain" : "not set")")
+            LabeledContent("Account name", value: setupAccountNameSaved ? "Saved in keychain" : "Not set")
+                .accessibilityLabel("Mac account name status: \(setupAccountNameSaved ? "saved in keychain" : "not set")")
+            LabeledContent("Account password", value: setupPasswordSaved ? "Saved in keychain" : "Not set")
+                .accessibilityLabel("Mac account password status: \(setupPasswordSaved ? "saved in keychain" : "not set")")
+            Button("Save Mac account") { saveSetupAccount() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                .accessibilityLabel("Save Mac account")
+                .accessibilityHint("Saves your full name, account name and password in the keychain. The password is also used as the Mac password.")
+            if setupFullNameSaved || setupAccountNameSaved || setupPasswordSaved {
+                Button("Remove saved Mac account", role: .destructive) { removeSetupAccount() }
+                    .font(.body.weight(.semibold))
+                    .accessibilityLabel("Remove saved Mac account")
+                    .accessibilityHint("Deletes the saved full name, account name and password from the keychain.")
+            }
+            if let setupAccountNote {
+                Text(setupAccountNote)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.good)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(setupAccountNote)
+            }
+        } header: {
+            Text("Mac account").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
+    }
+
+    private func saveSetupAccount() {
+        let name = setupFullNameField.trimmingCharacters(in: .whitespacesAndNewlines)
+        let account = setupAccountNameField.trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = setupPasswordField
+        if !name.isEmpty || !account.isEmpty || !password.isEmpty {
+            VibeSettings.saveSetupAccount(fullName: name, accountName: account, password: password)
+        }
+        setupFullNameField = ""
+        setupAccountNameField = ""
+        setupPasswordField = ""
+        if VibeSettings.hasSetupAccount {
+            setupAccountNote = "Mac account saved in the keychain. The password is also the Mac password."
+        } else {
+            var missing: [String] = []
+            if !setupFullNameSaved { missing.append("full name") }
+            if !setupAccountNameSaved { missing.append("account name") }
+            if !setupPasswordSaved { missing.append("password") }
+            setupAccountNote = "Still needed: \(missing.joined(separator: ", "))."
+        }
+        UIAccessibility.post(notification: .announcement, argument: setupAccountNote)
+    }
+
+    private func removeSetupAccount() {
+        VibeSettings.removeSetupAccount()
+        setupFullNameField = ""
+        setupAccountNameField = ""
+        setupPasswordField = ""
+        setupAccountNote = "Saved Mac account removed."
+        UIAccessibility.post(notification: .announcement, argument: setupAccountNote)
+    }
+
     private var lidLockSection: some View {
         Section {
             Toggle("Lid lock with proximity sensor", isOn: Binding(get: { proximityLockOn }, set: { setProximityLock($0) }))
@@ -708,7 +805,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "2.1.0")
+            LabeledContent("Version", value: "2.2.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
@@ -717,7 +814,7 @@ struct VibeSettingsView: View {
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Version 2.1.0 adds the build, sign and install loop: Mac space and download check, Xcode install for iOS, Apple ID sign-in buttons for App Store, Xcode and iCloud, Xcode build and sign with your personal team, zsign signing, and install on this iPhone with a local install server. The Apple ID and password stay in this phone's keychain and are typed into the Mac as keyboard input.")
+            Text("Version 2.2.0 improves the Mac screen agent for Setup Assistant and after it. It finds buttons, text fields, check boxes, menus and close buttons by their written text. If more than one control matches, it asks which one with a short numbered list instead of guessing. It scrolls the Mac screen up and down, a little or a lot. It types normal text only into the checked field, and fills passwords and Apple ID details only from this phone's keychain. On the Setup Assistant account screen it asks for your full name, account name and password in Settings, Mac account, then fills the fields without seeing the password and says each step.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
