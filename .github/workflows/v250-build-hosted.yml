@@ -1,0 +1,128 @@
+name: Temp 2.5.0 hosted build
+
+on:
+  workflow_dispatch: {}
+
+env:
+  HUSK: ${{ github.workspace }}/Husk
+  IOS_DEPS: ${{ github.workspace }}/Husk/build/ios-arm64/sysroot
+  HENGE_ENTITLEMENTS: Henge/Henge.personal.entitlements
+
+jobs:
+  build:
+    runs-on: macos-26-arm64
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out Developer OS (this fork)
+        uses: actions/checkout@v4
+        with:
+          path: Henge
+
+      - name: Fast compile check
+        working-directory: Henge
+        run: |
+          set -euxo pipefail
+          xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -fsyntax-only tools/vibe-agent.m
+          xcrun --sdk macosx clang -fsyntax-only -std=c11 -Wall -Wextra -Icore -Ihost -Idevices host/share.c
+          plutil -lint ios/Henge/Info.plist
+
+      - name: Check out Husk
+        uses: actions/checkout@v4
+        with:
+          repository: Leviidev/Husk
+          path: Husk
+
+      - name: Cache Husk's sources and prebuilt iOS pieces
+        uses: actions/cache@v4
+        with:
+          path: |
+            Husk/third_party/build
+            Husk/build
+          key: husk-ios-arm64-${{ hashFiles('Husk/scripts/build_ios.sh', 'Husk/scripts/fetch_sources.sh') }}
+
+      - name: Install build tools
+        run: |
+          set -euxo pipefail
+          brew install xcodegen meson ninja pkg-config
+          rustup target add aarch64-apple-ios || {
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            rustup target add aarch64-apple-ios
+          }
+
+      - name: Fetch Husk's third-party sources
+        working-directory: Husk
+        run: bash scripts/fetch_sources.sh
+
+      - name: Build the iOS libraries Henge needs
+        working-directory: Husk
+        run: bash scripts/build_ios.sh libffi glib libslirp
+
+      - name: Build Husk's on-device pairing library
+        working-directory: Husk
+        run: bash scripts/build_rppairing_ios.sh
+
+      - name: Cache llama.cpp for iOS
+        uses: actions/cache@v4
+        with:
+          path: llama.cpp/build-apple/llama.xcframework
+          key: llama-ios-b13551-v1
+
+      - name: Build llama.cpp for iOS (on-device local model)
+        run: |
+          set -euxo pipefail
+          if [ ! -d llama.cpp/build-apple/llama.xcframework ]; then
+            rm -rf llama.cpp
+            git clone --depth 1 --branch b13551 https://github.com/ggml-org/llama.cpp llama.cpp
+            (cd llama.cpp && ./build-xcframework.sh ios-device)
+          fi
+          test -d llama.cpp/build-apple/llama.xcframework
+          mkdir -p Henge/ios/deps
+          rm -rf Henge/ios/deps/llama.xcframework
+          cp -R llama.cpp/build-apple/llama.xcframework Henge/ios/deps/llama.xcframework
+
+      - name: Copy prebuilt deps into Developer OS
+        working-directory: Henge
+        run: zsh ios/scripts/fetch_deps.sh
+
+      - name: Build the restore stack
+        working-directory: Henge
+        run: zsh tools/build_ios_restore.sh
+
+      - name: Build the engine and Mac helper
+        working-directory: Henge
+        run: make ios-lib build/henge-agent.gz
+
+      - name: Package DeveloperOS.ipa (unsigned, free-team entitlements)
+        working-directory: Henge
+        run: zsh ios/scripts/package_ipa.sh
+
+      - name: Collect build errors
+        if: failure()
+        working-directory: Henge
+        run: |
+          OUT="$GITHUB_WORKSPACE/build-errors.txt"
+          : > "$OUT"
+          if [ -f ios/build/DerivedData.buildlog ]; then
+            grep -E "error:|BUILD FAILED|Undefined symbols|ld: warning: ignoring|clang: error|Command PhaseScriptExecution failed" ios/build/DerivedData.buildlog | sort -u | head -120 >> "$OUT" || true
+            echo '--- tail ---' >> "$OUT"
+            tail -120 ios/build/DerivedData.buildlog >> "$OUT" || true
+          else
+            echo "no build log found" >> "$OUT"
+          fi
+
+      - name: Upload build errors
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-errors
+          path: build-errors.txt
+          if-no-files-found: error
+
+      - name: Upload DeveloperOS.ipa
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeveloperOS-ipa-${{ github.sha }}
+          path: /Users/runner/Desktop/DeveloperOS.ipa
+          if-no-files-found: error
