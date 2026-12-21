@@ -117,6 +117,16 @@ enum VibeSettings {
         set { UserDefaults.standard.set(newValue, forKey: agentOnKey) }
     }
 
+    // Return key and Type key behavior (1.6.0). On by default.
+    static let returnLineBreakKey = "vibe.keyboard.returnLineBreak"
+
+    /// When on, the Return key types the text into the Mac, then presses Return once.
+    /// When off, the Return key types the text with no Return in the Mac.
+    static var returnSendsLineBreak: Bool {
+        get { UserDefaults.standard.object(forKey: returnLineBreakKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: returnLineBreakKey) }
+    }
+
     // Setup Assistant belongs to Andrew (1.3.0). The automatic setup driver is off by default.
     static let setupAutoKey = "vibe.setup.auto"
 

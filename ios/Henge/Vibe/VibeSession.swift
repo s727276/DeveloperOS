@@ -1405,11 +1405,14 @@ final class VibeSession: ObservableObject {
     }
 
     /// Text from the web remote page, typed into the Mac through its virtual keyboard.
-    /// An armed modifier applies to the first character, then clears.
-    func webRemoteType(_ text: String) -> [String: Any] {
+    /// An armed modifier applies to the first character, then clears. When `pressReturn` is true
+    /// the text is typed, then Return is pressed once in the Mac with nothing else. When nil, the
+    /// Settings switch "Return key sends line breaks" decides (1.6.0).
+    func webRemoteType(_ text: String, pressReturn: Bool? = nil) -> [String: Any] {
         guard vmState == 1 else { return ["ok": false, "error": "The Mac is not running."] }
         let clean = String(text.prefix(400))
         guard !clean.isEmpty else { return ["ok": false, "error": "Type some text in the text box first."] }
+        let withReturn = pressReturn ?? VibeSettings.returnSendsLineBreak
         setupAutoPausedUntil = Date().addingTimeInterval(30)
         let state = MacKeyboardState.shared
         let armed = VibeMacKey.ordered(state.armed)
@@ -1424,7 +1427,14 @@ final class VibeSession: ObservableObject {
                 state.armed.removeAll()
             }
             if !rest.isEmpty { await Keys.typeSlowly(String(rest)) }
+            if withReturn {
+                // Only the line break: Return down, Return up, once. Nothing else.
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                henge_vm_key(Keys.returnKey, 1)
+                henge_vm_key(Keys.returnKey, 0)
+            }
         }
-        return ["ok": true, "text": clean, "line": "Typed into the Mac."]
+        return ["ok": true, "text": clean, "withReturn": withReturn,
+                "line": withReturn ? "Typed into the Mac and pressed Return." : "Typed into the Mac."]
     }
 }

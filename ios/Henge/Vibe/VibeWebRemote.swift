@@ -376,6 +376,7 @@ final class VibeWebRemote: ObservableObject {
                     "running": state.running,
                     "line": state.line,
                     "voiceOverOn": state.voiceOverOn,
+                    "returnLineBreak": VibeSettings.returnSendsLineBreak,
                     "armed": state.armed,
                     "voiceOverKey": state.voiceOverKeyOn,
                     "items": state.items.map { item -> [String: Any] in
@@ -415,8 +416,12 @@ final class VibeWebRemote: ObservableObject {
             }
         case ("POST", "/type"):
             let text = request.form["text"] ?? ""
+            // No "return" field: the Type button follows the Settings switch. return=1 is the
+            // page's separate Return button: it always presses Return in the Mac once.
+            let rawReturn = request.form["return"]
+            let wantReturn: Bool? = rawReturn == "1" ? true : (rawReturn == "0" ? false : nil)
             Task { [weak self] in
-                let result = await MainActor.run { VibeSession.shared.webRemoteType(text) }
+                let result = await MainActor.run { VibeSession.shared.webRemoteType(text, pressReturn: wantReturn) }
                 self?.json(connection, result, status: (result["ok"] as? Bool) == true ? 200 : 400)
             }
         case ("POST", "/modifier"):
@@ -729,8 +734,9 @@ final class VibeWebRemote: ObservableObject {
     </div>
 
     <h2>Typing and keys</h2>
-    <p class="note">Use the iPad keyboard in the text box, then double tap Type. The text goes to the Mac. Return, Esc, Tab, Delete and the arrows are buttons below. For a shortcut, double tap a modifier key first (Command, Option, Control or Shift). It turns on, the next key or typed text sends with it, then it turns off. For example, double tap Command, then double tap Tab to send Command with Tab.</p>
-    <div class="box"><input id="typeBox" type="text" inputmode="text" autocomplete="off" autocapitalize="off" autocorrect="off" aria-label="Text to type into the Mac"><button type="button" id="typeBtn" class="primary" aria-label="Type the text into the Mac">Type</button></div>
+    <p class="note">Use the iPad keyboard in the text box, then double tap Type or Return. The text goes to the Mac and the text box clears after it. Esc, Tab, Delete and the arrows are buttons below. For a shortcut, double tap a modifier key first (Command, Option, Control or Shift). It turns on, the next key or typed text sends with it, then it turns off. For example, double tap Command, then double tap Tab to send Command with Tab.</p>
+    <p class="note" id="typeNote" role="status">Type sends your text into the Mac, then presses Return once. Return does the same. The text box clears after each.</p>
+    <div class="box"><input id="typeBox" type="text" inputmode="text" autocomplete="off" autocapitalize="off" autocorrect="off" aria-label="Text to type into the Mac"><button type="button" id="typeBtn" class="primary" aria-label="Type. Types your text, then presses Return in the Mac.">Type</button><button type="button" id="returnTypeBtn" aria-label="Return. Types your text, then presses Return in the Mac.">Return</button></div>
     <div class="row" role="group" aria-label="Modifier keys">
     <button type="button" data-mod="command" data-label="Command" aria-pressed="false" aria-label="Command, off. Double tap to arm it for the next key.">Command off</button>
     <button type="button" data-mod="option" data-label="Option" aria-pressed="false" aria-label="Option, off. Double tap to arm it for the next key.">Option off</button>
@@ -785,6 +791,18 @@ final class VibeWebRemote: ObservableObject {
     var modStateEl=document.getElementById('modState');
     var voStateEl=document.getElementById('voState');
     var voKeyBtn=document.getElementById('voKeyBtn');
+    var typeNoteEl=document.getElementById('typeNote');
+    var typeBtnEl=document.getElementById('typeBtn');
+    var typeLineShown=null;
+    function showTypeLine(on){
+      if(!on){
+        typeNoteEl.textContent='Type sends your text into the Mac with no Return. Return sends your text, then presses Return once. The text box clears after each.';
+        typeBtnEl.setAttribute('aria-label','Type. Types your text into the Mac with no Return.');
+      } else {
+        typeNoteEl.textContent='Type sends your text into the Mac, then presses Return once. Return does the same. The text box clears after each.';
+        typeBtnEl.setAttribute('aria-label','Type. Types your text, then presses Return in the Mac.');
+      }
+    }
     function say(t){statusEl.textContent=t;}
     function padSay(t){padStateEl.textContent=t;say(t);}
     function sayMod(t){modStateEl.textContent=t;say(t);}
@@ -890,14 +908,18 @@ final class VibeWebRemote: ObservableObject {
         });
       });
     });
-    document.getElementById('typeBtn').addEventListener('click',function(){
+    function typeSend(withReturn){
       var t=typeBox.value;
       if(!t){say('Type some text in the text box first.');return;}
-      post('/type','text='+encodeURIComponent(t)).then(function(res){
+      // Type sends no return field, so it follows the phone's Return key sends line breaks switch.
+      // Return sends return=1, so it always types the text and presses Return in the Mac.
+      post('/type','text='+encodeURIComponent(t)+(withReturn?'&return=1':'')).then(function(res){
         if(res&&res.ok){typeBox.value='';armedNow=[];paintMods();say(res.line||'Typed into the Mac.');}
         else if(res){say(res.error||'The text did not reach the Mac.');}
       });
-    });
+    }
+    document.getElementById('typeBtn').addEventListener('click',function(){typeSend(false);});
+    document.getElementById('returnTypeBtn').addEventListener('click',function(){typeSend(true);});
     typeBox.addEventListener('keydown',function(ev){if(ev.key==='Enter'){document.getElementById('typeBtn').click();}});
 
     // Mac trackpad: raw fingers go to the Mac's own Magic Trackpad device. The Mac moves the
@@ -1071,6 +1093,7 @@ final class VibeWebRemote: ObservableObject {
           if(!s){return;}
           say(s.line+(s.voiceOverOn?' Mac VoiceOver is on.':''));
           if(typeof s.voiceOverKey==='boolean'&&s.voiceOverKey!==voShown){showVo(s.voiceOverKey,null);}
+          if(typeof s.returnLineBreak==='boolean'&&s.returnLineBreak!==typeLineShown){typeLineShown=s.returnLineBreak;showTypeLine(s.returnLineBreak);}
           if(s.armed&&s.armed.join('|')!==armedNow.join('|')){armedNow=s.armed;paintMods();}
           var sig=JSON.stringify(s.items);
           if(sig!==lastSig){lastSig=sig;buildItems(s.items);}

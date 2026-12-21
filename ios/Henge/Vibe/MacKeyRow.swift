@@ -6,6 +6,11 @@ import UIKit
 /// and big, with a short VoiceOver label and a spoken result.
 struct VibeMacKeyRow: View {
     @ObservedObject private var keys = MacKeyboardState.shared
+    @AppStorage("vibe.keyboard.returnLineBreak") private var returnLineBreak = true
+    /// Type sends the text in the box into the Mac with no Return. Return sends the text, then
+    /// presses Return in the Mac when the Settings switch "Return key sends line breaks" is on.
+    var onType: (() -> Void)? = nil
+    var onReturn: (() -> Void)? = nil
 
     private let modifiers: [KeyRowItem] = [
         KeyRowItem(id: "control", title: "⌃ Control", code: Keys.control, name: "Control"),
@@ -31,6 +36,11 @@ struct VibeMacKeyRow: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     modeButton
+                    if keys.macMode {
+                        divider
+                        typeTextButton
+                        returnTextButton
+                    }
                     divider
                     ForEach(modifiers) { item in
                         modifierButton(item.title, item.code, item.name)
@@ -83,6 +93,33 @@ struct VibeMacKeyRow: View {
             .padding(.horizontal, 12)
             .frame(minWidth: 56, minHeight: 40)
             .background(on ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    /// The Type key: types the text box into the Mac with no Return.
+    private var typeTextButton: some View {
+        Button {
+            onType?()
+        } label: {
+            rowLabel("Type", on: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Type. Types your text into the Mac with no Return.")
+        .accessibilityHint("Double tap to type your text into the Mac with no Return. The text box clears after it.")
+    }
+
+    /// The Return key: types the text box into the Mac, then presses Return once when the switch
+    /// "Return key sends line breaks" is on. With the switch off it types the text with no Return.
+    private var returnTextButton: some View {
+        Button {
+            onReturn?()
+        } label: {
+            rowLabel("Return", on: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(returnLineBreak
+            ? "Return. Types your text, then presses Return in the Mac."
+            : "Return. Types your text into the Mac with no Return.")
+        .accessibilityHint("Double tap to type your text into the Mac. The text box clears after it.")
     }
 
     private var modeButton: some View {
@@ -155,6 +192,11 @@ struct MacComposerField: UIViewRepresentable {
     @Binding var text: String
     var placeholder: String
     var onSubmit: () -> Void
+    /// Type key in the Mac key row: sends the box text into the Mac with no Return.
+    var onType: () -> Void = {}
+    /// Return key in the Mac key row and the iPhone keyboard's return key: sends the box text,
+    /// then presses Return in the Mac when the Settings switch is on.
+    var onReturn: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -191,10 +233,10 @@ struct MacComposerField: UIViewRepresentable {
 
     private func configure(_ field: Field) {
         let state = MacKeyboardState.shared
-        field.placeholder = state.macMode ? "Text goes to the Mac" : placeholder
+        field.placeholder = state.macMode ? "Text for the Mac, then Return or Type" : placeholder
         field.accessibilityLabel = state.macMode ? "Mac keyboard input" : "Prompt"
         field.accessibilityHint = state.macMode
-            ? "Text you type goes to the Mac. Tap Mac keyboard in the row above the keyboard to type in the chat again."
+            ? "Text you type stays in this box until you tap Return or Type in the row above the keyboard. Text goes to the Mac then. Tap Mac keyboard in the row to type in the chat again."
             : "Type or dictate what you want the agent to build or install."
         field.applyMode(state.macMode)
     }
@@ -204,19 +246,11 @@ struct MacComposerField: UIViewRepresentable {
         private(set) var macMode = false
 
         override func insertText(_ text: String) {
-            if macMode {
-                MacKeyboardState.shared.typeText(text)
-                return
-            }
             super.insertText(text)
             onTextChange?(self.text ?? "")
         }
 
         override func deleteBackward() {
-            if macMode {
-                MacKeyboardState.shared.typeBackspace()
-                return
-            }
             super.deleteBackward()
             onTextChange?(self.text ?? "")
         }
@@ -224,6 +258,8 @@ struct MacComposerField: UIViewRepresentable {
         func applyMode(_ mac: Bool) {
             let changed = mac != macMode
             macMode = mac
+            // Mac mode uses the return key, not the send key: it types the text into the Mac.
+            returnKeyType = mac ? .default : .send
             autocorrectionType = mac ? .no : .default
             autocapitalizationType = mac ? .none : .sentences
             spellCheckingType = mac ? .no : .default
@@ -244,7 +280,9 @@ struct MacComposerField: UIViewRepresentable {
         }
 
         func makeAccessory() -> UIView {
-            let host = UIHostingController(rootView: VibeMacKeyRow())
+            let row = VibeMacKeyRow(onType: { [weak self] in self?.parent.onType() },
+                                    onReturn: { [weak self] in self?.parent.onReturn() })
+            let host = UIHostingController(rootView: row)
             host.sizingOptions = []
             host.view.backgroundColor = .clear
             host.view.frame = CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 100)
@@ -254,13 +292,13 @@ struct MacComposerField: UIViewRepresentable {
         }
 
         func textChanged(_ text: String) {
-            guard !MacKeyboardState.shared.macMode else { return }
             if parent.text != text { parent.text = text }
         }
 
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
             if MacKeyboardState.shared.macMode {
-                MacKeyboardState.shared.pressReturn()
+                // The return key types the box text into the Mac and then presses Return.
+                parent.onReturn()
             } else {
                 parent.onSubmit()
             }

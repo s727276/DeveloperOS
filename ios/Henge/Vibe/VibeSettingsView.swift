@@ -34,6 +34,8 @@ struct VibeSettingsView: View {
     @State private var setupNote: String?
     @State private var agentOn = VibeSettings.agentOn
     @State private var agentNote: String?
+    @State private var returnLineBreakOn = VibeSettings.returnSendsLineBreak
+    @State private var returnKeyNote: String?
 
     private var keySaved: Bool { VibeSettings.hasAPIKey }
     private var macPasswordSaved: Bool { VibeSettings.hasMacPassword }
@@ -46,6 +48,7 @@ struct VibeSettingsView: View {
                 searchSection
                 macSection
                 setupSection
+                macKeyboardSection
                 keepAwakeSection
                 webRemoteSection
                 vaultSection
@@ -392,6 +395,37 @@ struct VibeSettingsView: View {
         .listRowBackground(Desk.card)
     }
 
+    // MARK: Mac keyboard
+
+    private var macKeyboardSection: some View {
+        Section {
+            Toggle("Return key sends line breaks", isOn: Binding(get: { returnLineBreakOn }, set: { setReturnLineBreak($0) }))
+                .font(.body.weight(.semibold))
+                .accessibilityLabel("Return key sends line breaks")
+                .accessibilityHint("On by default. When on, the Return key types your text into the Mac, then presses Return once. When off, the Return key types your text with no Return.")
+            Text(returnLineBreakOn
+                 ? "Return sends a line break in the Mac. No new line added to your text."
+                 : "Return sends your text to the Mac with no line break. Press the Return key in the key row yourself when you want one.")
+                .font(.footnote)
+                .foregroundStyle(Desk.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("On the Mac keyboard, the Type key always sends your text with no Return. The Return key sends your text, then presses Return once when this switch is on. On the iPad web remote page, the Type button follows this switch, and the page has its own Return button. The text box clears after each.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            if let returnKeyNote {
+                Text(returnKeyNote)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.good)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(returnKeyNote)
+            }
+        } header: {
+            Text("Mac keyboard").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
+    }
+
     // MARK: Keep awake
 
     private var keepAwakeSection: some View {
@@ -458,7 +492,7 @@ struct VibeSettingsView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
                     .accessibilityHint("Saves the web remote PIN on this phone.")
-                Text("The page is a full Mac remote. It has a big Mac trackpad with a Mac VoiceOver key, a Command, Option, Control and Shift key that stay on for the next key, a text box with Type, Esc, Tab, Return, Delete and the arrow keys, plus the live Mac screen, its text and its options. Mac sound and Mac VoiceOver speech play on the page when you tap Play Mac sound there; they play on this iPhone too. The trackpad's own touches are reliable with iPad VoiceOver off. With iPad VoiceOver on, Safari uses those swipes for VoiceOver, so use the page's VoiceOver pad buttons, keys and screen text buttons instead. The page and the chat both say plainly when the page loses the iPhone.")
+                Text("The page is a full Mac remote. It has a big Mac trackpad with a Mac VoiceOver key, a Command, Option, Control and Shift key that stay on for the next key, a text box with Type and Return, Esc, Tab, Delete and the arrow keys, plus the live Mac screen, its text and its options. Mac sound and Mac VoiceOver speech play on the page when you tap Play Mac sound there; they play on this iPhone too. The trackpad's own touches are reliable with iPad VoiceOver off. With iPad VoiceOver on, Safari uses those swipes for VoiceOver, so use the page's VoiceOver pad buttons, keys and screen text buttons instead. The page and the chat both say plainly when the page loses the iPhone.")
                     .font(.footnote)
                     .foregroundStyle(Desk.dim)
                     .fixedSize(horizontal: false, vertical: true)
@@ -560,7 +594,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "1.5.0")
+            LabeledContent("Version", value: "1.6.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
@@ -616,6 +650,18 @@ struct VibeSettingsView: View {
         setupNote = nil
         agentOn = VibeSettings.agentOn
         agentNote = nil
+        returnLineBreakOn = VibeSettings.returnSendsLineBreak
+        returnKeyNote = nil
+    }
+
+    private func setReturnLineBreak(_ on: Bool) {
+        returnLineBreakOn = on
+        VibeSettings.returnSendsLineBreak = on
+        let line = on
+            ? "Return sends a line break in the Mac. No new line added to your text."
+            : "Return sends your text to the Mac with no line break."
+        returnKeyNote = line
+        UIAccessibility.post(notification: .announcement, argument: line)
     }
 
     private func setAgent(_ on: Bool) {

@@ -39,7 +39,7 @@ struct ChatView: View {
                 if on {
                     stashedDraft = draft
                     draft = ""
-                    UIAccessibility.post(notification: .announcement, argument: "Mac keyboard on. Text goes to the Mac.")
+                    UIAccessibility.post(notification: .announcement, argument: "Mac keyboard on. Type your text, then tap Return or Type.")
                 } else {
                     if !stashedDraft.isEmpty {
                         draft = stashedDraft
@@ -306,7 +306,7 @@ struct ChatView: View {
                 }
                 .buttonStyle(VibeButtonStyle(compact: true))
                 .accessibilityLabel("Open Mac keys")
-                .accessibilityHint("Opens the iPhone keyboard with the Mac key row. Text you type goes to the Mac.")
+                .accessibilityHint("Opens the iPhone keyboard with the Mac key row. Type your text, then tap Return or Type to send it to the Mac.")
 
                 Button {
                     showTrackpad = true
@@ -367,7 +367,7 @@ struct ChatView: View {
         VStack(spacing: 8) {
             if keys.macMode {
                 HStack(spacing: 8) {
-                    Text("Mac keyboard on. Text goes to the Mac.")
+                    Text("Mac keyboard on. Type your text, then tap Return or Type.")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Desk.accentLight)
                         .fixedSize(horizontal: false, vertical: true)
@@ -393,7 +393,8 @@ struct ChatView: View {
                 }
             }
             HStack(alignment: .bottom, spacing: 10) {
-                MacComposerField(text: $draft, placeholder: "Tell the agent what to build", onSubmit: sendDraft)
+                MacComposerField(text: $draft, placeholder: "Tell the agent what to build", onSubmit: sendDraft,
+                                 onType: sendMacType, onReturn: sendMacReturn)
                     .frame(minHeight: 24)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
@@ -423,7 +424,7 @@ struct ChatView: View {
     }
 
     private var canSendDraft: Bool {
-        session.canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !keys.macMode && session.canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func sendDraft() {
@@ -431,6 +432,40 @@ struct ChatView: View {
         let text = draft
         draft = ""
         session.send(text)
+    }
+
+    // MARK: Mac keyboard: Type and Return (1.6.0)
+
+    /// The Type key: sends the text box into the Mac with no Return. The box clears after it.
+    private func sendMacType() {
+        let text = draft
+        guard !text.isEmpty else {
+            UIAccessibility.post(notification: .announcement, argument: "Type some text first.")
+            return
+        }
+        guard keys.sendText(text, pressReturnAfter: false) else { return }
+        draft = ""
+        UIAccessibility.post(notification: .announcement, argument: "Typed into the Mac.")
+    }
+
+    /// The Return key: sends the text box into the Mac, then presses Return in the Mac once when
+    /// the Settings switch "Return key sends line breaks" is on. The box clears after it.
+    private func sendMacReturn() {
+        let text = draft
+        let withReturn = VibeSettings.returnSendsLineBreak
+        if text.isEmpty {
+            if withReturn {
+                // No text: Return alone goes to the Mac, as on a real keyboard.
+                keys.send(key: Keys.returnKey, keyLabel: "Return")
+            } else {
+                UIAccessibility.post(notification: .announcement, argument: "Type some text first.")
+            }
+            return
+        }
+        guard keys.sendText(text, pressReturnAfter: withReturn) else { return }
+        draft = ""
+        UIAccessibility.post(notification: .announcement,
+                             argument: withReturn ? "Typed into the Mac and pressed Return." : "Typed into the Mac.")
     }
 }
 

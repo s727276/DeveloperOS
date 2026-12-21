@@ -209,6 +209,24 @@ final class MacKeyboardState: ObservableObject {
         }
     }
 
+    /// Types text from the phone text box into the Mac. When `pressReturnAfter` is true, it then
+    /// presses Return in the Mac once, with nothing else. An armed modifier applies to the first
+    /// character, then clears. Returns false when the Mac is not running.
+    @discardableResult
+    func sendText(_ text: String, pressReturnAfter: Bool) -> Bool {
+        guard running() else { return false }
+        if !text.isEmpty { typeText(text) }
+        if pressReturnAfter {
+            let mods = VibeMacKey.ordered(armed)
+            for m in mods { henge_vm_key(m, 1) }
+            henge_vm_key(Keys.returnKey, 1)
+            henge_vm_key(Keys.returnKey, 0)
+            for m in mods.reversed() { henge_vm_key(m, 0) }
+            if !mods.isEmpty { armed.removeAll() }
+        }
+        return true
+    }
+
     /// The iPhone keyboard's Delete key while Mac mode is on.
     func typeBackspace() {
         guard running() else { return }
