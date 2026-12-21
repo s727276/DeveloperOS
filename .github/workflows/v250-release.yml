@@ -56,11 +56,11 @@ jobs:
             "Ready." \
             "Hugging Face" \
             "Import pairing file from Files" \
-            "Fill Mac account" \
-            "1.7.2" ; do
+            "Fill Mac account in Setup Assistant" \
+            "Fill Mac account" ; do
             if grep -qF "$s" /tmp/appstrings.txt; then echo "string ok: $s"; else echo "STRING MISSING: $s"; exit 1; fi
           done
-          echo "no cloud model endpoint string in binary check:"
+          echo "cloud endpoint string check:"
           if grep -qF "chat/completions" /tmp/appstrings.txt; then echo "WARNING: chat/completions string found"; else echo "ok: no chat/completions string"; fi
       - name: Create release and upload unsigned IPA
         env:
