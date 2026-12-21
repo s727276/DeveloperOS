@@ -40,3 +40,43 @@ IPA ready: /Users/<your-name>/Desktop/DeveloperOS-2.5.0-unsigned.ipa
 The file `DeveloperOS-2.5.0-unsigned.ipa` is on your Desktop. Install it with your sideloader as before.
 
 When it fails, the script says `Build failed.`, prints the last error lines, and shows the path to the full log.
+
+## Optional: build from the Xcode app with VoiceOver
+
+The IPA command above is the easier route. Use this Xcode route only if you want to build and run the app from Xcode yourself.
+
+Paste this line in Terminal and press Return:
+
+```sh
+git clone https://github.com/s727276/DeveloperOS.git ~/DeveloperOS && bash ~/DeveloperOS/tools/build_local.sh --xcode-only
+```
+
+If you already have `~/DeveloperOS`, paste only this part:
+
+```sh
+bash ~/DeveloperOS/tools/build_local.sh --xcode-only
+```
+
+What this mode does:
+
+- It does every step up to the engine, then makes the Xcode project. It does not make an IPA and it does not use `xcodebuild`.
+- At the end you hear `The rest is done in Xcode` and `Xcode project ready:` with the path to `ios/DeveloperOS.xcodeproj` inside `~/DeveloperOS-build/Henge`.
+- Then Xcode opens by itself with the project.
+
+Then, with the Xcode window focused:
+
+1. Choose the `DeveloperOS` scheme: open the Product menu, choose Scheme, then `DeveloperOS`.
+2. In the Project navigator (Command+1), select the `DeveloperOS` project, then the `DeveloperOS` target under Targets. Open the Signing and Capabilities tab.
+3. Turn on Automatically manage signing.
+4. In the Team menu, choose your free Apple ID team.
+5. Connect your iPhone by cable, unlock it, and trust the Mac if it asks.
+6. Open the Product menu, choose Destination, then your iPhone.
+7. Press Command+R, or open the Product menu and choose Run.
+
+The first Xcode build takes a few more minutes. Xcode builds a few extra helper files by itself before it builds the app. When it finishes, the app starts on the iPhone.
+
+If Xcode says the bundle identifier `com.andrew.developeros` is not available, change it to another name that starts with `com.andrew.` in the Signing and Capabilities tab, and choose your team again.
+
+If Xcode asks to turn on Developer Mode on the iPhone, allow it and restart the phone when it asks.
+
+The app that Xcode installs is signed with your Apple ID and stops working after 7 days, as with any free Apple ID app. Install it again from Xcode to use it longer.

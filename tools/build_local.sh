@@ -1,12 +1,36 @@
 #!/bin/bash
 # Build the unsigned Developer OS 2.5.0 IPA on your own Mac with one command.
 # Usage: bash ~/DeveloperOS/tools/build_local.sh
+#        bash ~/DeveloperOS/tools/build_local.sh --xcode-only
 #
 # The script copies the project into ~/DeveloperOS-build and does all the build work there.
 # It prints a short plain line before each step, and speaks through VoiceOver in Terminal.
 # At the end the IPA is on the Desktop as DeveloperOS-2.5.0-unsigned.ipa.
+# With --xcode-only, the script stops after it prepares everything and makes the Xcode
+# project, then opens the project in Xcode. Xcode builds and runs the app. No IPA is made.
 # Nothing is signed and no password, key, or Apple ID value is used or printed.
 set -uo pipefail
+
+XCODE_ONLY=false
+for arg in "$@"; do
+    case "$arg" in
+        --xcode-only)
+            XCODE_ONLY=true
+            ;;
+        -h|--help)
+            printf 'Usage: bash tools/build_local.sh [--xcode-only]\n'
+            printf '  No option:   build the unsigned IPA and copy it to the Desktop.\n'
+            printf '  --xcode-only: prepare everything, make the Xcode project, and open it in Xcode. No IPA.\n'
+            exit 0
+            ;;
+        *)
+            printf 'Unknown option: %s\n' "$arg"
+            printf 'Usage: bash tools/build_local.sh [--xcode-only]\n'
+            printf '\nBuild failed.\n'
+            exit 1
+            ;;
+    esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -17,6 +41,7 @@ LLAMA="$WORK/llama.cpp"
 LOG="$WORK/build.log"
 IPA_NAME="DeveloperOS-2.5.0-unsigned.ipa"
 IPA="$HOME/Desktop/$IPA_NAME"
+PROJECT="$HENGE/ios/DeveloperOS.xcodeproj"
 
 export HUSK
 export IOS_DEPS="$HUSK/build/ios-arm64/sysroot"
@@ -76,7 +101,11 @@ fi
 if ! SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null)" || [ -z "$SDK_PATH" ]; then
     stop_missing "The iOS SDK is missing. Open Xcode once, let it finish setup, and make sure Xcode is selected in Xcode, Settings, Locations, Command Line Tools. Then run this command again."
 fi
-printf 'Xcode: %s\n' "$(xcodebuild -version 2>/dev/null | head -n 1)"
+if [ "$XCODE_ONLY" = true ]; then
+    printf 'Xcode: found.\n'
+else
+    printf 'Xcode: %s\n' "$(xcodebuild -version 2>/dev/null | head -n 1)"
+fi
 printf 'iOS SDK: %s\n' "$SDK_PATH"
 
 step "Checking Homebrew."
@@ -193,6 +222,22 @@ run_in "$HENGE" "Building the restore stack." \
     zsh tools/build_ios_restore.sh
 run_in "$HENGE" "Building the engine and the Mac helper." \
     make ios-lib build/henge-agent.gz
+
+if [ "$XCODE_ONLY" = true ]; then
+    run_in "$HENGE/ios" "Making the Xcode project (DeveloperOS.xcodeproj)." \
+        xcodegen generate
+    if [ ! -d "$PROJECT" ]; then
+        printf 'The build did not make ios/DeveloperOS.xcodeproj.\n' >> "$LOG"
+        build_failed
+    fi
+    printf '\nThe rest is done in Xcode: choose the project settings, then build and run the app there.\n'
+    printf 'Xcode project ready: %s\n' "$PROJECT"
+    if ! open "$PROJECT" >> "$LOG" 2>&1; then
+        printf 'Xcode did not open by itself. Open Xcode, choose File > Open, and select: %s\n' "$PROJECT"
+    fi
+    exit 0
+fi
+
 run_in "$HENGE" "Building and packing the app. This is slow on the first run." \
     zsh ios/scripts/package_ipa.sh
 
