@@ -52,7 +52,7 @@ struct VibeAgentTurnResult: Equatable {
 /// Nothing here uses the network. The model is the only brain for agent turns.
 enum VibeLocalBrain {
     static let maxSteps = 12
-    static let maxMemoryEntries = 10
+    static let maxMemoryEntries = 16
 
     static let tools: [String] = [
         "click", "scroll", "type_text", "type_saved", "press_key", "find",
@@ -319,7 +319,7 @@ enum VibeLocalAgentLoop {
         while steps < maxSteps {
             let state = await readScreen()
             let screen = state.map { VibeLocalBrain.screenText($0) } ?? "I cannot read the Mac screen now."
-            mem.append("Screen: " + String(screen.prefix(900)))
+            mem.append("Screen: " + String(screen.prefix(500)))
             mem = tailMemory(mem)
             let earlier = Array(mem.dropLast())
             let user = VibeLocalBrain.userMessage(prompt: prompt, screen: screen, memory: earlier)
@@ -355,7 +355,7 @@ enum VibeLocalAgentLoop {
             let outcome = await act(effective)
             switch outcome {
             case .continueWith(let note):
-                mem.append("\(effective.tool): " + String(note.prefix(700)))
+                mem.append("\(effective.tool): " + String(note.prefix(500)))
                 mem = tailMemory(mem)
                 continue
             case .askUser(let question):
