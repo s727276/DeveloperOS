@@ -4,6 +4,7 @@ import UIKit
 /// The shared folder in the app: Documents/Shared, the folder the Files app shows under On My
 /// iPhone, Developer OS, Shared. The Mac never mounts it: the Mac writes to a private drop folder
 /// and the app copies finished files here one way. Nothing ever goes back into the drop folder.
+/// At the top level the page also holds the iPad vault (1.3.0): moves to the iPad and bring backs.
 struct ProjectsView: View {
     var body: some View {
         NavigationStack {
@@ -26,8 +27,11 @@ private struct FileBrowserView: View {
     let title: String
     let isRoot: Bool
 
+    @ObservedObject private var vault = VibeVault.shared
     @State private var items: [ProjectItem] = []
     @State private var loaded = false
+    @State private var sources: [VaultSource] = []
+    @State private var note: String?
 
     var body: some View {
         ZStack {
@@ -35,6 +39,7 @@ private struct FileBrowserView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if isRoot { intro }
+                    if isRoot { vaultSpaceCard }
                     if !items.isEmpty {
                         VStack(spacing: 0) {
                             ForEach(items) { item in row(item) }
@@ -43,6 +48,18 @@ private struct FileBrowserView: View {
                         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
                     } else if loaded {
                         emptyState
+                    }
+                    if isRoot {
+                        if let note {
+                            Text(note)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Desk.good)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityLabel(note)
+                        }
+                        if !vault.jobs.isEmpty { vaultJobsCard }
+                        vaultSourcesCard
+                        vaultContentsCard
                     }
                 }
                 .padding(.horizontal, 16)
@@ -62,6 +79,8 @@ private struct FileBrowserView: View {
         }
         .onAppear { reload() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in reload() }
+        .onChange(of: vault.entries) { _ in reload() }
+        .onChange(of: vault.jobs) { _ in reload() }
     }
 
     private var intro: some View {
@@ -93,6 +112,230 @@ private struct FileBrowserView: View {
         .background(Desk.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .combine)
     }
+
+    // MARK: iPad vault cards
+
+    private var vaultSpaceCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Space")
+                .font(.headline)
+                .foregroundStyle(Desk.text)
+            Text(vault.iphoneFreeLine)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Desk.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(vault.iphoneFreeLine)
+            Text(vault.ipadFreeLine)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Desk.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(vault.ipadFreeLine)
+            Text(vault.vaultLine)
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(vault.vaultLine)
+            Text(vault.pageLine)
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(vault.pageLine)
+            Text("The iPad vault keeps files on the iPad through the web remote page, to free space on this iPhone. The Mac's own disk always stays on this iPhone.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Desk.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
+    }
+
+    private var vaultJobsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Working with the iPad vault")
+                .font(.headline)
+                .foregroundStyle(Desk.text)
+            ForEach(vault.jobs) { job in
+                let done = job.files.filter(\.stored).count
+                Text(job.mode == "move"
+                     ? "Moving \(job.name) to the iPad vault: \(done) of \(job.files.count) files done."
+                     : "Bringing \(job.name) back from the iPad vault: \(done) of \(job.files.count) files done.")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Desk.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(job.mode == "move"
+                                        ? "Moving \(job.name) to the iPad vault. \(done) of \(job.files.count) files done."
+                                        : "Bringing \(job.name) back from the iPad vault. \(done) of \(job.files.count) files done.")
+            }
+            Text("Keep the web remote page open in Safari on the iPad until each item finishes.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Desk.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
+    }
+
+    private var vaultSourcesCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Move to the iPad vault")
+                .font(.headline)
+                .foregroundStyle(Desk.text)
+            Text("Projects, built IPAs, snapshots and files in the shared folder. A move copies the item to the iPad page, checks the copy is complete, then removes the iPhone copy so space is freed.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            if sources.isEmpty {
+                Text("There is nothing to move yet.")
+                    .font(.footnote)
+                    .foregroundStyle(Desk.dim)
+            }
+            ForEach(sources) { source in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(source.name), \(source.detail)")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Desk.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("\(source.name), \(source.detail)")
+                    HStack(spacing: 8) {
+                        Button("Move to iPad vault") { move(source) }
+                            .buttonStyle(VibeButtonStyle(compact: true))
+                            .accessibilityLabel("Move \(source.name) to iPad vault")
+                            .accessibilityHint("Copies \(source.name) to the iPad page, checks the copy, then removes the iPhone copy.")
+                        if vault.inVault(source) {
+                            Button("Bring back") { bringBack(source) }
+                                .buttonStyle(VibeButtonStyle(compact: true))
+                                .accessibilityLabel("Bring back \(source.name) from iPad vault")
+                                .accessibilityHint("Copies \(source.name) from the iPad vault back to this iPhone, checks it, then removes the iPad copy.")
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Desk.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
+    }
+
+    private var vaultContentsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Files in the iPad vault")
+                .font(.headline)
+                .foregroundStyle(Desk.text)
+            if vault.entries.isEmpty {
+                Text("The iPad vault is empty. Files you move there appear here.")
+                    .font(.footnote)
+                    .foregroundStyle(Desk.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(vaultGroups) { group in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(group.name), \(group.detail), \(group.files) file\(group.files == 1 ? "" : "s"), \(ByteText.string(group.bytes))")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Desk.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("\(group.name), \(group.detail), \(group.files) files, \(ByteText.string(group.bytes))")
+                    Button("Bring back from iPad vault") { bringBack(prefix: group.prefix, name: group.name) }
+                        .buttonStyle(VibeButtonStyle(compact: true))
+                        .accessibilityLabel("Bring back \(group.name) from iPad vault")
+                        .accessibilityHint("Copies \(group.name) back to this iPhone, checks the copy, then removes the iPad copy.")
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Desk.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
+    }
+
+    private struct VaultGroup: Identifiable {
+        let id: String
+        let prefix: String
+        let name: String
+        let detail: String
+        let files: Int
+        let bytes: Int64
+    }
+
+    private var vaultGroups: [VaultGroup] {
+        var order: [String] = []
+        var map: [String: (prefix: String, name: String, detail: String, files: Int, bytes: Int64)] = [:]
+        for entry in vault.entries {
+            let path = entry.path
+            let key: String
+            let name: String
+            let detail: String
+            let prefix: String
+            if path.hasPrefix("Shared/") {
+                let rest = String(path.dropFirst("Shared/".count))
+                let parts = rest.split(separator: "/")
+                if parts.count >= 2 {
+                    name = String(parts[0])
+                    detail = "Project folder"
+                    prefix = "Shared/\(parts[0])"
+                } else {
+                    name = String(parts[0])
+                    let lower = name.lowercased()
+                    detail = lower.hasSuffix(".ipa") || lower.hasSuffix(".tipa") ? "Built IPA" : "Shared file"
+                    prefix = path
+                }
+                key = prefix
+            } else if path.hasPrefix("Snapshots/") {
+                let parts = path.split(separator: "/")
+                let uuid = parts.count >= 2 ? String(parts[1]) : ""
+                let macName = Machines.shared.all.first(where: { $0.id.uuidString == uuid })?.name
+                name = macName.map { "\($0) snapshot" } ?? "Saved Mac snapshot"
+                detail = "Snapshot"
+                prefix = path
+                key = prefix
+            } else if path.hasPrefix("Uploads/") {
+                name = (path as NSString).lastPathComponent
+                detail = "Uploaded from iPad"
+                prefix = path
+                key = prefix
+            } else {
+                name = (path as NSString).lastPathComponent
+                detail = "Vault file"
+                prefix = path
+                key = prefix
+            }
+            var group = map[key] ?? (prefix, name, detail, 0, 0)
+            if map[key] == nil { order.append(key) }
+            group.files += 1
+            group.bytes += entry.size
+            map[key] = group
+        }
+        return order.compactMap { key in
+            guard let g = map[key] else { return nil }
+            return VaultGroup(id: key, prefix: g.prefix, name: g.name, detail: g.detail, files: g.files, bytes: g.bytes)
+        }
+    }
+
+    private func move(_ source: VaultSource) {
+        note = nil
+        vault.moveToVault(source)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { note = vault.note }
+    }
+
+    private func bringBack(_ source: VaultSource) {
+        note = nil
+        vault.bringBack(source)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { note = vault.note }
+    }
+
+    private func bringBack(prefix: String, name: String) {
+        note = nil
+        vault.bringBack(prefix: prefix, name: name)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { note = vault.note }
+    }
+
+    // MARK: File rows
 
     @ViewBuilder private func row(_ item: ProjectItem) -> some View {
         HStack(spacing: 12) {
@@ -182,6 +425,7 @@ private struct FileBrowserView: View {
             if a.isDirectory != b.isDirectory { return a.isDirectory }
             return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
         }
+        if isRoot { sources = VibeVault.sources() }
         loaded = true
     }
 

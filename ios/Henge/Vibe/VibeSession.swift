@@ -51,6 +51,8 @@ final class VibeSession: ObservableObject {
     private var webViewAt = Date.distantPast
     private var setupAutoPausedUntil = Date.distantPast
     private var setupLastStepKey = ""
+    private var setupWaitingSince = Date()
+    private var setupWaitingPosted = false
     private var stalledSetupNotified = false
     private struct PendingPrompt {
         let prompt: String
@@ -275,7 +277,7 @@ final class VibeSession: ObservableObject {
     /// Terminal through Spotlight and install the helper. Only the chat is visible to the user.
     private func driveAutoBootstrap() {
         // Setup Assistant is not the login window: never type a password or open Terminal there.
-        guard !setupActive, !setupActing else { return }
+        guard !setupActive, !setupNeedsYou, !setupActing else { return }
         let elapsed = Date().timeIntervalSince(bootStartedAt)
         let password = VibeSettings.macPassword
         if !loginTried, !password.isEmpty, elapsed > 55, bootstrapAttempts == 0 {
@@ -691,6 +693,8 @@ final class VibeSession: ObservableObject {
         setupNeedsYou = false
         setupActing = false
         setupLastStepKey = ""
+        setupWaitingSince = Date()
+        setupWaitingPosted = false
         setupAutoPausedUntil = .distantPast
         macVoiceOverOn = false
         // The Mac stopped, restarted or changed hands: let go of held keys and go back to chat typing.
@@ -703,8 +707,10 @@ final class VibeSession: ObservableObject {
         guard VibeBootProgress.graphicsStarted else { return }
         guard !setupActing, Date() >= setupAutoPausedUntil else { return }
         // Mac VoiceOver can make OCR reading and automatic clicks harder: pause automatic clicks.
-        guard !macVoiceOverOn else { await refreshSetup(auto: false); return }
-        await refreshSetup(auto: true)
+        // Setup Assistant belongs to Andrew. The automatic driver only runs when its Settings
+        // switch is on; by default the app never clicks or types there on its own.
+        let auto = VibeSettings.setupAuto && !macVoiceOverOn
+        await refreshSetup(auto: auto)
     }
 
     /// Reads the Mac screen. While Setup Assistant is on screen the percentage bar stops and the
@@ -733,16 +739,30 @@ final class VibeSession: ObservableObject {
         let view = VibeScreen.fromVision(screen)
         liveScreen = view
         let key = screen.kind.rawValue + "|" + screen.choices.map(\.label).joined(separator: "|")
+        let line = "Setup Assistant is waiting for you. " + view.shortLine
         if !wasActive {
             setupLastStepKey = key
             setupNeedsYou = false
-            bootNote = "The Mac is at setup. I will try the steps for you, and you can tell me what to click."
-            postScreenText(view.shortLine, force: true)
+            setupWaitingSince = Date()
+            setupWaitingPosted = false
+            bootNote = VibeSettings.setupAuto
+                ? "The Mac is at Setup Assistant. The automatic setup driver is on in Settings."
+                : "The Mac is at Setup Assistant and is waiting for you. Answer in the chat."
+            postScreenText(line, force: true)
         } else if key != setupLastStepKey {
             setupLastStepKey = key
             setupNeedsYou = false
-            bootNote = "The Mac is at setup. I will try the steps for you, and you can tell me what to click."
-            postScreenText(view.shortLine, force: false)
+            setupWaitingSince = Date()
+            setupWaitingPosted = false
+            bootNote = VibeSettings.setupAuto
+                ? "The Mac is at Setup Assistant. The automatic setup driver is on in Settings."
+                : "The Mac is at Setup Assistant and is waiting for you. Answer in the chat."
+            postScreenText(line, force: true)
+        } else if !auto, !setupWaitingPosted, Date().timeIntervalSince(setupWaitingSince) > 45 {
+            // The Mac is still sitting at Setup Assistant: say plainly that it is waiting for Andrew.
+            setupWaitingPosted = true
+            let again = "The Mac is still at Setup Assistant and is waiting for you. " + view.shortLine
+            postScreenText(again, force: true)
         }
         if auto, !macVoiceOverOn { await autoSetup(screen) }
     }
@@ -1069,6 +1089,16 @@ final class VibeSession: ObservableObject {
     /// Posts one short line in the chat when the web remote starts or stops being used.
     func webRemoteNote(_ text: String) {
         add(.agent, .status, text)
+    }
+
+    /// Posts one short line in the chat about the iPad vault.
+    func vaultNote(_ text: String) {
+        add(.agent, .status, text)
+    }
+
+    /// Re-reads the newest unsigned IPA after a vault move changed the shared folder.
+    func refreshBuiltIPA() {
+        builtIPA = Sharing.newestIPA()
     }
 
     /// The items the web remote shows as buttons, in the same order the page numbers them.

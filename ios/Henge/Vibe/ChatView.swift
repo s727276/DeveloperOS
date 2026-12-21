@@ -324,7 +324,7 @@ struct ChatView: View {
                 }
                 .buttonStyle(VibeButtonStyle(compact: true))
                 .accessibilityLabel("Turn on VoiceOver in the Mac")
-                .accessibilityHint("Handled on this iPhone with no model and no key. Turns on VoiceOver inside the Mac and pauses automatic setup clicks.")
+                .accessibilityHint("Handled on this iPhone with no model and no key. Turns on VoiceOver inside the Mac and pauses the automatic setup driver.")
 
                 Button {
                     session.send("turn off VoiceOver in the Mac")
@@ -335,7 +335,7 @@ struct ChatView: View {
                 .accessibilityLabel("Turn off VoiceOver in the Mac")
                 .accessibilityHint("Handled on this iPhone with no model and no key. Turns off VoiceOver inside the Mac.")
             }
-            Text(session.macVoiceOverOn ? "Mac VoiceOver is on. Automatic setup clicks are paused." : "Mac VoiceOver is off.")
+            Text(session.macVoiceOverOn ? "Mac VoiceOver is on. The automatic setup driver is paused." : "Mac VoiceOver is off.")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(session.macVoiceOverOn ? Desk.accentLight : Desk.dim)
                 .frame(maxWidth: .infinity, alignment: .leading)

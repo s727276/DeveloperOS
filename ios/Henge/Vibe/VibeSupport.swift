@@ -107,6 +107,15 @@ enum VibeSettings {
         return value.isEmpty ? defaultSearchEndpoint : value
     }
 
+    // Setup Assistant belongs to Andrew (1.3.0). The automatic setup driver is off by default.
+    static let setupAutoKey = "vibe.setup.auto"
+
+    /// Automatic setup driver on Setup Assistant. Off by default: the app never touches Setup Assistant.
+    static var setupAuto: Bool {
+        get { UserDefaults.standard.bool(forKey: setupAutoKey) }
+        set { UserDefaults.standard.set(newValue, forKey: setupAutoKey) }
+    }
+
     // Keep awake and the web remote (1.2.0).
     static let keepAwakeKey = "vibe.keepAwake"
     static let webRemoteOnKey = "vibe.web.remoteOn"

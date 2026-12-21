@@ -8,6 +8,7 @@ struct VibeSettingsView: View {
     @ObservedObject private var jit = JITCoordinator.shared
     @ObservedObject private var keepAwake = VibeKeepAwake.shared
     @ObservedObject private var remote = VibeWebRemote.shared
+    @ObservedObject private var vault = VibeVault.shared
 
     @State private var modelSource = VibeSettings.modelSource
     @State private var endpoint = VibeSettings.endpoint
@@ -29,6 +30,8 @@ struct VibeSettingsView: View {
     @State private var webPIN = VibeSettings.webPIN
     @State private var keepNote: String?
     @State private var webNote: String?
+    @State private var setupAutoOn = VibeSettings.setupAuto
+    @State private var setupNote: String?
 
     private var keySaved: Bool { VibeSettings.hasAPIKey }
     private var macPasswordSaved: Bool { VibeSettings.hasMacPassword }
@@ -39,8 +42,10 @@ struct VibeSettingsView: View {
                 modelSection
                 searchSection
                 macSection
+                setupSection
                 keepAwakeSection
                 webRemoteSection
+                vaultSection
                 jitSection
                 aboutSection
                 creditsSection
@@ -328,6 +333,31 @@ struct VibeSettingsView: View {
         .listRowBackground(Desk.card)
     }
 
+    // MARK: Setup Assistant
+
+    private var setupSection: some View {
+        Section {
+            Toggle("Automatic setup driver", isOn: Binding(get: { setupAutoOn }, set: { setSetupAuto($0) }))
+                .font(.body.weight(.semibold))
+                .accessibilityLabel("Automatic setup driver")
+                .accessibilityHint("Off by default. When off, the app never touches Setup Assistant. You set up the Mac yourself and pick options in the chat.")
+            Text("Off by default. Setup Assistant belongs to you: the app never clicks or types there on its own. The chat shows the setup screen and its numbered options, and the app only clicks when you type a choice. When this switch is on, the app clicks safe setup steps for you. The helper may still set English language, region and keyboard after you finish Setup Assistant.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            if let setupNote {
+                Text(setupNote)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.good)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(setupNote)
+            }
+        } header: {
+            Text("Setup Assistant").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
+    }
+
     // MARK: Keep awake
 
     private var keepAwakeSection: some View {
@@ -394,7 +424,7 @@ struct VibeSettingsView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
                     .accessibilityHint("Saves the web remote PIN on this phone.")
-                Text("Mac sound and Mac VoiceOver speech do not play on the web page. They play on this iPhone only. The page shows the live Mac screen, its text and its options so iPad VoiceOver can read and use them.")
+                Text("Mac sound and Mac VoiceOver speech play on the web page when you tap Play Mac sound there. They play on this iPhone too. The page shows the live Mac screen, its text and its options so iPad VoiceOver can read and use them.")
                     .font(.footnote)
                     .foregroundStyle(Desk.dim)
                     .fixedSize(horizontal: false, vertical: true)
@@ -418,6 +448,40 @@ struct VibeSettingsView: View {
                 .fixedSize(horizontal: false, vertical: true)
         } header: {
             Text("Web remote").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
+    }
+
+    // MARK: iPad vault
+
+    private var vaultSection: some View {
+        Section {
+            Text(vault.iphoneFreeLine)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Desk.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(vault.iphoneFreeLine)
+            Text(vault.ipadFreeLine)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Desk.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(vault.ipadFreeLine)
+            Text(vault.vaultLine)
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(vault.vaultLine)
+            Text(vault.pageLine)
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(vault.pageLine)
+            Text("In the Projects tab, use Move to iPad vault and Bring back from iPad vault for projects, built IPAs, snapshots and files in the shared folder. A move copies the file to the iPad page, checks the copy, then removes the iPhone copy to free space. The Mac's own disk always stays on this iPhone.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            Text("iPad vault").font(.headline).foregroundStyle(Desk.text)
         }
         .listRowBackground(Desk.card)
     }
@@ -462,7 +526,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "1.2.0")
+            LabeledContent("Version", value: "1.3.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
@@ -514,6 +578,18 @@ struct VibeSettingsView: View {
         webPIN = VibeSettings.webPIN
         keepNote = nil
         webNote = nil
+        setupAutoOn = VibeSettings.setupAuto
+        setupNote = nil
+    }
+
+    private func setSetupAuto(_ on: Bool) {
+        setupAutoOn = on
+        VibeSettings.setupAuto = on
+        let line = on
+            ? "Automatic setup driver on. The app will click safe setup steps for you."
+            : "Automatic setup driver off. The app will not touch Setup Assistant. You set up the Mac yourself and pick options in the chat."
+        setupNote = line
+        UIAccessibility.post(notification: .announcement, argument: line)
     }
 
     // MARK: Keep awake and web remote

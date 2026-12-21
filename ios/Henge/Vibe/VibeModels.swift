@@ -219,6 +219,7 @@ enum AppleModelPlanner {
     - Keep commands simple and local. Do not touch files outside the Henge folder.
     - Commands may prepare the hidden Mac, such as installing tools or writing files in the Henge folder. Do not change app settings or phone settings, and never overwrite the user's model choice, API key, search endpoint, pairing file, Mac password or drop folder choice.
     - Do not turn on VoiceOver, Zoom, or other accessibility features in the Mac unless the user asks for that in the request. They can stop the Mac from being set up.
+    - Never set up macOS Setup Assistant. Do not click, type or run commands to get past its screens. Setup Assistant belongs to the user. If the Mac is at Setup Assistant, stop and tell the user that Setup Assistant is waiting for them.
     - If the request is unclear, make a short plan that checks what is there.
     """
 

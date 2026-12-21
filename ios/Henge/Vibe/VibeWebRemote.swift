@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import Network
@@ -24,9 +25,9 @@ struct WebRemoteState {
 }
 
 /// A small web server for iPad Safari on the same Wi-Fi. It serves one page with the live Mac
-/// picture, the Mac screen text and options as buttons, a few keys and a text box. Every visit
-/// needs the PIN from Settings. The listener binds only to this iPhone's Wi-Fi address, never to
-/// the open internet. Mac sound and Mac VoiceOver speech do not stream to the page.
+/// picture, the Mac screen text and options as buttons, a few keys, a text box, live Mac sound
+/// and the iPad vault. Every visit needs the PIN from Settings. The listener binds only to this
+/// iPhone's Wi-Fi address, never to the open internet.
 final class VibeWebRemote: ObservableObject {
     static let shared = VibeWebRemote()
     static let port: UInt16 = 8765
@@ -41,6 +42,9 @@ final class VibeWebRemote: ObservableObject {
     private var listening = false
     private var idleTimer: Timer?
     private var lastUsed = Date.distantPast
+    // Live Mac sound for one page at a time (1.3.0).
+    private var audioClient: NWConnection?
+    private var audioTimer: DispatchSourceTimer?
 
     private init() {}
 
@@ -115,6 +119,7 @@ final class VibeWebRemote: ObservableObject {
         listening = false
         listener?.cancel()
         listener = nil
+        queue.async { [weak self] in self?.closeAudioClient() }
         DispatchQueue.main.async {
             let wasInUse = self.inUse
             self.running = false
@@ -182,8 +187,11 @@ final class VibeWebRemote: ObservableObject {
     private struct Request {
         let method: String
         let path: String
+        let query: [String: String]
         let headers: [String: String]
-        let body: String
+        let bodyData: Data
+
+        var body: String { String(data: bodyData, encoding: .utf8) ?? "" }
 
         var form: [String: String] {
             var out: [String: String] = [:]
@@ -208,6 +216,18 @@ final class VibeWebRemote: ObservableObject {
         }
     }
 
+    private static func decodeQuery(_ raw: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for pair in raw.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let keyPart = kv.first else { continue }
+            let key = String(keyPart).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? String(keyPart)
+            let value = kv.count > 1 ? String(kv[1]) : ""
+            out[key] = value.removingPercentEncoding ?? value
+        }
+        return out
+    }
+
     private func accept(_ connection: NWConnection) {
         connection.start(queue: queue)
         receive(connection, buffer: Data())
@@ -222,7 +242,7 @@ final class VibeWebRemote: ObservableObject {
                 self.route(request, connection: connection)
                 return
             }
-            if all.count > 200_000 || isComplete || error != nil {
+            if all.count > 4_000_000 || isComplete || error != nil {
                 connection.cancel()
                 return
             }
@@ -247,13 +267,17 @@ final class VibeWebRemote: ObservableObject {
             headers[key] = value
         }
         let length = Int(headers["content-length"] ?? "") ?? 0
+        guard length >= 0, length <= 4_000_000 else { return nil }
         let start = headerEnd.upperBound
         guard data.count - start >= length else { return nil }
         let bodyData = data.subdata(in: start..<(start + length))
-        let body = String(data: bodyData, encoding: .utf8) ?? ""
         var path = target
-        if let query = target.firstIndex(of: "?") { path = String(target[..<query]) }
-        return Request(method: method, path: path, headers: headers, body: body)
+        var query: [String: String] = [:]
+        if let mark = target.firstIndex(of: "?") {
+            path = String(target[..<mark])
+            query = decodeQuery(String(target[target.index(after: mark)...]))
+        }
+        return Request(method: method, path: path, query: query, headers: headers, bodyData: bodyData)
     }
 
     private func respond(_ connection: NWConnection, status: Int, contentType: String, body: Data, extra: [String] = []) {
@@ -262,6 +286,7 @@ final class VibeWebRemote: ObservableObject {
         case 200: reason = "OK"
         case 204: reason = "No Content"
         case 303: reason = "See Other"
+        case 400: reason = "Bad Request"
         case 401: reason = "Unauthorized"
         case 404: reason = "Not Found"
         default: reason = "OK"
@@ -272,6 +297,11 @@ final class VibeWebRemote: ObservableObject {
         var out = Data(head.utf8)
         out.append(body)
         connection.send(content: out, completion: .contentProcessed { _ in connection.cancel() })
+    }
+
+    private func json(_ connection: NWConnection, _ object: [String: Any], status: Int = 200) {
+        let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
+        respond(connection, status: status, contentType: "application/json", body: data)
     }
 
     private func route(_ request: Request, connection: NWConnection) {
@@ -299,7 +329,7 @@ final class VibeWebRemote: ObservableObject {
             return
         }
 
-        // Every visit without the PIN cookie is refused.
+        // Every visit without the PIN cookie is refused, including the vault, the picture and the sound.
         guard authed else {
             if request.path == "/" || request.path == "/index.html" {
                 respond(connection, status: 200, contentType: "text/html; charset=utf-8", body: Data(Self.loginHTML(wrong: false).utf8))
@@ -310,6 +340,16 @@ final class VibeWebRemote: ObservableObject {
         }
 
         noteActivity()
+
+        if request.path == "/audio.ws" {
+            let key = request.headers["sec-websocket-key"] ?? ""
+            guard request.headers["upgrade"]?.lowercased() == "websocket", !key.isEmpty else {
+                respond(connection, status: 400, contentType: "text/plain; charset=utf-8", body: Data("WebSocket upgrade needed.".utf8))
+                return
+            }
+            openAudioSocket(connection, key: key)
+            return
+        }
 
         switch (request.method, request.path) {
         case ("GET", "/"), ("GET", "/index.html"):
@@ -347,19 +387,73 @@ final class VibeWebRemote: ObservableObject {
                 } else if let x, let y {
                     await VibeSession.shared.webRemoteClick(x: x, y: y)
                 }
-                self?.respond(connection, status: 200, contentType: "application/json", body: Data("{\"ok\":true}".utf8))
+                self?.json(connection, ["ok": true])
             }
         case ("POST", "/key"):
             let name = request.form["key"] ?? ""
             Task { [weak self] in
                 await MainActor.run { VibeSession.shared.webRemoteKey(name) }
-                self?.respond(connection, status: 200, contentType: "application/json", body: Data("{\"ok\":true}".utf8))
+                self?.json(connection, ["ok": true])
             }
         case ("POST", "/type"):
             let text = request.form["text"] ?? ""
             Task { [weak self] in
                 await MainActor.run { VibeSession.shared.webRemoteType(text) }
-                self?.respond(connection, status: 200, contentType: "application/json", body: Data("{\"ok\":true}".utf8))
+                self?.json(connection, ["ok": true])
+            }
+        // MARK: iPad vault (1.3.0). Every route here is behind the PIN check above.
+        case ("GET", "/vault.json"):
+            Task { [weak self] in
+                let object = await MainActor.run { VibeVault.shared.json() }
+                self?.json(connection, object)
+            }
+        case ("GET", "/vault/out"):
+            let job = request.query["job"] ?? ""
+            let index = Int(request.query["index"] ?? "") ?? -1
+            Task { [weak self] in
+                let info = await MainActor.run { VibeVault.shared.outFile(job: job, index: index) }
+                guard let self else { return }
+                guard let info else {
+                    self.json(connection, ["ok": false, "error": "missing"], status: 404)
+                    return
+                }
+                self.sendFile(connection, url: info.url, size: info.size)
+            }
+        case ("POST", "/vault/done"):
+            let job = request.query["job"] ?? ""
+            let index = Int(request.query["index"] ?? "") ?? -1
+            let size = Int64(request.query["size"] ?? "") ?? -1
+            let hash = request.query["hash"] ?? ""
+            Task { [weak self] in
+                let ok = await MainActor.run { VibeVault.shared.completeOut(job: job, index: index, size: size, hash: hash) }
+                self?.json(connection, ["ok": ok], status: ok ? 200 : 400)
+            }
+        case ("POST", "/vault/in"):
+            let job = request.query["job"] ?? ""
+            let index = Int(request.query["index"] ?? "") ?? -1
+            let offset = Int64(request.query["offset"] ?? "") ?? -1
+            let chunk = request.bodyData
+            Task { [weak self] in
+                let result = await VibeVault.shared.receiveChunk(job: job, index: index, offset: offset, data: chunk)
+                self?.json(connection, result, status: (result["ok"] as? Bool) == true ? 200 : 400)
+            }
+        case ("POST", "/vault/fail"):
+            let job = request.query["job"] ?? ""
+            let index = Int(request.query["index"] ?? "") ?? -1
+            let why = request.query["why"] ?? "the file is missing"
+            Task { [weak self] in
+                await MainActor.run { VibeVault.shared.failBack(job: job, index: index, why: why) }
+                self?.json(connection, ["ok": true])
+            }
+        case ("POST", "/vault/report"):
+            let body = request.bodyData
+            Task { [weak self] in
+                if let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] {
+                    await MainActor.run { VibeVault.shared.report(json: object) }
+                    self?.json(connection, ["ok": true])
+                } else {
+                    self?.json(connection, ["ok": false], status: 400)
+                }
             }
         default:
             respond(connection, status: 404, contentType: "text/plain; charset=utf-8", body: Data("Not found".utf8))
@@ -374,6 +468,107 @@ final class VibeWebRemote: ObservableObject {
             guard let image = MacPreview.capture(width: width, height: height) else { return nil }
             return UIImage(cgImage: image).jpegData(compressionQuality: 0.6)
         }.value
+    }
+
+    // MARK: Sending a vault file to the page
+
+    private func sendFile(_ connection: NWConnection, url: URL, size: Int64) {
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            json(connection, ["ok": false, "error": "missing"], status: 404)
+            return
+        }
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(size)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] error in
+            guard let self, error == nil else { try? handle.close(); connection.cancel(); return }
+            self.sendNext(connection, handle: handle)
+        })
+    }
+
+    private func sendNext(_ connection: NWConnection, handle: FileHandle) {
+        let chunk = (try? handle.read(upToCount: 262144)) ?? nil
+        guard let chunk, !chunk.isEmpty else {
+            try? handle.close()
+            connection.cancel()
+            return
+        }
+        connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
+            if error != nil {
+                try? handle.close()
+                connection.cancel()
+                return
+            }
+            self?.sendNext(connection, handle: handle)
+        })
+    }
+
+    // MARK: Live Mac sound over a WebSocket (1.3.0)
+
+    private static func webSocketAccept(_ key: String) -> String {
+        let magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        let digest = Insecure.SHA1.hash(data: Data((key + magic).utf8))
+        return Data(digest).base64EncodedString()
+    }
+
+    private func openAudioSocket(_ connection: NWConnection, key: String) {
+        closeAudioClient()
+        let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(Self.webSocketAccept(key))\r\n\r\n"
+        connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
+        audioClient = connection
+        VibeAudioTap.enable(true)
+        let tap = VibeAudioTap()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 0.05, repeating: 0.04, leeway: .milliseconds(5))
+        timer.setEventHandler { [weak self, weak connection] in
+            guard let self, let connection else { return }
+            if let pcm = tap.nextChunk(), !pcm.isEmpty {
+                self.sendWS(connection, payload: pcm, opcode: 0x2)
+            }
+        }
+        audioTimer = timer
+        timer.resume()
+        receiveSocket(connection)
+    }
+
+    /// Reads from the page so a closed tab or Stop is noticed. Frames from the page are ignored.
+    private func receiveSocket(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] _, _, isComplete, error in
+            guard let self else { return }
+            if isComplete || error != nil {
+                if self.audioClient === connection { self.closeAudioClient() }
+                return
+            }
+            self.receiveSocket(connection)
+        }
+    }
+
+    private func closeAudioClient() {
+        audioTimer?.cancel()
+        audioTimer = nil
+        if let client = audioClient {
+            client.cancel()
+            audioClient = nil
+        }
+        VibeAudioTap.enable(false)
+    }
+
+    private func sendWS(_ connection: NWConnection, payload: Data, opcode: UInt8) {
+        var frame = Data()
+        frame.append(0x80 | opcode)
+        let n = payload.count
+        if n < 126 {
+            frame.append(UInt8(n))
+        } else if n <= 65535 {
+            frame.append(126)
+            frame.append(UInt8((n >> 8) & 0xff))
+            frame.append(UInt8(n & 0xff))
+        } else {
+            frame.append(127)
+            for shift in stride(from: 56, through: 0, by: -8) {
+                frame.append(UInt8((UInt64(n) >> UInt64(shift)) & 0xff))
+            }
+        }
+        frame.append(payload)
+        connection.send(content: frame, completion: .contentProcessed { _ in })
     }
 
     // MARK: Pages
@@ -420,7 +615,8 @@ final class VibeWebRemote: ObservableObject {
     body{margin:0;background:#070f1d;color:#f5f7fc;font-family:-apple-system,system-ui,sans-serif;font-size:18px}
     main{max-width:1000px;margin:0 auto;padding:14px}
     h1{font-size:22px;margin:6px 0}
-    h2{font-size:18px;margin:16px 0 4px}
+    h2{font-size:18px;margin:20px 0 4px}
+    h3{font-size:16px;margin:12px 0 4px}
     p{margin:8px 0}
     .status{color:#ff8a94;font-weight:700}
     .note{color:#9fb0cc;font-size:15px;line-height:1.4}
@@ -434,14 +630,29 @@ final class VibeWebRemote: ObservableObject {
     #items button{width:100%;text-align:left;margin:0}
     .kind{display:block;font-size:12px;font-weight:700;color:#9fb0cc;letter-spacing:.04em;text-transform:uppercase}
     input{font:inherit;color:#f5f7fc;background:#0c182c;border:1px solid rgba(255,255,255,.35);border-radius:12px;min-height:54px;padding:8px 12px;min-width:0;flex:1}
-    .box{display:flex;gap:8px;align-items:center;margin:8px 0}
+    .box{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
+    #vaultFile{flex:1 1 100%}
+    #vaultList{list-style:none;padding-left:0;margin:6px 0}
+    #vaultList li{padding:8px 0;border-bottom:1px solid rgba(255,255,255,.15);line-height:1.5}
+    #vaultList button{margin:6px 0 0 0}
     </style></head>
     <body><main>
     <h1>Developer OS remote</h1>
     <p id="status" class="status" role="status" aria-live="polite">Connecting to the iPhone.</p>
-    <p class="note">Mac sound and Mac VoiceOver speech do not play on this page. They play on the iPhone. This page shows the live Mac screen, its text and its options. Use iPad VoiceOver to read the buttons. Tap the picture to click at that place, or tap a button to click that item.</p>
+    <p class="note">Mac sound and Mac VoiceOver speech can now play on this page. Tap Play to hear the Mac on the iPad, and Stop to end it. Sound also plays on the iPhone. This page shows the live Mac screen, its text and its options. Use iPad VoiceOver to read the buttons. Tap the picture to click at that place, or tap a button to click that item.</p>
+
+    <h2>Mac sound on this iPad</h2>
+    <p id="audioState" role="status" aria-live="polite">Mac sound is stopped.</p>
+    <div class="row" role="group" aria-label="Mac sound controls">
+    <button type="button" id="audioPlay" class="primary" aria-label="Play Mac sound on this iPad">Play Mac sound</button>
+    <button type="button" id="audioStop" aria-label="Stop Mac sound on this iPad">Stop</button>
+    </div>
+    <p class="note">With iPad VoiceOver, swipe to Play Mac sound and double tap. Keep this page open. Swipe to Stop and double tap to end it. Mac sound and Mac VoiceOver speech both play here. iPad VoiceOver may talk over the Mac sound; lower or pause iPad VoiceOver speech with the rotor if needed.</p>
+
     <h2>Mac screen</h2>
     <a id="screenWrap" href="#" role="button" aria-label="Live Mac screen. Tap or double tap to click at the place you touch."><img id="screen" alt="Live Mac screen" src="/frame.jpg"></a>
+    <h2>Screen text and options</h2>
+    <div id="items" role="group" aria-label="Screen text and options"></div>
     <h2>Keys</h2>
     <div class="row" role="group" aria-label="Mac keys">
     <button type="button" data-key="esc" aria-label="Escape">Esc</button>
@@ -455,9 +666,15 @@ final class VibeWebRemote: ObservableObject {
     </div>
     <h2>Type into the Mac</h2>
     <div class="box"><input id="typeBox" type="text" inputmode="text" autocomplete="off" autocapitalize="off" autocorrect="off" aria-label="Text to type into the Mac"><button type="button" id="typeBtn" class="primary" aria-label="Type text into the Mac">Type</button></div>
-    <h2>Screen text and options</h2>
-    <div id="items" role="group" aria-label="Screen text and options"></div>
-    <p class="note">This page is on your local Wi-Fi only. The PIN is kept in a cookie on this iPad.</p>
+
+    <h2>iPad vault</h2>
+    <p class="note">The iPad vault keeps files on this iPad instead of the iPhone. Files you move from the iPhone appear here. Each file has a Download button. Safari saves downloads in Files, under Downloads.</p>
+    <p id="vaultFree" role="status">Checking free space on this iPad page.</p>
+    <p class="note" id="vaultMsg" role="status" aria-live="polite"></p>
+    <div class="box"><input id="vaultFile" type="file" multiple aria-label="Choose files on this iPad to upload to the iPad vault"><button type="button" id="vaultUpload" class="primary" aria-label="Upload the chosen files to the iPad vault">Upload to iPad vault</button></div>
+    <h3>Files in the iPad vault</h3>
+    <ol id="vaultList" aria-label="Files in the iPad vault"><li>The iPad vault is empty.</li></ol>
+    <p class="note">This page is on your local Wi-Fi only. The PIN is kept in a cookie on this iPad. Every vault request also needs the PIN.</p>
     </main>
     <script>
     var statusEl=document.getElementById('status');
@@ -515,6 +732,273 @@ final class VibeWebRemote: ObservableObject {
       post('/type','text='+encodeURIComponent(t)).then(function(r){if(r){typeBox.value='';say('Typed into the Mac.');}});
     });
     typeBox.addEventListener('keydown',function(ev){if(ev.key==='Enter'){document.getElementById('typeBtn').click();}});
+
+    // Mac sound on this iPad: real PCM from the Mac over a WebSocket, played with Web Audio.
+    var audioState=document.getElementById('audioState');
+    var audioCtx=null,audioWs=null,audioNext=0;
+    function audioSay(t){audioState.textContent=t;}
+    function stopAudio(quiet){
+      if(audioWs){audioWs.onclose=null;audioWs.onmessage=null;audioWs.onerror=null;try{audioWs.close();}catch(e){}audioWs=null;}
+      if(audioCtx){try{audioCtx.close();}catch(e){}audioCtx=null;}
+      audioNext=0;
+      if(!quiet){audioSay('Mac sound is stopped on this iPad.');}
+    }
+    function playAudio(){
+      stopAudio(true);
+      var AC=window.AudioContext||window.webkitAudioContext;
+      if(!AC){audioSay('This Safari cannot play live sound. Use the iPhone to hear the Mac.');return;}
+      if(location.protocol!=='http:'&&location.protocol!=='https:'){audioSay('Open the web remote by its address to hear live sound.');return;}
+      try{audioCtx=new AC();}catch(e){audioSay('This Safari could not start live sound.');return;}
+      if(audioCtx.state==='suspended'){audioCtx.resume().catch(function(){});}
+      audioWs=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/audio.ws');
+      audioWs.binaryType='arraybuffer';
+      audioWs.onopen=function(){audioSay('Mac sound is on. You should hear the Mac on this iPad. Double tap Stop to end it.');};
+      audioWs.onerror=function(){audioSay('The live sound connection failed. Check that the web remote is on.');};
+      audioWs.onclose=function(){if(audioCtx){audioSay('Mac sound stopped.');}};
+      audioWs.onmessage=function(ev){
+        if(!audioCtx||!ev.data||typeof ev.data==='string'){return;}
+        if(ev.data.byteLength%2!==0){return;}
+        var i16=new Int16Array(ev.data);
+        if(!i16.length){return;}
+        var f32=new Float32Array(i16.length);
+        for(var j=0;j<i16.length;j++){f32[j]=i16[j]/32768;}
+        var buf=audioCtx.createBuffer(1,f32.length,24000);
+        buf.getChannelData(0).set(f32);
+        var src=audioCtx.createBufferSource();
+        src.buffer=buf;
+        src.connect(audioCtx.destination);
+        var t=audioCtx.currentTime;
+        if(audioNext<t+0.03){audioNext=t+0.08;}
+        try{src.start(audioNext);}catch(e){return;}
+        audioNext+=buf.duration;
+      };
+    }
+    document.getElementById('audioPlay').addEventListener('click',playAudio);
+    document.getElementById('audioStop').addEventListener('click',function(){stopAudio(false);});
+
+    // iPad vault: files live on the iPad in IndexedDB. The page lists them, downloads them
+    // with a Download button each, uploads chosen files, and moves files to and from the iPhone.
+    var vaultList=document.getElementById('vaultList');
+    var vaultFree=document.getElementById('vaultFree');
+    var vaultFileInput=document.getElementById('vaultFile');
+    var vaultUploadBtn=document.getElementById('vaultUpload');
+    var vaultMsg=document.getElementById('vaultMsg');
+    var outRunning=false,backRunning=false,vaultTicks=0;
+    function vSay(t){vaultMsg.textContent=t;}
+    function fmtSize(n){
+      if(n>=1073741824){return (n/1073741824).toFixed(2)+' GB';}
+      if(n>=1048576){return (n/1048576).toFixed(1)+' MB';}
+      if(n>=1024){return Math.round(n/1024)+' KB';}
+      return n+' bytes';
+    }
+    function vaultHash(u8){
+      var h=2166136261>>>0;
+      for(var i=0;i<u8.length;i++){h=(h^u8[i])>>>0;h=Math.imul(h,16777619)>>>0;}
+      return ('0000000'+h.toString(16)).slice(-8);
+    }
+    function openDB(){
+      if(window._vdb){return window._vdb;}
+      window._vdb=new Promise(function(res,rej){
+        try{
+          var r=indexedDB.open('developeros-vault',1);
+          r.onupgradeneeded=function(){if(!r.result.objectStoreNames.contains('files')){r.result.createObjectStore('files',{keyPath:'path'});}};
+          r.onsuccess=function(){res(r.result);};
+          r.onerror=function(){rej(r.error);};
+        }catch(e){rej(e);}
+      });
+      return window._vdb;
+    }
+    function vaultAll(){
+      return openDB().then(function(d){
+        return new Promise(function(res,rej){
+          var out=[];var tx=d.transaction('files','readonly');var cur=tx.objectStore('files').openCursor();
+          cur.onsuccess=function(){var c=cur.result;if(c){out.push(c.value);c.continue();}else{res(out);}};
+          cur.onerror=function(){rej(cur.error);};
+        });
+      });
+    }
+    function vaultPut(rec){
+      return openDB().then(function(d){
+        return new Promise(function(res,rej){
+          var tx=d.transaction('files','readwrite');tx.objectStore('files').put(rec);
+          tx.oncomplete=function(){res();};tx.onerror=function(){rej(tx.error);};
+        });
+      });
+    }
+    function vaultDelete(path){
+      return openDB().then(function(d){
+        return new Promise(function(res,rej){
+          var tx=d.transaction('files','readwrite');tx.objectStore('files').delete(path);
+          tx.oncomplete=function(){res();};tx.onerror=function(){rej(tx.error);};
+        });
+      });
+    }
+    function vaultGet(path){
+      return openDB().then(function(d){
+        return new Promise(function(res,rej){
+          var tx=d.transaction('files','readonly');var rq=tx.objectStore('files').get(path);
+          rq.onsuccess=function(){res(rq.result||null);};rq.onerror=function(){rej(rq.error);};
+        });
+      });
+    }
+    function reportVault(){
+      vaultAll().then(function(all){
+        var files=all.map(function(f){return {path:f.path,size:f.size,hash:f.hash,kind:f.kind,name:f.name,date:f.date};});
+        var est=(navigator.storage&&navigator.storage.estimate)?navigator.storage.estimate():Promise.resolve({quota:0,usage:0});
+        return est.then(function(e){
+          var q=e.quota||0,u=e.usage||0;
+          if(q>0){vaultFree.textContent='On this iPad page: about '+fmtSize(Math.max(0,q-u))+' free for the vault.';}
+          return fetch('/vault/report',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({files:files,quota:q,usage:u})});
+        });
+      }).catch(function(){});
+    }
+    function renderVault(all){
+      vaultList.innerHTML='';
+      var sorted=all.slice().sort(function(a,b){return a.path<b.path?-1:(a.path>b.path?1:0);});
+      if(!sorted.length){
+        var empty=document.createElement('li');empty.textContent='The iPad vault is empty.';vaultList.appendChild(empty);return;
+      }
+      sorted.forEach(function(f,idx){
+        var li=document.createElement('li');
+        var txt=document.createElement('span');txt.textContent=(idx+1)+'. '+f.path+', '+fmtSize(f.size)+'. ';
+        var b=document.createElement('button');b.type='button';b.textContent='Download '+f.name;
+        b.setAttribute('aria-label','Download '+f.name+', number '+(idx+1)+'. '+fmtSize(f.size)+'.');
+        b.addEventListener('click',function(){downloadVaultFile(f.path,f.name);});
+        li.appendChild(txt);li.appendChild(b);
+        vaultList.appendChild(li);
+      });
+    }
+    function downloadVaultFile(path,name){
+      vaultGet(path).then(function(rec){
+        if(!rec){vSay('That file is not in the iPad vault.');return;}
+        var url=URL.createObjectURL(rec.blob);
+        var a=document.createElement('a');a.href=url;a.download=name||rec.name||'file';a.style.display='none';
+        document.body.appendChild(a);a.click();
+        setTimeout(function(){URL.revokeObjectURL(url);a.remove();},120000);
+        vSay('Downloading '+name+'. Safari saves it in Files, in Downloads.');
+      }).catch(function(){vSay('The iPad vault could not be read.');});
+    }
+    function refreshVaultView(){
+      vaultAll().then(function(all){
+        renderVault(all);
+        if(navigator.storage&&navigator.storage.estimate){
+          navigator.storage.estimate().then(function(e){
+            if(e&&e.quota){vaultFree.textContent='On this iPad page: about '+fmtSize(Math.max(0,e.quota-(e.usage||0)))+' free for the vault.';}
+          }).catch(function(){});
+        }
+      }).catch(function(){vSay('This Safari cannot open the iPad vault storage.');});
+    }
+    if(navigator.storage&&navigator.storage.persist){navigator.storage.persist().catch(function(){});}
+    vaultUploadBtn.addEventListener('click',function(){
+      var files=vaultFileInput.files;
+      if(!files||!files.length){vSay('Choose files on this iPad first.');return;}
+      var list=[];for(var i=0;i<files.length;i++){list.push(files[i]);}
+      vSay('Uploading '+list.length+' file'+(list.length===1?'':'s')+' to the iPad vault.');
+      list.reduce(function(chain,file){
+        return chain.then(function(){
+          return file.arrayBuffer().then(function(ab){
+            var u8=new Uint8Array(ab);var hash=vaultHash(u8);
+            return vaultAll().then(function(all){
+              var name=file.name||'file';var path='Uploads/'+name;var n=2;
+              var taken={};all.forEach(function(f){taken[f.path]=true;});
+              while(taken[path]){
+                var dot=name.lastIndexOf('.');
+                path='Uploads/'+(dot>0?name.slice(0,dot)+' ('+n+')'+name.slice(dot):name+' ('+n+')');
+                n++;
+              }
+              return vaultPut({path:path,name:name,size:file.size,hash:hash,kind:'upload',date:Date.now(),blob:new Blob([ab],{type:file.type||'application/octet-stream'})});
+            });
+          });
+        });
+      },Promise.resolve()).then(function(){
+        vaultFileInput.value='';
+        refreshVaultView();reportVault();vSay('Uploaded to the iPad vault.');
+      }).catch(function(){vSay('The upload did not finish.');});
+    });
+    function handleOut(list){
+      if(outRunning||!list.length){return;}
+      outRunning=true;
+      var item=list[0];
+      var q='job='+encodeURIComponent(item.job)+'&index='+item.index;
+      fetch('/vault/out?'+q,{cache:'no-store'})
+        .then(function(r){if(r.status===401){location.href='/';return null;}if(!r.ok){throw new Error('missing');}return r.arrayBuffer();})
+        .then(function(ab){
+          if(!ab){return {ok:false};}
+          var u8=new Uint8Array(ab);
+          if(u8.length!==item.size){throw new Error('size');}
+          if(vaultHash(u8)!==String(item.hash).toLowerCase()){throw new Error('check');}
+          var name=item.path.split('/').pop()||'file';
+          var kind=item.path.indexOf('Snapshots/')===0?'snapshot':(item.path.indexOf('Uploads/')===0?'upload':'shared');
+          return vaultPut({path:item.path,name:name,size:item.size,hash:item.hash,kind:kind,date:Date.now(),blob:new Blob([ab],{type:'application/octet-stream'})}).then(function(){
+            return fetch('/vault/done?'+q+'&size='+item.size+'&hash='+encodeURIComponent(item.hash),{method:'POST'});
+          }).then(function(r){if(r.status===401){location.href='/';return null;}return r.json().catch(function(){return null;});});
+        })
+        .then(function(res){
+          if(res&&res.ok){vSay('Stored '+item.path+' in the iPad vault and checked it.');refreshVaultView();reportVault();}
+          else if(res){vSay('The iPad vault did not accept '+item.path+'.');}
+          outRunning=false;
+        })
+        .catch(function(){vSay('The move of '+item.path+' did not finish. Keep this page open and try again.');outRunning=false;});
+    }
+    function handleBack(list){
+      if(backRunning||!list.length){return;}
+      backRunning=true;
+      var item=list[0];
+      var q='job='+encodeURIComponent(item.job)+'&index='+item.index+'&path='+encodeURIComponent(item.path);
+      vaultGet(item.path).then(function(rec){
+        if(!rec){
+          return fetch('/vault/fail?'+q+'&why='+encodeURIComponent('the file is not in the iPad vault'),{method:'POST'}).then(function(){return {stop:true};});
+        }
+        var CH=1048576;
+        function sendChunk(off){
+          if(off>=rec.blob.size){return Promise.resolve({done:false});}
+          var end=Math.min(off+CH,rec.blob.size);
+          return rec.blob.slice(off,end).arrayBuffer().then(function(ab){
+            return fetch('/vault/in?'+q+'&offset='+off,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:ab}).then(function(r){
+              if(r.status===401){location.href='/';throw new Error('pin');}
+              return r.json();
+            }).then(function(res){
+              if(!res||res.ok!==true){throw new Error((res&&res.error)||'copy');}
+              if(res.done===true){return {done:true};}
+              return sendChunk(end);
+            });
+          });
+        }
+        return sendChunk(0).then(function(res){
+          if(res&&res.done===true){
+            return vaultDelete(item.path).then(function(){
+              refreshVaultView();reportVault();
+              vSay('Sent '+item.path+' back to the iPhone and removed the iPad copy.');
+              return {ok:true};
+            });
+          }
+          return {ok:true};
+        });
+      }).then(function(res){
+        if(res&&res.stop){backRunning=false;}
+        else{backRunning=false;}
+        refreshVaultView();
+      }).catch(function(err){
+        vSay('Bringing '+item.path+' back did not finish. '+(err&&err.message?err.message:''));
+        backRunning=false;
+      });
+    }
+    function vaultTick(){
+      fetch('/vault.json',{cache:'no-store'})
+        .then(function(r){if(r.status===401){location.href='/';return null;}return r.json();})
+        .then(function(v){
+          if(!v){return;}
+          handleOut(v.out||[]);
+          handleBack(v.back||[]);
+          vaultTicks++;
+          if(vaultTicks%3===0){reportVault();}
+        })
+        .catch(function(){});
+    }
+    refreshVaultView();
+    reportVault();
+    vaultTick();
+    setInterval(vaultTick,1200);
     </script></body></html>
     """#
 }

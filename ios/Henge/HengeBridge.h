@@ -4,3 +4,4 @@
 #include "Native/HuskRPPairing.h"
 #include "share.h"
 #include "hvsparse.h"
+#include "audio_mac.h"
