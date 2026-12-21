@@ -25,8 +25,9 @@ jobs:
           printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/disk1 100000000 1000 52428800 3%% /"\n' > $d/bin/df
           printf '#!/bin/sh\necho 200\n' > $d/bin/curl
           chmod +x $d/bin/df $d/bin/curl
-          PATH=$d/bin:$PATH sh tools/vibe-xcode-ios.sh check | grep -q 'SPACE_OK=yes'
-          PATH=$d/bin:$PATH sh tools/vibe-xcode-ios.sh check | grep -q 'DOWNLOAD_OK=yes'
+          PATH=$d/bin:$PATH sh tools/vibe-xcode-ios.sh check > $d/ok.txt
+          grep -q 'SPACE_OK=yes' $d/ok.txt
+          grep -q 'DOWNLOAD_OK=yes' $d/ok.txt
           printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/disk1 100000000 1000 1048576 99%% /"\n' > $d/bin/df; chmod +x $d/bin/df
           if PATH=$d/bin:$PATH sh tools/vibe-xcode-ios.sh check > $d/out.txt; then echo 'low space should fail'; exit 1; fi
           grep -q 'SPACE_OK=no' $d/out.txt
