@@ -10,6 +10,8 @@ on:
       - 'host/share.c'
       - 'host/share.h'
       - 'ios/Henge/Vibe/**'
+      - 'ios/Henge/Native/VibeLlama.*'
+      - 'ios/project.yml'
 
 jobs:
   preflight:

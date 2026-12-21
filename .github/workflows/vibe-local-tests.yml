@@ -1,0 +1,41 @@
+name: Local model tests
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/vibe-local-tests.yml'
+      - 'ios/Henge/Vibe/VibeLocalBrain.swift'
+      - 'ios/Henge/Vibe/VibeLocalModelCatalog.swift'
+      - 'ios/Henge/Vibe/VibeLocalModelRunner.swift'
+      - 'ios/Henge/Native/VibeLlama.c'
+      - 'ios/Henge/Native/VibeLlama.h'
+      - 'tests/vibe_local_brain_mock.swift'
+      - 'tools/vibe-agent.m'
+
+jobs:
+  mock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mock local model brain end to end and no cloud check
+        run: |
+          set -euxo pipefail
+          mkdir -p /tmp/vibemock
+          cp ios/Henge/Vibe/VibeLocalModelCatalog.swift ios/Henge/Vibe/VibeLocalBrain.swift /tmp/vibemock/
+          cp tests/vibe_local_brain_mock.swift /tmp/vibemock/main.swift
+          swiftc -o /tmp/vibemock/test /tmp/vibemock/*.swift
+          /tmp/vibemock/test
+      - name: Check native local model wrapper has no network code
+        run: |
+          set -euxo pipefail
+          ! grep -Eq 'URLSession|https?://|socket\(|connect\(' ios/Henge/Native/VibeLlama.c
+          grep -q 'LLAMA_LOAD_MODE_MMAP' ios/Henge/Native/VibeLlama.c
+          echo "llama wrapper: memory mapped, no network"
+      - name: Check guest helper has no cloud model path
+        run: |
+          set -euxo pipefail
+          ! grep -Eq 'postModel|httpsPost|chat/completions|apiKey|endpoint' tools/vibe-agent.m
+          echo "guest helper: no cloud model path"

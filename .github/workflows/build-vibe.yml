@@ -69,6 +69,25 @@ jobs:
         working-directory: Husk
         run: bash scripts/build_rppairing_ios.sh
 
+      - name: Cache llama.cpp for iOS
+        uses: actions/cache@v4
+        with:
+          path: llama.cpp/build-apple/llama.xcframework
+          key: llama-ios-b13551-v1
+
+      - name: Build llama.cpp for iOS (on-device local model)
+        run: |
+          set -euxo pipefail
+          if [ ! -d llama.cpp/build-apple/llama.xcframework ]; then
+            rm -rf llama.cpp
+            git clone --depth 1 --branch b13551 https://github.com/ggml-org/llama.cpp llama.cpp
+            (cd llama.cpp && ./build-xcframework.sh ios-device)
+          fi
+          test -d llama.cpp/build-apple/llama.xcframework
+          mkdir -p Henge/ios/deps
+          rm -rf Henge/ios/deps/llama.xcframework
+          cp -R llama.cpp/build-apple/llama.xcframework Henge/ios/deps/llama.xcframework
+
       - name: Copy prebuilt deps into Developer OS
         working-directory: Henge
         run: zsh ios/scripts/fetch_deps.sh
