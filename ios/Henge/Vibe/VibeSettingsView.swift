@@ -558,8 +558,15 @@ struct VibeSettingsView: View {
 
     private var jitSection: some View {
         Section {
-            LabeledContent("JIT", value: session.jitReady ? "On" : "Off")
-                .accessibilityLabel("JIT status: \(session.jitReady ? "on" : "off")")
+            LabeledContent("JIT", value: session.jitReady ? "On" : (jit.starting ? "Starting" : "Off"))
+                .accessibilityLabel("JIT status: \(session.jitReady ? "on" : (jit.starting ? "starting" : "off"))")
+            if jit.starting || jit.busy, let line = jit.status {
+                Text(line)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Desk.accentLight)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(line)
+            }
             Button("Set up JIT") { jit.showSetup = true }
                 .font(.body.weight(.semibold))
                 .foregroundStyle(Desk.accentLight)
@@ -594,7 +601,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "1.6.0")
+            LabeledContent("Version", value: "1.7.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)

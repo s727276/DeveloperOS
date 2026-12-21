@@ -24,6 +24,10 @@ struct WebRemoteState {
     let voiceOverOn: Bool
     let armed: [String]
     let voiceOverKeyOn: Bool
+    /// 1.7.0: the Agent switch, whether the agent is working, and the last answer.
+    let agentOn: Bool
+    let agentBusy: Bool
+    let lastAnswer: String
 }
 
 /// A small web server for iPad Safari on the same Wi-Fi. It serves one page with the live Mac
@@ -379,6 +383,9 @@ final class VibeWebRemote: ObservableObject {
                     "returnLineBreak": VibeSettings.returnSendsLineBreak,
                     "armed": state.armed,
                     "voiceOverKey": state.voiceOverKeyOn,
+                    "agentOn": state.agentOn,
+                    "agentBusy": state.agentBusy,
+                    "lastAnswer": state.lastAnswer,
                     "items": state.items.map { item -> [String: Any] in
                         ["i": item.id, "label": item.label, "spoken": item.spoken, "kind": item.kind]
                     }
@@ -399,13 +406,26 @@ final class VibeWebRemote: ObservableObject {
             let index = form["index"].flatMap { Int($0) }
             let x = form["x"].flatMap { Double($0) }
             let y = form["y"].flatMap { Double($0) }
+            let right = (form["right"] ?? "") == "1"
             Task { [weak self] in
                 var result: [String: Any] = ["ok": false, "error": "That click had no place on the Mac screen."]
                 if let index {
                     result = await VibeSession.shared.webRemoteClick(index: index)
                 } else if let x, let y {
-                    result = await VibeSession.shared.webRemoteClick(x: x, y: y)
+                    result = await VibeSession.shared.webRemoteClick(x: x, y: y, right: right)
                 }
+                self?.json(connection, result, status: (result["ok"] as? Bool) == true ? 200 : 400)
+            }
+        // MARK: Agent on the page (1.7.0). Behind the same PIN check as every route above.
+        case ("POST", "/agent"):
+            let text = request.form["text"] ?? ""
+            Task { [weak self] in
+                let result = await MainActor.run { VibeSession.shared.webRemoteAgentAsk(text) }
+                self?.json(connection, result, status: (result["ok"] as? Bool) == true ? 200 : 400)
+            }
+        case ("POST", "/stop"):
+            Task { [weak self] in
+                let result = await MainActor.run { VibeSession.shared.webRemoteStopAgent() }
                 self?.json(connection, result, status: (result["ok"] as? Bool) == true ? 200 : 400)
             }
         case ("POST", "/key"):
@@ -685,8 +705,11 @@ final class VibeWebRemote: ObservableObject {
     .status{color:#ff8a94;font-weight:700}
     .lost{color:#ffcf5c;font-weight:700;min-height:0}
     .note{color:#9fb0cc;font-size:15px;line-height:1.4}
-    #screenWrap{display:block;background:#000;border:1px solid rgba(255,255,255,.3);border-radius:14px;overflow:hidden}
-    #screen{display:block;width:100%;height:auto;min-height:140px;background:#000;touch-action:manipulation}
+    #screenWrap{display:block;background:#000;border:1px solid rgba(255,255,255,.3);border-radius:14px;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none}
+    #screenWrap.live{border-color:#ff5662;box-shadow:0 0 0 3px rgba(255,86,98,.45)}
+    #screen{display:block;width:100%;height:auto;min-height:140px;background:#000;pointer-events:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none}
+    #screenState{font-weight:700;color:#f5f7fc}
+    #agentSwitch{font-weight:700;color:#ffd479}
     button{font:inherit;font-weight:700;color:#fff;background:#142742;border:1px solid rgba(255,255,255,.3);border-radius:12px;min-height:54px;padding:10px 14px;margin:4px;cursor:pointer}
     button:active{background:#a31426}
     button.primary{background:#a31426}
@@ -710,17 +733,17 @@ final class VibeWebRemote: ObservableObject {
     <h1>Developer OS remote</h1>
     <p id="status" class="status" role="status" aria-live="assertive">Connecting to the iPhone.</p>
     <p id="lost" class="lost" role="alert"></p>
-    <p class="note">This page is the full Mac remote. Use the trackpad, the Mac VoiceOver key, the keys, the text box and the Mac screen buttons. Mac sound and Mac VoiceOver speech play here when you tap Play Mac sound. Sound also plays on the iPhone.</p>
+    <p class="note">This page is the full Mac remote. The live Mac screen picture is also a trackpad. Use the trackpad or the picture, the Mac VoiceOver key, the keys and function keys, the text box, the agent box and the Mac screen buttons. Mac sound and Mac VoiceOver speech play here when you tap Play Mac sound. Sound also plays on the iPhone.</p>
 
     <h2>Mac VoiceOver key</h2>
     <button type="button" id="voKeyBtn" aria-pressed="false" aria-label="Mac VoiceOver key, off. Double tap to turn it on.">Mac VoiceOver key, off</button>
     <p id="voState" role="status" aria-live="assertive">Mac VoiceOver key off. Trackpad gestures do not hold Control and Option.</p>
-    <p class="note">When the Mac VoiceOver key is on, Control and Option stay held down in the Mac. One finger move on the trackpad reads, swipes left and right move between items, swipes up and down choose a setting, and a double tap activates. Turn it on and off here as often as you need; the phone's Mac VoiceOver key shows the same state.</p>
+    <p class="note">When the Mac VoiceOver key is on, Control and Option stay held down in the Mac. One finger move on the trackpad or on the Mac screen picture reads, swipes left and right move between items, swipes up and down choose a setting, and a double tap activates. Turn it on and off here as often as you need; the phone's Mac VoiceOver key shows the same state.</p>
 
     <h2>Mac trackpad</h2>
     <div id="pad" role="application" aria-roledescription="trackpad" aria-label="Mac trackpad. One finger moves the pointer. Tap clicks. Two-finger tap right-clicks. Two-finger drag scrolls. Press and hold then move drags.">Mac trackpad.<br>One finger move: move the pointer.<br>Tap: click.<br>Two-finger tap: right click.<br>Two-finger drag: scroll.<br>Press and hold, then move: drag.<br>Double tap, then move: drag. Tap once to let go.</div>
     <p id="padState" role="status" aria-live="polite">Ready.</p>
-    <p class="note">Gestures on the trackpad: one finger move moves the Mac pointer. Tap once to click. Two-finger tap is a right click. Two-finger drag scrolls. Press and hold, then move, drags. Double tap, then move, drags; tap once to let go. With iPad VoiceOver off, the trackpad area receives these touches directly. With iPad VoiceOver on, Safari uses one-finger and two-finger swipes for VoiceOver itself, so use the VoiceOver pad controls below and the screen text buttons; those work with VoiceOver on and off.</p>
+    <p class="note">Gestures on the trackpad: one finger move moves the Mac pointer. Tap once to click. Two-finger tap is a right click. Two-finger drag scrolls. Press and hold, then move, drags. Double tap, then move, drags; tap once to let go. The Mac screen picture below works as a trackpad too: drag on the picture to move the pointer, tap the picture to click at that point, two-finger tap the picture to right-click there, and two-finger drag the picture to scroll. With the Mac VoiceOver key on, the trackpad and the picture drive Mac VoiceOver. With iPad VoiceOver off, the trackpad area and the picture receive these touches directly. With iPad VoiceOver on, Safari uses one-finger and two-finger swipes for VoiceOver itself, so use the VoiceOver pad controls below, the screen text buttons, the agent buttons and the other buttons; those work with VoiceOver on and off.</p>
     <h3>VoiceOver pad controls</h3>
     <div class="row" role="group" aria-label="VoiceOver pad controls">
     <button type="button" data-pad="left" aria-label="Move the Mac pointer left">Pointer left</button>
@@ -734,9 +757,10 @@ final class VibeWebRemote: ObservableObject {
     </div>
 
     <h2>Typing and keys</h2>
-    <p class="note">Use the iPad keyboard in the text box, then double tap Type or Return. The text goes to the Mac and the text box clears after it. Esc, Tab, Delete and the arrows are buttons below. For a shortcut, double tap a modifier key first (Command, Option, Control or Shift). It turns on, the next key or typed text sends with it, then it turns off. For example, double tap Command, then double tap Tab to send Command with Tab.</p>
+    <p class="note">Use the iPad keyboard in the text box, then double tap Type or Return. The text goes to the Mac and the text box clears after it. Esc, Tab, Delete, the arrows and the function keys F1 to F12 are buttons below. For a shortcut, double tap a modifier key first (Command, Option, Control or Shift). It turns on and says its state, the next key, function key or typed text sends with it, then it turns off. For example, double tap Control, then double tap F2 to send Control and F2.</p>
     <p class="note" id="typeNote" role="status">Type sends your text into the Mac, then presses Return once. Return does the same. The text box clears after each.</p>
     <div class="box"><input id="typeBox" type="text" inputmode="text" autocomplete="off" autocapitalize="off" autocorrect="off" aria-label="Text to type into the Mac"><button type="button" id="typeBtn" class="primary" aria-label="Type. Types your text, then presses Return in the Mac.">Type</button><button type="button" id="returnTypeBtn" aria-label="Return. Types your text, then presses Return in the Mac.">Return</button></div>
+    <h3>Modifier keys</h3>
     <div class="row" role="group" aria-label="Modifier keys">
     <button type="button" data-mod="command" data-label="Command" aria-pressed="false" aria-label="Command, off. Double tap to arm it for the next key.">Command off</button>
     <button type="button" data-mod="option" data-label="Option" aria-pressed="false" aria-label="Option, off. Double tap to arm it for the next key.">Option off</button>
@@ -756,9 +780,38 @@ final class VibeWebRemote: ObservableObject {
     <button type="button" data-key="down" aria-label="Down arrow">↓</button>
     <button type="button" data-key="right" aria-label="Right arrow">→</button>
     </div>
+    <h3>Function keys</h3>
+    <div class="row" role="group" aria-label="Function keys">
+    <button type="button" data-key="f1" aria-label="F1">F1</button>
+    <button type="button" data-key="f2" aria-label="F2">F2</button>
+    <button type="button" data-key="f3" aria-label="F3">F3</button>
+    <button type="button" data-key="f4" aria-label="F4">F4</button>
+    <button type="button" data-key="f5" aria-label="F5">F5</button>
+    <button type="button" data-key="f6" aria-label="F6">F6</button>
+    <button type="button" data-key="f7" aria-label="F7">F7</button>
+    <button type="button" data-key="f8" aria-label="F8">F8</button>
+    <button type="button" data-key="f9" aria-label="F9">F9</button>
+    <button type="button" data-key="f10" aria-label="F10">F10</button>
+    <button type="button" data-key="f11" aria-label="F11">F11</button>
+    <button type="button" data-key="f12" aria-label="F12">F12</button>
+    </div>
 
-    <h2>Mac screen</h2>
-    <a id="screenWrap" href="#" role="button" aria-label="Live Mac screen. Tap or double tap to click at the place you touch."><img id="screen" alt="Live Mac screen" src="/frame.jpg"></a>
+    <h2>Mac screen trackpad</h2>
+    <p class="note">The live Mac screen picture below is also a trackpad. Drag on the picture to move the Mac pointer as a trackpad move. Tap the picture to click at that point. Two-finger tap the picture to right-click there. Two-finger drag the picture to scroll. With the Mac VoiceOver key on, the same touches on the picture drive Mac VoiceOver, like an iPad screen: one finger reads, swipes move, double tap activates. Press and hold the picture, then move, to drag.</p>
+    <a id="screenWrap" href="#" role="button" aria-roledescription="trackpad" aria-label="Live Mac screen trackpad. The Mac screen picture is a trackpad. Drag to move the Mac pointer. Tap to click at that point. Two-finger tap to right-click there. Two-finger drag to scroll. With the Mac VoiceOver key on, one finger reads, swipes move and double tap activates."><img id="screen" alt="Live Mac screen, also a trackpad" src="/frame.jpg" draggable="false"></a>
+    <p id="screenState" role="status" aria-live="polite">Ready.</p>
+
+    <h2>Agent</h2>
+    <p id="agentSwitch" role="status" class="note">Checking the Agent switch.</p>
+    <p class="note">Ask the agent to do something in the Mac. With Agent on, the request goes to the same agent as the iPhone chat, and the answer appears here and in the iPhone chat. With Agent off, the agent will not touch the Mac. You control it. The Agent switch is in Settings on the iPhone.</p>
+    <div class="box"><input id="agentBox" type="text" autocomplete="off" autocapitalize="sentences" aria-label="Ask the agent to do something in the Mac"><button type="button" id="agentSendBtn" class="primary" aria-label="Send. Sends your request to the agent.">Send</button></div>
+    <div class="row" role="group" aria-label="Agent controls">
+    <button type="button" id="agentReadBtn" aria-label="Read last answer from the agent">Read last answer</button>
+    <button type="button" id="agentStopBtn" aria-label="Stop the agent's running job">Stop</button>
+    </div>
+    <p id="agentState" role="status" aria-live="assertive"></p>
+    <p id="agentAnswer" class="note" aria-label="Last agent answer"></p>
+
     <h2>Screen text and options</h2>
     <div id="items" role="group" aria-label="Screen text and options"></div>
 
@@ -793,6 +846,14 @@ final class VibeWebRemote: ObservableObject {
     var voKeyBtn=document.getElementById('voKeyBtn');
     var typeNoteEl=document.getElementById('typeNote');
     var typeBtnEl=document.getElementById('typeBtn');
+    var screenStateEl=document.getElementById('screenState');
+    var agentSwitchEl=document.getElementById('agentSwitch');
+    var agentBox=document.getElementById('agentBox');
+    var agentSendBtn=document.getElementById('agentSendBtn');
+    var agentReadBtn=document.getElementById('agentReadBtn');
+    var agentStopBtn=document.getElementById('agentStopBtn');
+    var agentStateEl=document.getElementById('agentState');
+    var agentAnswerEl=document.getElementById('agentAnswer');
     var typeLineShown=null;
     function showTypeLine(on){
       if(!on){
@@ -827,15 +888,16 @@ final class VibeWebRemote: ObservableObject {
         .catch(function(){networkFail();return null;});
     }
 
-    // Mac screen picture and buttons.
+    // Mac screen picture and buttons. Keyboard and iPad VoiceOver activation of the picture
+    // (a click event with no touch) clicks at that point; real touches use the picture trackpad below.
     function clickAt(ev){
       var rect=img.getBoundingClientRect();
       var x=(ev.clientX-rect.left)/rect.width;
       var y=(ev.clientY-rect.top)/rect.height;
       if(!(x>0&&x<1&&y>0&&y<1)){x=0.5;y=0.5;}
       post('/click','x='+x.toFixed(4)+'&y='+y.toFixed(4)).then(function(res){
-        if(res&&res.ok){say('Clicked at '+Math.round(x*100)+' percent across and '+Math.round(y*100)+' percent down.');}
-        else if(res){say(res.error||'The click did nothing on the Mac.');}
+        if(res&&res.ok){scrSay('Clicked at '+Math.round(x*100)+' percent across and '+Math.round(y*100)+' percent down.');}
+        else if(res){scrSay(res.error||'The click did nothing on the Mac.');}
       });
     }
     wrap.addEventListener('click',function(ev){ev.preventDefault();clickAt(ev);});
@@ -1064,6 +1126,176 @@ final class VibeWebRemote: ObservableObject {
     pad.addEventListener('touchend',padEnd,{passive:false});
     pad.addEventListener('touchcancel',padEnd,{passive:false});
 
+    // Mac screen picture trackpad (1.7.0). With the Mac VoiceOver key off, a drag on the picture
+    // moves the Mac pointer, a tap clicks at that point, a two-finger tap right-clicks there,
+    // a two-finger drag scrolls and press-and-hold then move drags. With the Mac VoiceOver key on,
+    // raw fingers go to the Mac's Magic Trackpad device like the big trackpad, so the picture
+    // works like an iPad screen: one finger reads, swipes move, double tap activates.
+    var scrFingers={},scrLast={},scrFree=[1,2,3,4,5];
+    var scrMost=0,scrTravel=0,scrStart=0,scrHolding=false,scrRaw=false,scrStartPt=null;
+    var scrHoldTimer=null,scrMoveAcc=[0,0],scrMoveTimer=null,scrScrollAcc=[0,0],scrScrollTimer=null;
+    var scrErrorShown=false;
+    function scrSay(t){if(screenStateEl){screenStateEl.textContent=t;}say(t);}
+    function scrFailed(msg){if(!scrErrorShown){scrErrorShown=true;scrSay(msg);}}
+    function scrPoint(clientX,clientY){
+      var rect=img.getBoundingClientRect();
+      var w=Math.max(rect.width,1),h=Math.max(rect.height,1);
+      return [Math.max(0,Math.min(1,(clientX-rect.left)/w)),Math.max(0,Math.min(1,(clientY-rect.top)/h))];
+    }
+    function scrSensor(clientX,clientY){
+      var rect=img.getBoundingClientRect();
+      var w=Math.max(rect.width,1),h=Math.max(rect.height,1);
+      var scale=Math.min(SENSOR_W/w,SENSOR_H/h);
+      var x=(clientX-rect.left-w/2)*scale+SENSOR_W/2;
+      var y=(clientY-rect.top-h/2)*scale+SENSOR_H/2;
+      return [Math.round(Math.max(0,Math.min(SENSOR_W,x))),Math.round(Math.max(0,Math.min(SENSOR_H,y)))];
+    }
+    function scrCancelHold(){if(scrHoldTimer){clearTimeout(scrHoldTimer);scrHoldTimer=null;}}
+    function scrPointerMove(dx,dy){
+      scrMoveAcc[0]+=dx;scrMoveAcc[1]+=dy;
+      if(!scrMoveTimer){scrMoveTimer=setTimeout(scrFlushMove,30);}
+    }
+    function scrFlushMove(){
+      scrMoveTimer=null;
+      var dx=Math.max(-190,Math.min(190,Math.round(scrMoveAcc[0])));
+      var dy=Math.max(-190,Math.min(190,Math.round(scrMoveAcc[1])));
+      scrMoveAcc=[0,0];
+      if(dx===0&&dy===0){return;}
+      post('/pointer','action=move&dx='+dx+'&dy='+dy+'&button=0').then(function(res){
+        if(res&&res.ok){scrErrorShown=false;}
+        else if(res){scrFailed(res.error||'The pointer move did not reach the Mac.');}
+      });
+    }
+    function scrScroll(dx,dy){
+      scrScrollAcc[0]+=dx;scrScrollAcc[1]+=dy;
+      if(!scrScrollTimer){scrScrollTimer=setTimeout(scrFlushScroll,30);}
+    }
+    function scrFlushScroll(){
+      scrScrollTimer=null;
+      var dx=Math.max(-40,Math.min(40,Math.round(scrScrollAcc[0])));
+      var dy=Math.max(-40,Math.min(40,Math.round(scrScrollAcc[1])));
+      scrScrollAcc=[0,0];
+      if(dx===0&&dy===0){return;}
+      post('/pointer','action=scroll&dx='+dx+'&dy='+dy+'&button=0').then(function(res){
+        if(res&&res.ok){scrErrorShown=false;}
+        else if(res){scrFailed(res.error||'The scroll did not reach the Mac.');}
+      });
+    }
+    function scrRelease(id){
+      if(scrFree.indexOf(id)<0){scrFree.push(id);scrFree.sort(function(a,b){return a-b;});}
+    }
+    function scrEnd(ev){
+      ev.preventDefault();
+      if(scrRaw){
+        var lifted=0;
+        for(var i=0;i<ev.changedTouches.length;i++){
+          var t=ev.changedTouches[i];var id=scrFingers[t.identifier];
+          if(id===undefined){continue;}
+          padQueue(id,2,0,0,false);
+          delete scrFingers[t.identifier];delete scrLast[t.identifier];
+          scrRelease(id);lifted++;
+        }
+        if(lifted&&Object.keys(scrFingers).length===0){scrRaw=false;wrap.classList.remove('live');}
+        return;
+      }
+      for(var j=0;j<ev.changedTouches.length;j++){
+        var u=ev.changedTouches[j];
+        delete scrFingers[u.identifier];delete scrLast[u.identifier];
+      }
+      if(Object.keys(scrFingers).length>0){return;}
+      wrap.classList.remove('live');
+      scrCancelHold();
+      var now=performance.now();
+      var quick=(now-scrStart)<300;
+      var still=scrTravel<16;
+      var pt=scrStartPt||[0.5,0.5];
+      if(scrHolding){
+        scrHolding=false;post('/pointer','action=up&button=0');scrSay('Let go in the Mac.');
+      } else if(quick&&still){
+        if(scrMost===1){
+          post('/click','x='+pt[0].toFixed(4)+'&y='+pt[1].toFixed(4)).then(function(res){
+            if(res&&res.ok){scrSay('Clicked at '+Math.round(pt[0]*100)+' percent across and '+Math.round(pt[1]*100)+' percent down.');}
+            else if(res){scrFailed(res.error||'The click did nothing on the Mac.');}
+          });
+        } else if(scrMost===2){
+          post('/click','x='+pt[0].toFixed(4)+'&y='+pt[1].toFixed(4)+'&right=1').then(function(res){
+            if(res&&res.ok){scrSay('Right-clicked at '+Math.round(pt[0]*100)+' percent across and '+Math.round(pt[1]*100)+' percent down.');}
+            else if(res){scrFailed(res.error||'The right click did nothing on the Mac.');}
+          });
+        }
+      }
+      scrMost=0;scrTravel=0;scrStartPt=null;
+    }
+    wrap.addEventListener('touchstart',function(ev){
+      ev.preventDefault();
+      if(Object.keys(scrFingers).length===0&&Object.keys(scrLast).length===0){
+        scrStart=performance.now();scrTravel=0;scrMost=0;scrErrorShown=false;
+        scrStartPt=scrPoint(ev.changedTouches[0].clientX,ev.changedTouches[0].clientY);
+        scrRaw=(voShown===true);
+        scrMoveAcc=[0,0];scrScrollAcc=[0,0];
+      }
+      if(scrRaw){
+        for(var i=0;i<ev.changedTouches.length;i++){
+          var t=ev.changedTouches[i];
+          if(scrFingers[t.identifier]!==undefined||!scrFree.length){continue;}
+          var id=scrFree.shift();scrFingers[t.identifier]=id;scrLast[t.identifier]=[t.clientX,t.clientY];
+          var p=scrSensor(t.clientX,t.clientY);
+          padQueue(id,0,p[0],p[1],false);
+        }
+        scrMost=Math.max(scrMost,Object.keys(scrFingers).length);
+        wrap.classList.add('live');
+        return;
+      }
+      for(var j=0;j<ev.changedTouches.length;j++){
+        var u=ev.changedTouches[j];
+        scrFingers[u.identifier]=true;scrLast[u.identifier]=[u.clientX,u.clientY];
+      }
+      var count=Object.keys(scrFingers).length;
+      scrMost=Math.max(scrMost,count);
+      wrap.classList.add('live');
+      if(count>=2){
+        scrCancelHold();
+        if(scrHolding){scrHolding=false;post('/pointer','action=up&button=0');}
+      } else if(count===1){
+        scrCancelHold();
+        scrHoldTimer=setTimeout(function(){
+          scrHoldTimer=null;
+          if(Object.keys(scrFingers).length===1&&scrTravel<8&&!scrRaw){
+            scrHolding=true;
+            post('/pointer','action=down&button=0');
+            scrSay('Dragging. Move one finger, then lift to let go.');
+          }
+        },420);
+      }
+    },{passive:false});
+    wrap.addEventListener('touchmove',function(ev){
+      ev.preventDefault();
+      for(var i=0;i<ev.changedTouches.length;i++){
+        var t=ev.changedTouches[i];
+        if(scrRaw){
+          var id=scrFingers[t.identifier];
+          if(id===undefined){continue;}
+          var prev=scrLast[t.identifier];
+          if(prev){scrTravel+=Math.abs(t.clientX-prev[0])+Math.abs(t.clientY-prev[1]);}
+          scrLast[t.identifier]=[t.clientX,t.clientY];
+          var p=scrSensor(t.clientX,t.clientY);
+          padQueue(id,1,p[0],p[1],true);
+          continue;
+        }
+        if(scrFingers[t.identifier]===undefined){continue;}
+        var old=scrLast[t.identifier];
+        if(!old){scrLast[t.identifier]=[t.clientX,t.clientY];continue;}
+        var dx=t.clientX-old[0],dy=t.clientY-old[1];
+        scrLast[t.identifier]=[t.clientX,t.clientY];
+        scrTravel+=Math.abs(dx)+Math.abs(dy);
+        if(Object.keys(scrFingers).length>=2){scrScroll(dx*0.1,dy*0.1);}
+        else{scrPointerMove(dx*1.6,dy*1.6);}
+      }
+      if(scrTravel>=8){scrCancelHold();}
+    },{passive:false});
+    wrap.addEventListener('touchend',scrEnd,{passive:false});
+    wrap.addEventListener('touchcancel',scrEnd,{passive:false});
+
     // VoiceOver pad controls and pointer buttons (reliable with iPad VoiceOver on and off).
     function pointerAction(action,dx,dy,button,okLine){
       return post('/pointer','action='+action+'&dx='+dx+'&dy='+dy+'&button='+button).then(function(res){
@@ -1086,6 +1318,45 @@ final class VibeWebRemote: ObservableObject {
       });
     });
 
+    // Agent on the page (1.7.0): the same agent path as the iPhone chat. With Agent off it says
+    // so and does nothing to the Mac.
+    var lastAnswerShown='',answerHeard='',agentOnShown=null,agentBusyShown=false;
+    function agentSay(t){if(agentStateEl){agentStateEl.textContent=t;}say(t);}
+    function showAgentSwitch(on,busy){
+      agentOnShown=on;agentBusyShown=busy;
+      if(!agentSwitchEl){return;}
+      if(!on){agentSwitchEl.textContent='Agent off. The agent will not touch the Mac. You control it.';}
+      else{agentSwitchEl.textContent=busy?'Agent on. The agent is working.':'Agent on. The agent can work on the Mac.';}
+    }
+    function sendAgent(){
+      var t=agentBox.value;
+      if(!t||!t.trim()){agentSay('Type a request for the agent first.');return;}
+      post('/agent','text='+encodeURIComponent(t)).then(function(res){
+        if(res&&res.ok){
+          agentBox.value='';
+          if(res.agentOn===false){
+            showAgentSwitch(false,false);
+            agentSay(res.line||'Agent off. The agent will not touch the Mac. You control it.');
+          } else {
+            showAgentSwitch(true,true);
+            agentSay(res.line||'Sent to the agent. The answer appears here and in the iPhone chat.');
+          }
+        } else if(res){agentSay(res.error||'The request did not reach the agent.');}
+      });
+    }
+    if(agentSendBtn){agentSendBtn.addEventListener('click',sendAgent);}
+    if(agentBox){agentBox.addEventListener('keydown',function(ev){if(ev.key==='Enter'){sendAgent();}});}
+    if(agentReadBtn){agentReadBtn.addEventListener('click',function(){
+      if(lastAnswerShown){if(agentAnswerEl){agentAnswerEl.textContent='Last answer: '+lastAnswerShown;}agentSay('Last answer: '+lastAnswerShown);}
+      else{agentSay('No answer from the agent yet.');}
+    });}
+    if(agentStopBtn){agentStopBtn.addEventListener('click',function(){
+      post('/stop','').then(function(res){
+        if(res&&res.ok){agentSay(res.line||(res.stopped?'Asked the agent to stop.':'The agent is not running a job.'));}
+        else if(res){agentSay(res.error||'The stop did not reach the agent.');}
+      });
+    });}
+
     function refresh(){
       fetch('/state.json',{cache:'no-store'})
         .then(function(r){reached();if(r.status===401){location.href='/';return null;}return r.json();})
@@ -1095,6 +1366,17 @@ final class VibeWebRemote: ObservableObject {
           if(typeof s.voiceOverKey==='boolean'&&s.voiceOverKey!==voShown){showVo(s.voiceOverKey,null);}
           if(typeof s.returnLineBreak==='boolean'&&s.returnLineBreak!==typeLineShown){typeLineShown=s.returnLineBreak;showTypeLine(s.returnLineBreak);}
           if(s.armed&&s.armed.join('|')!==armedNow.join('|')){armedNow=s.armed;paintMods();}
+          if(typeof s.agentOn==='boolean'){
+            showAgentSwitch(s.agentOn,!!s.agentBusy);
+            if(typeof s.lastAnswer==='string'&&s.lastAnswer!==lastAnswerShown){
+              lastAnswerShown=s.lastAnswer;
+              if(agentAnswerEl){agentAnswerEl.textContent=lastAnswerShown?('Last answer: '+lastAnswerShown):'';}
+            }
+            if(lastAnswerShown&&lastAnswerShown!==answerHeard&&!s.agentBusy){
+              answerHeard=lastAnswerShown;
+              agentSay('Agent answer: '+lastAnswerShown);
+            }
+          }
           var sig=JSON.stringify(s.items);
           if(sig!==lastSig){lastSig=sig;buildItems(s.items);}
         })

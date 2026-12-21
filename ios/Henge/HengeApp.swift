@@ -95,6 +95,7 @@ struct RootView: View {
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
+            JITBootstrap.refreshInstalledChecks()
             Machines.shared.collectImports()
             jit.enableAtLaunchIfAsked()
             // StikDebug can launch HengeVibe before it attaches. A task also runs
@@ -106,7 +107,9 @@ struct RootView: View {
                     return
                 }
                 if JITBootstrap.debuggedFlag || JITBootstrap.canGrantOwnJIT {
-                    JITBootstrap.prewarm()
+                    // Claiming the JIT region takes a second or two. Do it on a background
+                    // thread so the run loop and VoiceOver keep answering.
+                    await Task.detached(priority: .userInitiated) { JITBootstrap.prewarm() }.value
                     // Readiness lives outside the observable coordinator.
                     jit.objectWillChange.send()
                     return
@@ -115,7 +118,13 @@ struct RootView: View {
                 catch { return } // going into the background cancels this wait
             }
         }
-        .onChange(of: jit.attachGeneration) { _ in JITBootstrap.prewarm() } // the built-in helper attached
+        .onChange(of: jit.attachGeneration) { _ in
+            // The built-in helper attached: claim the JIT region off the main thread.
+            Task.detached(priority: .userInitiated) {
+                JITBootstrap.prewarm()
+                await MainActor.run { JITCoordinator.shared.objectWillChange.send() }
+            }
+        }
     }
 }
 

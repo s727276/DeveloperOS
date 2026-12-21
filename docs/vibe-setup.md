@@ -58,3 +58,4 @@ The free Apple model checks availability before each attempt, retries a temporar
 
 GPL-2.0-or-later. Henge is by Leviidev. Developer OS: https://github.com/s727276/DeveloperOS.
 Developer: Andrew · AI assistant that helped build this app: Freebuff AI.
+- Version 1.7.0 (JIT start moved off the main thread, the Mac screen picture as a trackpad, the agent box on the page with Send, Stop and Read last answer, and the F1 to F12 function keys with one-shot modifiers) was checked by a JavaScript mock run of the page script that fed simulated touches and clicks and watched the requests it sent (/pointer move, /click with right=1, /pointer scroll, /touch raw fingers with the Mac VoiceOver key on, /key key=f2 after /modifier name=control, /agent with Agent off and on, /stop, /state.json lastAnswer), by a Swift typecheck and the IPA build. It was not checked on a real iPad, with real iPad VoiceOver, or on a real iPhone for the JIT start timing.

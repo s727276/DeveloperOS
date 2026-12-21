@@ -92,6 +92,52 @@ enum JITPairingFileStore {
     }
 }
 
+/// The slow reads for turning JIT on: keychain, bundle checks, files, scheme URLs.
+/// Made on a background thread so the main thread and run loop stay free.
+private struct EnablePrep: Sendable {
+    var ready = false
+    var method: JITMethod = .builtIn
+    var needsStikDebugCheck = false
+    var hasPairing = false
+    var pairingSource: JITPairingSource?
+    var unavailableReason: String?
+    var stikDebugURL: URL?
+    var trollStoreURL: URL?
+
+    static func make(chosen: JITMethod) -> EnablePrep {
+        var prep = EnablePrep()
+        // Checked off the main thread: before iOS 26 this can try to claim the JIT region.
+        prep.ready = JITBootstrap.ready
+        if prep.ready { return prep }
+        let source = JITPairingFileStore.source
+        prep.pairingSource = source
+        prep.hasPairing = source != nil
+        var method = chosen
+        if method == .automatic {
+            if JITBootstrap.isTrollStoreInstalled { method = .trollStore }
+            else if JITBootstrap.isJailbroken { method = .jailbreak }
+            else if prep.hasPairing && HengeBuiltInJIT.isAvailable { method = .builtIn }
+            else {
+                // StikDebug is asked with canOpenURL on the main thread, and only when nothing else applies.
+                method = .builtIn
+                prep.needsStikDebugCheck = true
+            }
+        }
+        prep.method = method
+        prep.unavailableReason = HengeBuiltInJIT.unavailableReason
+        switch method {
+        case .stikDebug:
+            prep.stikDebugURL = JITBootstrap.stikDebugAttachURL()
+            if prep.stikDebugURL == nil { prep.trollStoreURL = JITBootstrap.trollStoreAttachURL() }
+        case .trollStore:
+            prep.trollStoreURL = JITBootstrap.trollStoreAttachURL()
+        default:
+            break
+        }
+        return prep
+    }
+}
+
 @MainActor
 final class JITCoordinator: ObservableObject {
     static let shared = JITCoordinator()
@@ -104,6 +150,9 @@ final class JITCoordinator: ObservableObject {
     /// What to tell the user, and which buttons to offer, for the last connection problem.
     @Published private(set) var advice: JITAdvice?
     @Published private(set) var busy = false
+    /// True from the tap on Turn On JIT until JIT is on or the attempt ends. The slow work runs off
+    /// the main thread, so the button, the screen and VoiceOver respond at once.
+    @Published private(set) var starting = false
     @Published private(set) var status: String?
     @Published private(set) var error: String?
     @Published private(set) var txmPresent: Bool?
@@ -156,7 +205,11 @@ final class JITCoordinator: ObservableObject {
     }
 
     func refreshPairingStatus() {
-        pairingSource = JITPairingFileStore.source
+        // The keychain read can wait; keep it off the main thread.
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let source = JITPairingFileStore.source
+            await MainActor.run { self?.pairingSource = source }
+        }
     }
 
     private func log(_ line: String) { HengeLog.log("jit", line) }
@@ -215,45 +268,77 @@ final class JITCoordinator: ObservableObject {
     }
 
     func enable() {
-        guard !JITBootstrap.ready else { return }
         // Turn On JIT while JIT is already being turned on (at launch, by itself) started a second helper, which attached
         // once the first let go and then stayed: with a debugger on, every trap stops Henge until it answers, and the
         // phone ran process spawns 2x and a shell loop 1.5x slower (2026-11-09).
-        guard !busy else {
+        guard !busy, !starting else {
             log("Turn On JIT: JIT is being turned on already; nothing more to do")
             return
         }
+        // Answer the tap at once. Every slow step (keychain, files, scheme checks, the helper start)
+        // runs on a background thread, so the app and VoiceOver stay usable while JIT starts.
         error = nil
         connectionProblem = nil
         advice = nil
-        switch resolvedMethod {
+        starting = true
+        status = "JIT is starting."
+        UIAccessibility.post(notification: .announcement, argument: "JIT is starting.")
+        let chosen = method
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let prep = EnablePrep.make(chosen: chosen)
+            await MainActor.run { self?.applyEnable(prep) }
+        }
+    }
+
+    /// The main-thread half of `enable()`: the slow reads are already done in `EnablePrep`.
+    private func applyEnable(_ prep: EnablePrep) {
+        guard !prep.ready else {
+            starting = false
+            status = nil
+            return
+        }
+        if let source = prep.pairingSource { pairingSource = source }
+        var resolved = prep.method
+        if prep.needsStikDebugCheck, JITBootstrap.isStikDebugInstalled { resolved = .stikDebug }
+        switch resolved {
         case .automatic:
             assertionFailure("Automatic must resolve to a concrete JIT method")
+            starting = false
         case .stikDebug:
             // requestAttach() calls open() on stikjit:// and cannot report failure
             // synchronously: an unclaimed scheme fails open() silently. Wait for
             // CS_DEBUGGED so a missing StikDebug still ends in a clear message.
-            if JITBootstrap.requestAttach() {
+            if let url = prep.stikDebugURL {
+                JITBootstrap.open(url, scheme: "stikjit://")
+                starting = false
                 awaitStikDebug()
-            } else if JITBootstrap.requestTrollStoreAttach() {
+            } else if let troll = prep.trollStoreURL {
+                JITBootstrap.open(troll, scheme: "apple-magnifier://")
+                starting = false
                 awaitTrollStore()
             } else {
+                starting = false
                 error = "StikDebug is not installed. Install it, or set up Built-in StikJIT."
                 showSetup = true
             }
         case .trollStore:
-            if JITBootstrap.requestTrollStoreAttach() {
+            if let url = prep.trollStoreURL {
+                JITBootstrap.open(url, scheme: "apple-magnifier://")
+                starting = false
                 awaitTrollStore()
             } else {
+                starting = false
                 error = "TrollStore could not be opened. Install Henge through TrollStore, or choose another method."
                 showSetup = true
             }
         case .jailbreak:
             // Nothing to ask: a jailbreak marks an app as debugged as it opens, if it has been told to. Say what to turn on.
+            starting = false
             error = "Turn on Allow JIT in Apps in Dopamine's settings, then open Henge again."
             showSetup = true
         case .builtIn:
-            guard HengeBuiltInJIT.isAvailable, hasPairing else {
+            guard prep.unavailableReason == nil, prep.hasPairing else {
+                starting = false
                 log("built-in JIT is not set up; opening the walkthrough")
                 showSetup = true
                 return
@@ -337,13 +422,33 @@ final class JITCoordinator: ObservableObject {
 
     /// Check LocalDevVPN and the Developer Disk Image, mounting it when needed. `attempt` counts tries; see JITRetryPolicy.
     func prepareBuiltIn(attempt: Int = 1) {
-        guard let pairing = builtInPairing() else { return }
+        // Answer at once: the pairing file is read on a background thread.
         busy = true
         error = nil
         connectionProblem = nil
         advice = nil
         if attempt == 1 { status = "Checking LocalDevVPN and the Developer Disk Image…" }
-        RemotePairingPortDiscovery.resolve { port in
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let reason = HengeBuiltInJIT.unavailableReason
+            let pairing = reason == nil ? try? JITPairingFileStore.data() : nil
+            await MainActor.run { self?.startPrepareBuiltIn(attempt: attempt, reason: reason, pairing: pairing) }
+        }
+    }
+
+    private func startPrepareBuiltIn(attempt: Int, reason: String?, pairing: Data?) {
+        if let reason {
+            busy = false
+            status = nil
+            error = reason
+            return
+        }
+        guard let pairing else {
+            busy = false
+            status = nil
+            error = "Pair this device or import its pairing file first."
+            return
+        }
+        RemotePairingPortDiscovery.resolve { [weak self] port in
             HengeBuiltInJIT.send(.prepare(pairingData: pairing, rsdPort: port)) { [weak self] result in
                 guard let self else { return }
                 switch result {
@@ -372,19 +477,49 @@ final class JITCoordinator: ObservableObject {
     }
 
     func enableBuiltIn(attempt: Int = 1) {
-        guard let pairing = builtInPairing() else { return }
-        guard let script = JITBootstrap.scriptBase64 else {
+        // Answer at once. The pairing file, the script and the helper start are all slow:
+        // they run on a background thread and report back on the main thread.
+        busy = true
+        starting = true
+        error = nil
+        connectionProblem = nil
+        advice = nil
+        if attempt == 1 { status = "JIT is starting." }
+        log("enabling JIT with the built-in helper" + (attempt > 1 ? " (attempt \(attempt))" : ""))
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let reason = HengeBuiltInJIT.unavailableReason
+            let pairing = reason == nil ? try? JITPairingFileStore.data() : nil
+            let script = JITBootstrap.scriptBase64
+            await MainActor.run {
+                self?.startBuiltIn(attempt: attempt, reason: reason, pairing: pairing, script: script)
+            }
+        }
+    }
+
+    private func startBuiltIn(attempt: Int, reason: String?, pairing: Data?, script: String?) {
+        if let reason {
+            busy = false
+            starting = false
+            status = nil
+            error = reason
+            return
+        }
+        guard let pairing else {
+            busy = false
+            starting = false
+            status = nil
+            error = "Pair this device or import its pairing file first."
+            return
+        }
+        guard let script else {
+            busy = false
+            starting = false
             error = "Henge's JIT script is missing from this installation. Reinstall Henge."
             return
         }
 
-        busy = true
         JITBootstrap.helperMayBeAttached = true
-        error = nil
-        connectionProblem = nil
-        advice = nil
         if attempt == 1 { status = "Starting Henge's JIT helper…" }
-        log("enabling JIT with the built-in helper" + (attempt > 1 ? " (attempt \(attempt))" : ""))
         var readiness: Timer?
         var finished = false
         let finish: (String?) -> Void = { [weak self] failure in
@@ -392,6 +527,7 @@ final class JITCoordinator: ObservableObject {
             finished = true
             readiness?.invalidate()
             busy = false
+            starting = false
             if let failure {
                 status = nil
                 log("built-in JIT failed: \(failure)")
@@ -480,15 +616,25 @@ final class JITCoordinator: ObservableObject {
         let plain = why.isEmpty ? "The saved pairing file did not work." : "The saved pairing file did not work. \(why)"
         UIAccessibility.post(notification: .announcement, argument: "\(plain) Trying the normal StikJIT path instead.")
         log("imported pairing failed; falling back to the normal StikJIT path")
-        if JITBootstrap.requestAttach() {
-            method = .stikDebug
-            awaitStikDebug()
-            return true
+        busy = true
+        starting = true
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let url = JITBootstrap.stikDebugAttachURL()
+            await MainActor.run {
+                guard let self else { return }
+                if let url {
+                    self.method = .stikDebug
+                    JITBootstrap.open(url, scheme: "stikjit://")
+                    self.awaitStikDebug()
+                    return
+                }
+                self.busy = false
+                self.starting = false
+                self.status = nil
+                self.error = "\(plain) Open JIT setup and use StikDebug, or pair on this device."
+                self.showSetup = true
+            }
         }
-        busy = false
-        status = nil
-        error = "\(plain) Open JIT setup and use StikDebug, or pair on this device."
-        showSetup = true
         return true
     }
 
@@ -541,7 +687,15 @@ enum LocalDevVPN {
     /// `enable` connects the VPN; `scheme` has LocalDevVPN return to Henge afterwards.
     static let connect = URL(string: "localdevvpn://enable?scheme=henge")!
 
-    static var isInstalled: Bool { UIApplication.shared.canOpenURL(URL(string: "localdevvpn://")!) }
+    nonisolated(unsafe) static var installed: Bool?
+
+    /// Asked once per foreground visit: canOpenURL is a synchronous call to SpringBoard.
+    static var isInstalled: Bool {
+        if let known = installed { return known }
+        let found = UIApplication.shared.canOpenURL(URL(string: "localdevvpn://")!)
+        installed = found
+        return found
+    }
 
     /// Whether its tunnel is up: a tunnel interface that is up with an address in 10.7.0.0/16 (LocalDevVPN's own is
     /// 10.7.1.1), the network it routes to reach this device at 10.7.0.1, StikJIT's default device address.

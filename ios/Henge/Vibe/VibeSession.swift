@@ -149,7 +149,10 @@ final class VibeSession: ObservableObject {
 
     private func monitor() async {
         while !Task.isCancelled {
-            jitReady = JITBootstrap.ready
+            // Read JIT readiness off the main thread: before iOS 26 the first check can claim
+            // the JIT region, which takes a second or two.
+            let ready = await Task.detached(priority: .utility) { JITBootstrap.ready }.value
+            jitReady = ready
             hasMachine = !Machines.shared.all.isEmpty
             vmState = henge_vm_state()
             // Keep the phone alive while the Mac runs, if Andrew turned on Keep awake.
@@ -1218,27 +1221,35 @@ final class VibeSession: ObservableObject {
         return view
     }
 
+    /// The newest finished answer from the agent, for the web page's Read last answer button.
+    private func lastAgentAnswer() -> String {
+        messages.last { $0.role == .agent && $0.kind == .result }?.text ?? ""
+    }
+
     /// Text and options for the web remote page. Read at most about once every 1.5 seconds.
     func webRemoteState() async -> WebRemoteState {
         let state = MacKeyboardState.shared
         let armed = VibeMacKey.ordered(state.armed).map(VibeMacKey.modifierName)
         let voKey = state.voiceOverKeyDown
+        let agentIsOn = VibeSettings.agentOn
+        let agentIsBusy = busy || planning
+        let answer = lastAgentAnswer()
         guard vmState == 1, setupDisplayWidth > 0, setupDisplayHeight > 0 else {
-            return WebRemoteState(running: false, line: "The Mac is not running.", items: [], voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey)
+            return WebRemoteState(running: false, line: "The Mac is not running.", items: [], voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey, agentOn: agentIsOn, agentBusy: agentIsBusy, lastAnswer: answer)
         }
         let width = CGFloat(max(1, setupDisplayWidth)), height = CGFloat(max(1, setupDisplayHeight))
         let lead = agentOn ? "" : "Agent off. You control the Mac. "
         guard let view = await webRemoteReading() else {
             return WebRemoteState(running: true,
                                   line: lead + "I cannot read text on the Mac screen right now. Tap the picture to click.",
-                                  items: [], voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey)
+                                  items: [], voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey, agentOn: agentIsOn, agentBusy: agentIsBusy, lastAnswer: answer)
         }
         let items = webRemoteList(view).enumerated().map { index, item in
             WebRemoteItem(id: index, label: item.label, spoken: item.spokenLabel,
                           kind: item.actionable ? "option" : "text",
                           x: Double(item.point.x / width), y: Double(item.point.y / height))
         }
-        return WebRemoteState(running: true, line: lead + view.shortLine, items: items, voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey)
+        return WebRemoteState(running: true, line: lead + view.shortLine, items: items, voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey, agentOn: agentIsOn, agentBusy: agentIsBusy, lastAnswer: answer)
     }
 
     /// A tap on a text or option button: click that item at its own place in the Mac.
@@ -1260,13 +1271,14 @@ final class VibeSession: ObservableObject {
     }
 
     /// A tap on the picture: click at that place, with x and y from 0 to 1 across and down.
-    func webRemoteClick(x: Double, y: Double) async -> [String: Any] {
+    /// `right` is the picture trackpad's two-finger tap: a right click at that place.
+    func webRemoteClick(x: Double, y: Double, right: Bool = false) async -> [String: Any] {
         guard vmState == 1 else { return ["ok": false, "error": "The Mac is not running."] }
         guard setupDisplayWidth > 0, setupDisplayHeight > 0 else { return ["ok": false, "error": "The Mac screen is not ready."] }
         let nx = max(0, min(1, x)), ny = max(0, min(1, y))
         setupAutoPausedUntil = Date().addingTimeInterval(30)
         let point = CGPoint(x: nx * CGFloat(setupDisplayWidth), y: ny * CGFloat(setupDisplayHeight))
-        await VibeSetup.click(point: point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+        await VibeSetup.click(point: point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight, button: right ? 1 : 0)
         return ["ok": true]
     }
 
@@ -1385,6 +1397,18 @@ final class VibeSession: ObservableObject {
         case "up": code = Keys.up; label = "Up Arrow"
         case "down": code = Keys.down; label = "Down Arrow"
         case "space": code = Keys.space; label = "Space"
+        case "f1": code = Keys.f1; label = "F1"
+        case "f2": code = Keys.f2; label = "F2"
+        case "f3": code = Keys.f3; label = "F3"
+        case "f4": code = Keys.f4; label = "F4"
+        case "f5": code = Keys.f5; label = "F5"
+        case "f6": code = Keys.f6; label = "F6"
+        case "f7": code = Keys.f7; label = "F7"
+        case "f8": code = Keys.f8; label = "F8"
+        case "f9": code = Keys.f9; label = "F9"
+        case "f10": code = Keys.f10; label = "F10"
+        case "f11": code = Keys.f11; label = "F11"
+        case "f12": code = Keys.f12; label = "F12"
         default:
             if lower.count == 1, let c = lower.first, let k = Keys.code(for: c) {
                 code = k
@@ -1402,6 +1426,32 @@ final class VibeSession: ObservableObject {
         let armedAfter = VibeMacKey.ordered(state.armed).map(VibeMacKey.modifierName)
         let full = (armedBefore.map(VibeMacKey.modifierName) + [label]).joined(separator: " ")
         return ["ok": true, "sent": full, "line": "Sent \(full) to the Mac.", "armed": armedAfter]
+    }
+
+    /// Agent request from the web page (1.7.0). With Agent on it goes to the same agent path as the
+    /// phone chat, and the answer appears on the page and in the iPhone chat. With Agent off it says
+    /// so and does nothing to the Mac.
+    func webRemoteAgentAsk(_ text: String) -> [String: Any] {
+        let prompt = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2000))
+        guard !prompt.isEmpty else {
+            return ["ok": false, "error": "Type a request for the agent first.", "agentOn": VibeSettings.agentOn]
+        }
+        guard VibeSettings.agentOn else {
+            let line = "Agent off. The agent will not touch the Mac. You control it."
+            add(.agent, .status, line)
+            return ["ok": true, "agentOn": false, "line": line]
+        }
+        setupAutoPausedUntil = Date().addingTimeInterval(30)
+        send(prompt)
+        return ["ok": true, "agentOn": true, "line": "Sent to the agent. The answer appears here and in the iPhone chat."]
+    }
+
+    /// The Stop button on the web page: stops the job the agent is running, the same as Stop in the chat.
+    func webRemoteStopAgent() -> [String: Any] {
+        let working = busy || planning || activeJobId != nil || !pendingPrompts.isEmpty
+        guard working else { return ["ok": true, "stopped": false, "line": "The agent is not running a job."] }
+        stopCurrentTask()
+        return ["ok": true, "stopped": true, "line": "Asked the agent to stop. The current job is stopping."]
     }
 
     /// Text from the web remote page, typed into the Mac through its virtual keyboard.

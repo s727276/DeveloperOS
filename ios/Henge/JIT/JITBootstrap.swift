@@ -306,8 +306,23 @@ enum JITBootstrap {
         return rc == 0 ? flags : nil
     }
 
+    nonisolated(unsafe) private static var stikDebugInstalled: Bool?
+
+    /// Whether StikDebug is installed. Asked once per foreground visit: canOpenURL is a synchronous
+    /// call to SpringBoard, and repeating it in views and in the JIT start path held up the main thread.
     static var isStikDebugInstalled: Bool {
-        URL(string: "stikjit://").map(UIApplication.shared.canOpenURL) ?? false
+        if let known = stikDebugInstalled { return known }
+        // canOpenURL is a main-thread call. Off the main thread (JIT prewarm) use what is known.
+        guard Thread.isMainThread else { return false }
+        let installed = URL(string: "stikjit://").map(UIApplication.shared.canOpenURL) ?? false
+        stikDebugInstalled = installed
+        return installed
+    }
+
+    /// Forget the installed-app answers, on the next return to the foreground (the user may have installed StikDebug).
+    static func refreshInstalledChecks() {
+        stikDebugInstalled = nil
+        LocalDevVPN.installed = nil
     }
 
     /// Whether TrollStore is on this device. It answers enable-jit on the `apple-magnifier` scheme, but that scheme is also the
@@ -360,34 +375,24 @@ enum JITBootstrap {
         loadScript()?.data(using: .utf8)?.base64EncodedString()
     }
 
-    /// Ask StikDebug to attach to us and run the JIT script.
-    ///
-    /// This backgrounds Henge — iOS switches to StikDebug, which attaches over the
-    /// debugserver protocol, runs the script, and relaunches us. Everything after
-    /// this point happens in a *new* foreground pass of the app.
-    @MainActor
-    static func requestTrollStoreAttach() -> Bool {
-        HengeLog.log("jit", "requestTrollStoreAttach() -- handing off to TrollStore")
-        guard let bundleID = Bundle.main.bundleIdentifier else { return false }
-        
+    /// The apple-magnifier:// URL that asks TrollStore to enable JIT, or nil when TrollStore is not installed.
+    /// Safe to call off the main thread; only `open` needs the main thread.
+    nonisolated static func trollStoreAttachURL() -> URL? {
+        guard let bundleID = Bundle.main.bundleIdentifier else { return nil }
         let url = "apple-magnifier://enable-jit?bundle-id=\(bundleID)"
         guard isTrollStoreInstalled, let launchURL = URL(string: url) else {
             HengeLog.log("jit", "FAIL: TrollStore is not installed")
-            return false
+            return nil
         }
-        
-        HengeLog.log("jit", "opening apple-magnifier:// for bundle \(bundleID)")
-        UIApplication.shared.open(launchURL)
-        return true
+        return launchURL
     }
 
-    @MainActor
-    static func requestAttach() -> Bool {
-        HengeLog.log("jit", "requestAttach() -- handing off to StikDebug")
-
+    /// The stikjit:// URL that asks StikDebug to attach with Henge's script inline, or nil when it cannot be made.
+    /// Safe to call off the main thread: it reads the script and encodes it. Only `open` needs the main thread.
+    nonisolated static func stikDebugAttachURL() -> URL? {
         guard let bundleID = Bundle.main.bundleIdentifier else {
             HengeLog.log("jit", "FAIL: no bundle identifier")
-            return false
+            return nil
         }
 
         // pid, not just bundle-id: StikDebug's bundle-id path launches that id via installd.
@@ -410,19 +415,45 @@ enum JITBootstrap {
 
         guard let launchURL = URL(string: url) else {
             HengeLog.log("jit", "FAIL: malformed StikDebug URL (\(url.count) chars)")
-            return false
+            return nil
         }
+        return launchURL
+    }
 
+    /// Hand off to a scheme URL (stikjit:// or apple-magnifier://). Only the open runs on the main thread.
+    @MainActor
+    static func open(_ url: URL, scheme: String) {
         // Not canOpenURL first: that needs LSApplicationQueriesSchemes for 'stikjit', which is
         // checked against whichever app iOS actually installed — a container app hosting Henge
         // fails the query even when StikDebug is installed. open() has no such restriction.
-        HengeLog.log("jit", "opening stikjit:// for bundle \(bundleID), pid \(getpid()); "
-                         + "Henge will be backgrounded and relaunched after attach")
-        UIApplication.shared.open(launchURL, options: [:]) { success in
+        HengeLog.log("jit", "opening \(scheme) for bundle \(Bundle.main.bundleIdentifier ?? "?"), pid \(getpid()); "
+                         + "Henge may be backgrounded and relaunched after attach")
+        UIApplication.shared.open(url, options: [:]) { success in
             if !success {
-                HengeLog.log("jit", "FAIL: open(stikjit://) did not succeed -- StikDebug is not installed")
+                HengeLog.log("jit", "FAIL: open(\(scheme)) did not succeed -- the app is not installed")
             }
         }
+    }
+
+    /// Ask TrollStore to attach. The URL is built first, then opened on the main thread.
+    @MainActor
+    static func requestTrollStoreAttach() -> Bool {
+        HengeLog.log("jit", "requestTrollStoreAttach() -- handing off to TrollStore")
+        guard let launchURL = trollStoreAttachURL() else { return false }
+        open(launchURL, scheme: "apple-magnifier://")
+        return true
+    }
+
+    /// Ask StikDebug to attach to us and run the JIT script.
+    ///
+    /// This backgrounds Henge — iOS switches to StikDebug, which attaches over the
+    /// debugserver protocol, runs the script, and relaunches us. Everything after
+    /// this point happens in a *new* foreground pass of the app.
+    @MainActor
+    static func requestAttach() -> Bool {
+        HengeLog.log("jit", "requestAttach() -- handing off to StikDebug")
+        guard let launchURL = stikDebugAttachURL() else { return false }
+        open(launchURL, scheme: "stikjit://")
         return true
     }
 

@@ -34,9 +34,15 @@ import Foundation
 ///
 /// One extension request per HengeJITRequest. For `enable` the request lasts
 /// until Henge detaches. Log category "jit-helper".
-@MainActor
+///
+/// The slow part of a request — finding the extension and asking iOS to start
+/// it — is synchronous work that talks to the system and can take seconds. It
+/// runs on a background queue, so the main thread and run loop stay free.
+/// `started` and `completion` are still called on the main thread.
 enum HengeBuiltInJIT {
     static let helperFile = "DeveloperOSJITHelper.appex"
+
+    private static let lock = NSLock()
 
     /// Requests that have started and not finished, kept alive until they do.
     private static var running: [HelperRequest] = []
@@ -63,54 +69,65 @@ enum HengeBuiltInJIT {
         return Bundle(url: url)?.bundleIdentifier
     }
 
-    static func send(_ request: HengeJITRequest,
-                     started: @escaping () -> Void = {},
-                     completion: @escaping (Result<HengeJITRequest.Response, Error>) -> Void) {
-        func fail(_ code: Int, _ message: String) {
-            HengeLog.log("jit-helper", message)
-            completion(.failure(HelperRequest.error(code, message)))
-        }
-        guard unavailableReason == nil else {
-            fail(1, unavailableReason ?? "Built-in JIT is unavailable.")
-            return
-        }
-        guard let identifier = helperIdentifier else {
-            fail(2, "Henge's JIT helper is missing from this installation. Reinstall Henge, and keep "
-                  + "its app extensions if your sideloader asks, or use StikDebug.")
-            return
-        }
-        if NSClassFromString("NSExtension") == nil {
-            dlopen("/System/Library/Frameworks/ExtensionFoundation.framework/ExtensionFoundation", RTLD_NOW)
-        }
-        guard let extensionClass = NSClassFromString("NSExtension") else {
-            fail(3, "iOS did not provide the extension API Henge's JIT helper needs.")
-            return
-        }
-        let factory = unsafeBitCast(extensionClass as AnyObject, to: NSExtensionClassShim.self)
-        let found: AnyObject
-        do { found = try factory.extension(withIdentifier: identifier) }
-        catch {
-            fail(2, "Henge's JIT helper (\(identifier)) could not be found: \(error.localizedDescription) "
-                  + "Reinstall Henge.")
-            return
-        }
-        guard let data = try? JSONEncoder().encode(request) else {
-            fail(4, "The request for Henge's JIT helper could not be encoded.")
-            return
-        }
-        let helper = HelperRequest(extension: found, operation: request.operation.rawValue,
-                                   completion: completion)
+    private static func keep(_ helper: HelperRequest) {
+        lock.lock()
         running.append(helper)
-        helper.begin(data: data, identifier: identifier, started: started)
+        lock.unlock()
     }
 
     fileprivate static func finished(_ helper: HelperRequest) {
+        lock.lock()
         running.removeAll { $0 === helper }
+        lock.unlock()
+    }
+
+    static func send(_ request: HengeJITRequest,
+                     started: @escaping () -> Void = {},
+                     completion: @escaping (Result<HengeJITRequest.Response, Error>) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            func fail(_ code: Int, _ message: String) {
+                HengeLog.log("jit-helper", message)
+                let error = HelperRequest.error(code, message)
+                DispatchQueue.main.async { MainActor.assumeIsolated { completion(.failure(error)) } }
+            }
+            guard unavailableReason == nil else {
+                fail(1, unavailableReason ?? "Built-in JIT is unavailable.")
+                return
+            }
+            guard let identifier = helperIdentifier else {
+                fail(2, "Henge's JIT helper is missing from this installation. Reinstall Henge, and keep "
+                      + "its app extensions if your sideloader asks, or use StikDebug.")
+                return
+            }
+            if NSClassFromString("NSExtension") == nil {
+                dlopen("/System/Library/Frameworks/ExtensionFoundation.framework/ExtensionFoundation", RTLD_NOW)
+            }
+            guard let extensionClass = NSClassFromString("NSExtension") else {
+                fail(3, "iOS did not provide the extension API Henge's JIT helper needs.")
+                return
+            }
+            let factory = unsafeBitCast(extensionClass as AnyObject, to: NSExtensionClassShim.self)
+            let found: AnyObject
+            do { found = try factory.extension(withIdentifier: identifier) }
+            catch {
+                fail(2, "Henge's JIT helper (\(identifier)) could not be found: \(error.localizedDescription) "
+                      + "Reinstall Henge.")
+                return
+            }
+            guard let data = try? JSONEncoder().encode(request) else {
+                fail(4, "The request for Henge's JIT helper could not be encoded.")
+                return
+            }
+            let helper = HelperRequest(extension: found, operation: request.operation.rawValue,
+                                       completion: completion)
+            keep(helper)
+            helper.begin(data: data, identifier: identifier, started: started)
+        }
     }
 }
 
 /// One request to the helper, from its start to its one result.
-@MainActor
+/// `begin` runs on a background queue; every callback below runs on the main thread.
 private final class HelperRequest {
     private let shim: NSExtensionShim
     private let `extension`: AnyObject   // the NSExtension, kept alive for the request
@@ -125,6 +142,8 @@ private final class HelperRequest {
         self.completion = completion
     }
 
+    /// Called on a background queue: setting the blocks and starting the extension request both
+    /// talk to the system synchronously and can take seconds.
     func begin(data: Data, identifier: String, started: @escaping () -> Void) {
         // The blocks can arrive on any queue; everything below runs on the main thread.
         shim.setRequestCompletionBlock { [weak self] _, items in

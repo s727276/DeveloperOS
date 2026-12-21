@@ -284,7 +284,7 @@ enum VibeSetup {
     /// Moves the Mac's pointer to a point on its screen and clicks it once. Silent: it posts no
     /// announcements, so VoiceOver reads the new item without the app talking over it.
     @MainActor
-    static func click(point: CGPoint, displayWidth: Int, displayHeight: Int) async {
+    static func click(point: CGPoint, displayWidth: Int, displayHeight: Int, button: Int32 = 0) async {
         let targetX = Int32(max(0, min(CGFloat(displayWidth - 1), point.x)))
         let targetY = Int32(max(0, min(CGFloat(displayHeight - 1), point.y)))
         var px: Int32 = 0, py: Int32 = 0
@@ -295,8 +295,8 @@ enum VibeSetup {
             henge_vm_mouse_move(max(-16, min(16, dx)), max(-16, min(16, dy)))
             try? await Task.sleep(nanoseconds: 8_000_000)
         }
-        henge_vm_mouse_button(0, 1)
+        henge_vm_mouse_button(button, 1)
         try? await Task.sleep(nanoseconds: 120_000_000)
-        henge_vm_mouse_button(0, 0)
+        henge_vm_mouse_button(button, 0)
     }
 }

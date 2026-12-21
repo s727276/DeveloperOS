@@ -214,9 +214,17 @@ struct ChatView: View {
 
     @ViewBuilder private var statusActions: some View {
         if !session.jitReady {
-            Button("Turn On JIT") { jit.enable() }
-                .buttonStyle(VibeButtonStyle(compact: true))
-                .accessibilityHint("Opens the JIT setup screen. The Mac needs JIT to run.")
+            // JIT turned on: say so at once and stay usable while the slow steps run off the main thread.
+            if jit.starting || jit.busy {
+                Text(jit.status ?? "JIT is starting.")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Desk.dim)
+                    .accessibilityLabel(jit.status ?? "JIT is starting.")
+            } else {
+                Button("Turn On JIT") { jit.enable() }
+                    .buttonStyle(VibeButtonStyle(compact: true))
+                    .accessibilityHint("Turns JIT on. The Mac needs JIT to run.")
+            }
         } else if !session.hasMachine {
             Button("Install macOS") { showInstall = true }
                 .buttonStyle(VibeButtonStyle(compact: true))
