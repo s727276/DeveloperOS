@@ -22,28 +22,29 @@ jobs:
           echo APPLIED
       - name: Typecheck
         run: |
-          set -uo pipefail
-          ok=1
-          {
-            SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-            xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios17.0 -sdk "$SDK" -import-objc-header ios/Henge/HengeBridge.h -I core -I host -I devices -I ios/Henge/Native -I third_party $(find ios/Henge -name '*.swift' -print) ios/HengeJITHelper/HengeJITMessages.swift
-          } > /tmp/tc.log 2>&1 || ok=0
-          if [ "$ok" = 0 ]; then
-            grep -E "error:" /tmp/tc.log | head -25 | cut -c1-1200 > /tmp/err.txt || true
-            if [ ! -s /tmp/err.txt ]; then tail -c 12000 /tmp/tc.log > /tmp/err.txt; fi
-            curl -fsS --data-binary @/tmp/err.txt https://paste.rs/ > /tmp/u1 || true
-            echo "::error title=SWIFT $(tr '\n' ' ' < /tmp/u1)"
-            exit 1
-          fi
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          set +e
+          xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios17.0 -sdk "$SDK" -import-objc-header ios/Henge/HengeBridge.h -I core -I host -I devices -I ios/Henge/Native -I third_party $(find ios/Henge -name '*.swift' -print) ios/HengeJITHelper/HengeJITMessages.swift > /tmp/tc.log 2>&1
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "SWIFT_FAIL $rc"; head -c 14000 /tmp/tc.log > /tmp/err.txt; echo /tmp/err.txt > /tmp/failed; exit 1; fi
           echo TYPECHECK_OK
-          if ! xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -fsyntax-only tools/vibe-agent.m > /tmp/cl.log 2>&1; then
-            tail -c 12000 /tmp/cl.log > /tmp/err.txt
-            curl -fsS --data-binary @/tmp/err.txt https://paste.rs/ > /tmp/u1 || true
-            echo "::error title=CLANG $(tr '\n' ' ' < /tmp/u1)"
-            exit 1
-          fi
+          xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -fsyntax-only tools/vibe-agent.m > /tmp/cl.log 2>&1
+          rc=$?
+          if [ $rc -ne 0 ]; then echo "CLANG_FAIL $rc"; head -c 14000 /tmp/cl.log > /tmp/err.txt; echo /tmp/err.txt > /tmp/failed; exit 1; fi
           echo CLANG_OK
           plutil -lint ios/Henge/Info.plist
+      - name: Publish error log
+        if: failure()
+        run: |
+          if [ -f /tmp/failed ]; then
+            cp /tmp/err.txt tc-error.txt
+            git checkout -B v140-err
+            git add -f tc-error.txt
+            git config user.name "Andrew"
+            git config user.email "s727276@users.noreply.github.com"
+            git commit -m "v140 typecheck error log"
+            git push -f origin v140-err
+          fi
       - name: Commit and push
         run: |
           set -euo pipefail
