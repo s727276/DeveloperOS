@@ -1,0 +1,37 @@
+name: Temp 1.2.0 apply
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          curl -fsS https://paste.rs/1saqZ | base64 -d | gunzip > /tmp/v120.patch
+          git apply --check /tmp/v120.patch
+          git apply /tmp/v120.patch
+          git config user.name "Andrew"
+          git config user.email "s727276@users.noreply.github.com"
+          git add -A
+          git commit -m "Version 1.2.0: keep awake and web remote on the local network"
+          git push origin HEAD:main
+      - name: Check plists
+        run: plutil -lint ios/Henge/Info.plist ios/Henge/Henge.entitlements ios/Henge/Henge.personal.entitlements
+      - name: Typecheck app Swift sources
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios17.0 -sdk "$SDK" \
+            -import-objc-header ios/Henge/HengeBridge.h \
+            -I core -I host -I devices -I ios/Henge/Native -I third_party \
+            $(find ios/Henge -name '*.swift' -print) ios/HengeJITHelper/HengeJITMessages.swift
