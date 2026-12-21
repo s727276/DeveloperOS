@@ -1,0 +1,266 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+/// Names for the Mac's keys, in plain words for VoiceOver.
+enum VibeMacKey {
+    /// Canonical order for modifiers in a chord: Control, Option, Shift, Command.
+    static let modifierOrder: [UInt16] = [Keys.control, Keys.option, Keys.shift, Keys.command]
+
+    static func ordered(_ set: Set<UInt16>) -> [UInt16] {
+        modifierOrder.filter { set.contains($0) }
+    }
+
+    static func modifierName(_ code: UInt16) -> String {
+        switch code {
+        case Keys.control: return "Control"
+        case Keys.option: return "Option"
+        case Keys.shift: return "Shift"
+        case Keys.command: return "Command"
+        default: return "Key"
+        }
+    }
+}
+
+/// A key in the More shortcuts list: its label, plain spoken name and Linux input key code.
+struct VibeMacKeyOption: Identifiable {
+    let id: String
+    let label: String
+    let spoken: String
+    let code: UInt16
+
+    static let all: [VibeMacKeyOption] = build()
+
+    private static func build() -> [VibeMacKeyOption] {
+        var list: [VibeMacKeyOption] = []
+        for letter in "abcdefghijklmnopqrstuvwxyz" {
+            if let code = Keys.code(for: letter) {
+                let upper = String(letter).uppercased()
+                list.append(VibeMacKeyOption(id: "letter-\(letter)", label: upper, spoken: upper, code: code))
+            }
+        }
+        for digit in "1234567890" {
+            if let code = Keys.code(for: digit) {
+                list.append(VibeMacKeyOption(id: "digit-\(digit)", label: digit, spoken: digit == "0" ? "0" : digit, code: code))
+            }
+        }
+        let specials: [(String, String, UInt16)] = [
+            ("Return", "Return", Keys.returnKey),
+            ("Tab", "Tab", Keys.tab),
+            ("Escape", "Escape", Keys.escape),
+            ("Space", "Space", Keys.space),
+            ("Delete", "Delete", Keys.backspace),
+            ("Fwd Delete", "Forward Delete", Keys.deleteForward),
+            ("←", "Left Arrow", Keys.left),
+            ("→", "Right Arrow", Keys.right),
+            ("↑", "Up Arrow", Keys.up),
+            ("↓", "Down Arrow", Keys.down),
+            ("-", "Minus", 12),
+            ("=", "Equals", 13),
+            ("[", "Left Bracket", 26),
+            ("]", "Right Bracket", 27),
+            (";", "Semicolon", 39),
+            ("'", "Quote", 40),
+            ("`", "Grave Accent", 41),
+            ("\\", "Backslash", 43),
+            (",", "Comma", 51),
+            (".", "Period", 52),
+            ("/", "Slash", 53)
+        ]
+        for item in specials {
+            list.append(VibeMacKeyOption(id: "special-\(item.1)", label: item.0, spoken: item.1, code: item.2))
+        }
+        let functions: [(String, UInt16)] = [
+            ("F1", Keys.f1), ("F2", Keys.f2), ("F3", Keys.f3), ("F4", Keys.f4), ("F5", Keys.f5), ("F6", Keys.f6),
+            ("F7", Keys.f7), ("F8", Keys.f8), ("F9", Keys.f9), ("F10", Keys.f10), ("F11", Keys.f11), ("F12", Keys.f12)
+        ]
+        for item in functions {
+            list.append(VibeMacKeyOption(id: "key-\(item.0)", label: item.0, spoken: item.0, code: item.1))
+        }
+        return list
+    }
+}
+
+/// One common macOS shortcut shown as a single button in the Mac key row.
+struct MacShortcut: Identifiable {
+    let id: String
+    let title: String
+    let keyLabel: String
+    let modifiers: [UInt16]
+    let key: UInt16
+
+    /// Plain spoken name, for example "Command Shift 4".
+    var spoken: String {
+        (modifiers.map(VibeMacKey.modifierName) + [keyLabel]).joined(separator: " ")
+    }
+
+    static let common: [MacShortcut] = {
+        func letter(_ c: Character) -> UInt16 { Keys.code(for: c) ?? 0 }
+        return [
+            MacShortcut(id: "cmd-c", title: "Cmd+C", keyLabel: "C", modifiers: [Keys.command], key: letter("c")),
+            MacShortcut(id: "cmd-v", title: "Cmd+V", keyLabel: "V", modifiers: [Keys.command], key: letter("v")),
+            MacShortcut(id: "cmd-x", title: "Cmd+X", keyLabel: "X", modifiers: [Keys.command], key: letter("x")),
+            MacShortcut(id: "cmd-a", title: "Cmd+A", keyLabel: "A", modifiers: [Keys.command], key: letter("a")),
+            MacShortcut(id: "cmd-z", title: "Cmd+Z", keyLabel: "Z", modifiers: [Keys.command], key: letter("z")),
+            MacShortcut(id: "cmd-s", title: "Cmd+S", keyLabel: "S", modifiers: [Keys.command], key: letter("s")),
+            MacShortcut(id: "cmd-q", title: "Cmd+Q", keyLabel: "Q", modifiers: [Keys.command], key: letter("q")),
+            MacShortcut(id: "cmd-w", title: "Cmd+W", keyLabel: "W", modifiers: [Keys.command], key: letter("w")),
+            MacShortcut(id: "cmd-n", title: "Cmd+N", keyLabel: "N", modifiers: [Keys.command], key: letter("n")),
+            MacShortcut(id: "cmd-t", title: "Cmd+T", keyLabel: "T", modifiers: [Keys.command], key: letter("t")),
+            MacShortcut(id: "cmd-tab", title: "Cmd+Tab", keyLabel: "Tab", modifiers: [Keys.command], key: Keys.tab),
+            MacShortcut(id: "cmd-space", title: "Cmd+Space", keyLabel: "Space", modifiers: [Keys.command], key: Keys.space),
+            MacShortcut(id: "cmd-opt-esc", title: "Cmd+Opt+Esc", keyLabel: "Escape", modifiers: [Keys.command, Keys.option], key: Keys.escape),
+            MacShortcut(id: "cmd-shift-3", title: "Cmd+Shift+3", keyLabel: "3", modifiers: [Keys.command, Keys.shift], key: letter("3")),
+            MacShortcut(id: "cmd-shift-4", title: "Cmd+Shift+4", keyLabel: "4", modifiers: [Keys.command, Keys.shift], key: letter("4"))
+        ]
+    }()
+}
+
+/// State of the Mac keyboard row and the Mac VoiceOver key. Text typed with the iPhone keyboard
+/// goes to the Mac while `macMode` is on, and into the chat box otherwise. Keys go to the Mac's
+/// own virtual keyboard device, so they work at setup, at the login window and on the desktop,
+/// with or without the helper running.
+final class MacKeyboardState: ObservableObject {
+    static let shared = MacKeyboardState()
+
+    /// True while typed text and key buttons go to the Mac.
+    @Published var macMode = false
+    /// One-shot modifiers: a tap arms one, the next key or shortcut sends with it, then it clears.
+    @Published var armed: Set<UInt16> = []
+    /// The Mac VoiceOver key: holds Control and Option together while on.
+    @Published var voiceOverKeyDown = false
+    @Published var moreShortcuts = false
+    /// Bumped to ask the chat text field to become first responder.
+    @Published var focusTicket = 0
+
+    private init() {}
+
+    private func running() -> Bool {
+        if henge_vm_state() == 1 { return true }
+        UIAccessibility.post(notification: .announcement, argument: "The Mac is not running.")
+        return false
+    }
+
+    private func announce(_ text: String) {
+        UIAccessibility.post(notification: .announcement, argument: text)
+    }
+
+    // MARK: Mode
+
+    func setMacMode(_ on: Bool) {
+        guard on != macMode else { return }
+        if on, !running() { return }
+        macMode = on
+        if !on { armed.removeAll() }
+    }
+
+    func requestFocus() {
+        focusTicket += 1
+    }
+
+    // MARK: Sticky one-shot modifiers
+
+    func toggleArmed(_ code: UInt16) {
+        guard running() else { return }
+        if armed.contains(code) {
+            armed.remove(code)
+            announce("\(VibeMacKey.modifierName(code)) off. The next key sends without it.")
+        } else {
+            armed.insert(code)
+            let names = VibeMacKey.ordered(armed).map(VibeMacKey.modifierName).joined(separator: " and ")
+            announce("\(names) armed. The next key or shortcut sends with it, then it clears.")
+        }
+    }
+
+    // MARK: Sending keys
+
+    /// Sends one key, with its own modifiers plus any armed ones, then clears the armed ones.
+    func send(key: UInt16, modifiers: [UInt16] = [], keyLabel: String, useArmed: Bool = true, announce spoken: Bool = true) {
+        guard running() else { return }
+        var set = Set(modifiers)
+        if useArmed { set.formUnion(armed) }
+        let mods = VibeMacKey.ordered(set)
+        for m in mods { henge_vm_key(m, 1) }
+        henge_vm_key(key, 1)
+        henge_vm_key(key, 0)
+        for m in mods.reversed() { henge_vm_key(m, 0) }
+        if useArmed { armed.removeAll() }
+        if spoken {
+            let full = (mods.map(VibeMacKey.modifierName) + [keyLabel]).joined(separator: " ")
+            announce("Sent \(full) to the Mac.")
+        }
+    }
+
+    /// Types text from the iPhone keyboard into the Mac. An armed modifier applies to the first character.
+    func typeText(_ text: String) {
+        guard running() else { return }
+        var first = true
+        for c in text {
+            if first, !armed.isEmpty {
+                let mods = VibeMacKey.ordered(armed)
+                for m in mods { henge_vm_key(m, 1) }
+                Keys.type(c)
+                for m in mods.reversed() { henge_vm_key(m, 0) }
+                armed.removeAll()
+            } else {
+                Keys.type(c)
+            }
+            first = false
+        }
+    }
+
+    /// The iPhone keyboard's Delete key while Mac mode is on.
+    func typeBackspace() {
+        guard running() else { return }
+        let mods = VibeMacKey.ordered(armed)
+        for m in mods { henge_vm_key(m, 1) }
+        henge_vm_key(Keys.backspace, 1)
+        henge_vm_key(Keys.backspace, 0)
+        for m in mods.reversed() { henge_vm_key(m, 0) }
+        if !mods.isEmpty { armed.removeAll() }
+    }
+
+    /// The iPhone keyboard's Return key while Mac mode is on.
+    func pressReturn() {
+        guard running() else { return }
+        let mods = VibeMacKey.ordered(armed)
+        for m in mods { henge_vm_key(m, 1) }
+        henge_vm_key(Keys.returnKey, 1)
+        henge_vm_key(Keys.returnKey, 0)
+        for m in mods.reversed() { henge_vm_key(m, 0) }
+        if !mods.isEmpty { armed.removeAll() }
+    }
+
+    // MARK: Mac VoiceOver key (holds Control and Option)
+
+    func toggleVoiceOverKey() {
+        if voiceOverKeyDown {
+            releaseVoiceOverKey(silent: false)
+        } else {
+            guard running() else { return }
+            henge_vm_key(Keys.control, 1)
+            henge_vm_key(Keys.option, 1)
+            voiceOverKeyDown = true
+            announce("Mac VoiceOver key, on. Control and Option are held down in the Mac.")
+        }
+    }
+
+    func releaseVoiceOverKey(silent: Bool) {
+        guard voiceOverKeyDown else { return }
+        henge_vm_key(Keys.option, 0)
+        henge_vm_key(Keys.control, 0)
+        voiceOverKeyDown = false
+        if !silent { announce("Mac VoiceOver key, off. Control and Option are released.") }
+    }
+
+    /// The Mac stopped or restarted: let go of every held key and go back to chat typing.
+    func resetForStoppedMac() {
+        if voiceOverKeyDown {
+            henge_vm_key(Keys.option, 0)
+            henge_vm_key(Keys.control, 0)
+            voiceOverKeyDown = false
+        }
+        if !armed.isEmpty { armed.removeAll() }
+        macMode = false
+    }
+}

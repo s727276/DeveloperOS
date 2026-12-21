@@ -361,15 +361,25 @@ enum AppleModelPlanner {
     static func directPlan(prompt: String) -> Plan? {
         let text = prompt.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         func has(_ words: [String]) -> Bool { words.contains { text.contains($0) } }
-        let off = has(["disable", "turn off", "turn it off", "shut off", "switch off", "stop", "kill", "off", "remove", "deactivate"])
-        guard off else { return nil }
-
+        let off = has(Self.offWords)
+        let on = has(Self.onWords)
         if has(["voiceover", "voice over", "voice-over"]) {
-            return Plan(
-                summary: "VoiceOver is off in the Mac.",
-                steps: [Step(purpose: "I am turning off VoiceOver in the Mac.",
-                             command: "defaults write com.apple.universalaccess voiceOverTouchEnabled -bool false; defaults write com.apple.universalaccess voiceOverOnOffKey -bool false; killall VoiceOver 2>/dev/null || true")])
+            if off {
+                return Plan(
+                    summary: "VoiceOver is off in the Mac, and automatic setup clicks can run again.",
+                    steps: [Step(purpose: "I am turning off VoiceOver in the Mac.",
+                                 command: "defaults write com.apple.universalaccess voiceOverTouchEnabled -bool false; defaults write com.apple.universalaccess voiceOverOnOffKey -bool false; killall VoiceOver 2>/dev/null || true")])
+            }
+            if on {
+                // Andrew asked for Mac VoiceOver. The automatic setup driver never does this itself.
+                return Plan(
+                    summary: "VoiceOver is on in the Mac, and automatic setup clicks are paused.",
+                    steps: [Step(purpose: "I am turning on VoiceOver in the Mac.",
+                                 command: "defaults write com.apple.universalaccess voiceOverTouchEnabled -bool true; defaults write com.apple.universalaccess voiceOverOnOffKey -bool true; open -b com.apple.VoiceOver 2>/dev/null || open /System/Library/CoreServices/VoiceOver.app 2>/dev/null || true; sleep 1; pgrep -x VoiceOver >/dev/null && echo 'VoiceOver is now running.' || echo 'VoiceOver did not start. Open System Settings, Accessibility, VoiceOver and turn it on by hand.'")])
+            }
+            return nil
         }
+        guard off else { return nil }
         if has(["screen saver", "screensaver"]) {
             return Plan(
                 summary: "The screen saver is off in the Mac.",
@@ -388,6 +398,19 @@ enum AppleModelPlanner {
                 steps: [Step(purpose: "I am turning off automatic update checks in the Mac.",
                              command: "defaults write com.apple.SoftwareUpdate AutomaticCheckEnabled -bool false; defaults write com.apple.SoftwareUpdate AutomaticDownload -bool false; defaults write com.apple.SoftwareUpdate CriticalUpdateInstall -bool false")])
         }
+        return nil
+    }
+
+    private static let offWords = ["disable", "turn off", "turn it off", "shut off", "switch off", "stop", "kill", "off", "remove", "deactivate"]
+    private static let onWords = ["turn on", "turn it on", "enable", "switch on", "activate", "voiceover on", "voice over on", "voice-over on"]
+
+    /// True when Andrew's message asks to turn Mac VoiceOver on, false for off, nil for other text.
+    /// The app uses this to pause automatic setup clicks while Mac VoiceOver is on.
+    static func voiceOverChange(prompt: String) -> Bool? {
+        let text = prompt.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.contains("voiceover") || text.contains("voice over") || text.contains("voice-over") else { return nil }
+        if offWords.contains(where: { text.contains($0) }) { return false }
+        if onWords.contains(where: { text.contains($0) }) { return true }
         return nil
     }
 

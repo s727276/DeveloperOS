@@ -126,6 +126,21 @@ enum Keys {
     static let left: UInt16 = 105
     static let right: UInt16 = 106
     static let down: UInt16 = 108
+    static let returnKey: UInt16 = 28
+    static let deleteForward: UInt16 = 111
+    static let space: UInt16 = 57
+    static let f1: UInt16 = 59
+    static let f2: UInt16 = 60
+    static let f3: UInt16 = 61
+    static let f4: UInt16 = 62
+    static let f5: UInt16 = 63
+    static let f6: UInt16 = 64
+    static let f7: UInt16 = 65
+    static let f8: UInt16 = 66
+    static let f9: UInt16 = 67
+    static let f10: UInt16 = 68
+    static let f11: UInt16 = 87
+    static let f12: UInt16 = 88
     private static let letters: [Character: UInt16] = [
         "q": 16, "w": 17, "e": 18, "r": 19, "t": 20, "y": 21, "u": 22, "i": 23, "o": 24, "p": 25,
         "a": 30, "s": 31, "d": 32, "f": 33, "g": 34, "h": 35, "j": 36, "k": 37, "l": 38,
@@ -169,6 +184,15 @@ enum Keys {
         else if let lower = c.lowercased().first, let code = letters[lower] { press(code, shifted: true) }
         else if let code = plain[c] { press(code) }
         else if let code = shifted[c] { press(code, shifted: true) }
+    }
+
+    /// The key code for one typed character, or nil for a character the Mac keyboard has no key for.
+    static func code(for c: Character) -> UInt16? {
+        if let code = letters[c] { return code }
+        if let lower = c.lowercased().first, let code = letters[lower] { return code }
+        if let code = plain[c] { return code }
+        if let code = shifted[c] { return code }
+        return nil
     }
 }
 

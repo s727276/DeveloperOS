@@ -9,7 +9,9 @@ struct ChatView: View {
     @State private var showInstall = false
     @State private var showFullScreenMac = false
     @State private var handoffNote: String?
-    @FocusState private var inputFocused: Bool
+    @State private var showTrackpad = false
+    @State private var stashedDraft = ""
+    @ObservedObject private var keys = MacKeyboardState.shared
 
     private let quickPrompts = ["Install Homebrew", "Build a tip calculator for iPhone", "Make a notes app for iPhone"]
 
@@ -22,6 +24,7 @@ struct ChatView: View {
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
                         .padding(.bottom, 8)
+                    macControls
                     conversation
                     composer
                 }
@@ -31,6 +34,21 @@ struct ChatView: View {
             .toolbarBackground(Desk.tabBar, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .sheet(isPresented: $showInstall) { InstallView() }
+            .sheet(isPresented: $keys.moreShortcuts) { MoreShortcutsView() }
+            .onChange(of: keys.macMode) { on in
+                if on {
+                    stashedDraft = draft
+                    draft = ""
+                    UIAccessibility.post(notification: .announcement, argument: "Mac keyboard on. Text goes to the Mac.")
+                } else {
+                    if !stashedDraft.isEmpty {
+                        draft = stashedDraft
+                        stashedDraft = ""
+                    }
+                    keys.releaseVoiceOverKey(silent: true)
+                    UIAccessibility.post(notification: .announcement, argument: "Chat keyboard on. Text goes to the chat.")
+                }
+            }
             .fullScreenCover(isPresented: $showFullScreenMac, onDismiss: {
                 // The big view takes the Mac's display layer while it is open. Give the
                 // small square the layer back as soon as the big view is gone.
@@ -274,10 +292,93 @@ struct ChatView: View {
         .padding(.bottom, 6)
     }
 
+    // MARK: Mac controls
+
+    /// Buttons for the Mac keyboard, the Mac trackpad and Mac VoiceOver. Plain buttons, so iPhone
+    /// VoiceOver reads them clearly.
+    private var macControls: some View {
+        VStack(spacing: 8) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                Button {
+                    openMacKeys()
+                } label: {
+                    controlLabel("Mac keys")
+                }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .accessibilityLabel("Open Mac keys")
+                .accessibilityHint("Opens the iPhone keyboard with the Mac key row. Text you type goes to the Mac.")
+
+                Button {
+                    showTrackpad = true
+                } label: {
+                    controlLabel("Mac trackpad")
+                }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .accessibilityLabel("Open Mac trackpad")
+                .accessibilityHint("Opens a trackpad for the Mac with the Mac VoiceOver key.")
+
+                Button {
+                    session.send("turn on VoiceOver in the Mac")
+                } label: {
+                    controlLabel("Turn on VoiceOver in the Mac")
+                }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .accessibilityLabel("Turn on VoiceOver in the Mac")
+                .accessibilityHint("Handled on this iPhone with no model and no key. Turns on VoiceOver inside the Mac and pauses automatic setup clicks.")
+
+                Button {
+                    session.send("turn off VoiceOver in the Mac")
+                } label: {
+                    controlLabel("Turn off VoiceOver in the Mac")
+                }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .accessibilityLabel("Turn off VoiceOver in the Mac")
+                .accessibilityHint("Handled on this iPhone with no model and no key. Turns off VoiceOver inside the Mac.")
+            }
+            Text(session.macVoiceOverOn ? "Mac VoiceOver is on. Automatic setup clicks are paused." : "Mac VoiceOver is off.")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(session.macVoiceOverOn ? Desk.accentLight : Desk.dim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
+    }
+
+    private func controlLabel(_ text: String) -> some View {
+        Text(text)
+            .lineLimit(2)
+            .minimumScaleFactor(0.7)
+            .multilineTextAlignment(.center)
+    }
+
+    private func openMacKeys() {
+        guard session.vmState == 1 else {
+            UIAccessibility.post(notification: .announcement, argument: "The Mac is not running.")
+            return
+        }
+        keys.setMacMode(true)
+        keys.requestFocus()
+    }
+
     // MARK: Composer
 
     private var composer: some View {
         VStack(spacing: 8) {
+            if keys.macMode {
+                HStack(spacing: 8) {
+                    Text("Mac keyboard on. Text goes to the Mac.")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Desk.accentLight)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("Chat typing") { keys.setMacMode(false) }
+                        .buttonStyle(VibeButtonStyle(compact: true))
+                        .frame(width: 120)
+                        .accessibilityLabel("Back to chat typing")
+                        .accessibilityHint("Switches the keyboard back to the chat box.")
+                }
+            }
             if session.busy || session.planning {
                 HStack(spacing: 10) {
                     ProgressView().tint(Desk.accentLight)
@@ -292,19 +393,12 @@ struct ChatView: View {
                 }
             }
             HStack(alignment: .bottom, spacing: 10) {
-                TextField("Tell the agent what to build", text: $draft, axis: .vertical)
-                    .lineLimit(1...5)
-                    .font(.title3)
-                    .foregroundStyle(Desk.text)
+                MacComposerField(text: $draft, placeholder: "Tell the agent what to build", onSubmit: sendDraft)
+                    .frame(minHeight: 24)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                     .background(Desk.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Desk.hairline, lineWidth: 1))
-                    .focused($inputFocused)
-                    .submitLabel(.send)
-                    .onSubmit { sendDraft() }
-                    .accessibilityLabel("Prompt")
-                    .accessibilityHint("Type or dictate what you want the agent to build or install.")
                 Button(action: sendDraft) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 22, weight: .bold))
@@ -322,6 +416,10 @@ struct ChatView: View {
         .padding(.bottom, 10)
         .background(Desk.tabBar.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) { Rectangle().fill(Desk.hairline).frame(height: 0.5) }
+        .sheet(isPresented: $showTrackpad) {
+            MacTrackpadPanel(session: session)
+                .presentationDetents([.large])
+        }
     }
 
     private var canSendDraft: Bool {

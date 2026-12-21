@@ -16,9 +16,21 @@ import UIKit
 struct Trackpad: UIViewRepresentable {
     /// Four fingers tapped together: the session shows its hidden controls.
     static let revealTap = Notification.Name("henge.trackpad.revealTap")
+    /// Taps click even when Settings > Trackpad uses the volume buttons.
+    var forceClicks = false
+    /// A quick double tap holds the left button down so moving drags, until the next tap.
+    var doubleTapDrag = false
 
-    func makeUIView(context: Context) -> Surface { Surface() }
-    func updateUIView(_ view: Surface, context: Context) {}
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface()
+        view.forceClicks = forceClicks
+        view.doubleTapDrag = doubleTapDrag
+        return view
+    }
+    func updateUIView(_ view: Surface, context: Context) {
+        view.forceClicks = forceClicks
+        view.doubleTapDrag = doubleTapDrag
+    }
 
     final class Surface: UIView, UIPointerInteractionDelegate {
         /// The emulated pad's sensor, in the Magic Trackpad 2's own units.
@@ -41,7 +53,12 @@ struct Trackpad: UIViewRepresentable {
         private var holding = false
         private var holdTimer: Timer?
         private let buzz = UIImpactFeedbackGenerator(style: .medium)
-        private var tapsClick: Bool { VolumeClicks.inputMode == .touchscreen }
+        var forceClicks = false
+        var doubleTapDrag = false
+        /* Double-tap drag: the left button stays down until the next tap or a second finger. */
+        private var dragArmed = false
+        private var lastTapEnd: Date?
+        private var tapsClick: Bool { forceClicks || VolumeClicks.inputMode == .touchscreen }
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -104,6 +121,10 @@ struct Trackpad: UIViewRepresentable {
                     holding = false
                     henge_vm_mouse_button(0, 0)
                 }
+                if dragArmed { /* a pinch or swipe lets go of the double-tap drag */
+                    dragArmed = false
+                    henge_vm_mouse_button(0, 0)
+                }
             } else {
                 armHold()
             }
@@ -145,20 +166,52 @@ struct Trackpad: UIViewRepresentable {
             /* The whole gesture is over. */
             if tapsClick {
                 cancelHold()
-                let quick = Date().timeIntervalSince(started) < Self.tapTime
+                let now = Date()
+                let quick = now.timeIntervalSince(started) < Self.tapTime
                 let still = travelled < Self.tapDistance
                 if holding {
                     holding = false
                     henge_vm_mouse_button(0, 0) /* let go of the drag */
+                    lastTapEnd = nil
                 } else if quick && still {
-                    if mostFingers == 1 { click(0) }      /* a tap is a left click */
-                    else if mostFingers == 2 { click(1) } /* a two-finger tap is a right click */
+                    if mostFingers == 1 {
+                        if dragArmed {
+                            /* The next tap lets go of the double-tap drag. */
+                            dragArmed = false
+                            henge_vm_mouse_button(0, 0)
+                            buzz.impactOccurred()
+                            lastTapEnd = nil
+                        } else if doubleTapDrag, let last = lastTapEnd, now.timeIntervalSince(last) < 0.35 {
+                            /* Second quick tap: hold the left button down so moving drags. */
+                            dragArmed = true
+                            henge_vm_mouse_button(0, 1)
+                            buzz.impactOccurred()
+                            lastTapEnd = nil
+                        } else {
+                            click(0) /* a tap is a left click */
+                            lastTapEnd = now
+                        }
+                    } else if mostFingers == 2 { click(1) } /* a two-finger tap is a right click */
+                } else {
+                    lastTapEnd = nil
                 }
             }
             if mostFingers >= 4, travelled < Self.tapDistance * 3, Date().timeIntervalSince(started) < Self.tapTime * 2 {
                 NotificationCenter.default.post(name: Trackpad.revealTap, object: nil)
             }
             StickyKeys.shared.releaseAll()
+        }
+
+        /// Let go of any held mouse button when the pad leaves the screen, so nothing stays stuck.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window == nil else { return }
+            cancelHold()
+            if holding || dragArmed {
+                holding = false
+                dragArmed = false
+                henge_vm_mouse_button(0, 0)
+            }
         }
 
         /// A brief press of a mouse button: down then up.

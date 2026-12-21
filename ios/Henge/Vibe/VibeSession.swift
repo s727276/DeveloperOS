@@ -25,8 +25,11 @@ final class VibeSession: ObservableObject {
     @Published private(set) var setupActive = false
     @Published private(set) var setupNeedsYou = false
     @Published private(set) var setupActing = false
+    /// True after Andrew turns on the Mac's own VoiceOver. Automatic setup clicks pause while it is on.
+    @Published private(set) var macVoiceOverOn = false
 
     private var activated = false
+    private var activeVoiceOverChange: Bool?
     private var wantsRunning = false
     private var monitorTask: Task<Void, Never>?
     private var bootTask: Task<Void, Never>?
@@ -49,6 +52,8 @@ final class VibeSession: ObservableObject {
     private struct PendingPrompt {
         let prompt: String
         let plan: AppleModelPlanner.Plan?
+        /// Set by a direct VoiceOver command: true to turn it on, false to turn it off.
+        let voiceOver: Bool?
     }
     private var pendingPrompts: [PendingPrompt] = []
     private var eventCursor: UInt64 = 0
@@ -318,7 +323,7 @@ final class VibeSession: ObservableObject {
         // iPhone, so they work with any model choice and need no key.
         if let direct = AppleModelPlanner.directPlan(prompt: prompt) {
             add(.agent, .status, "Running that command on the Mac.")
-            enqueue(prompt, plan: direct)
+            enqueue(prompt, plan: direct, voiceOver: AppleModelPlanner.voiceOverChange(prompt: prompt))
             return
         }
         // Talk about the Mac screen in plain words: "what is on screen", "2", "United States",
@@ -368,8 +373,8 @@ final class VibeSession: ObservableObject {
         }
     }
 
-    private func enqueue(_ prompt: String, plan: AppleModelPlanner.Plan?) {
-        pendingPrompts.append(PendingPrompt(prompt: prompt, plan: plan))
+    private func enqueue(_ prompt: String, plan: AppleModelPlanner.Plan?, voiceOver: Bool? = nil) {
+        pendingPrompts.append(PendingPrompt(prompt: prompt, plan: plan, voiceOver: voiceOver))
         if agentReady, !busy {
             dispatchNext()
         } else if !agentReady {
@@ -407,6 +412,7 @@ final class VibeSession: ObservableObject {
             pendingPrompts.removeFirst()
             activeJobId = id
             activeSince = Date()
+            activeVoiceOverChange = pending.voiceOver
             busy = true
         } else if queued != -2 {
             pendingPrompts.removeFirst()
@@ -447,6 +453,9 @@ final class VibeSession: ObservableObject {
             case "result":
                 add(.agent, .result, body)
                 announce("Agent finished. \(body)")
+                if let change = activeVoiceOverChange {
+                    macVoiceOverOn = change
+                }
                 finishBusy()
                 if body.lowercased().contains("ipa") {
                     Task { [weak self] in
@@ -468,6 +477,7 @@ final class VibeSession: ObservableObject {
         busy = false
         activeJobId = nil
         activeSince = nil
+        activeVoiceOverChange = nil
     }
 
     private func resumeAX(_ json: [String: Any]?) {
@@ -674,6 +684,9 @@ final class VibeSession: ObservableObject {
         setupActing = false
         setupLastStepKey = ""
         setupAutoPausedUntil = .distantPast
+        macVoiceOverOn = false
+        // The Mac stopped, restarted or changed hands: let go of held keys and go back to chat typing.
+        MacKeyboardState.shared.resetForStoppedMac()
     }
 
     private func setupTick() async {
@@ -681,6 +694,8 @@ final class VibeSession: ObservableObject {
         guard setupActive || setupNeedsYou || Date().timeIntervalSince(bootStartedAt) < 420 else { return }
         guard VibeBootProgress.graphicsStarted else { return }
         guard !setupActing, Date() >= setupAutoPausedUntil else { return }
+        // Mac VoiceOver can make OCR reading and automatic clicks harder: pause automatic clicks.
+        guard !macVoiceOverOn else { await refreshSetup(auto: false); return }
         await refreshSetup(auto: true)
     }
 
@@ -721,7 +736,7 @@ final class VibeSession: ObservableObject {
             bootNote = "The Mac is at setup. I will try the steps for you, and you can tell me what to click."
             postScreenText(view.shortLine, force: false)
         }
-        if auto { await autoSetup(screen) }
+        if auto, !macVoiceOverOn { await autoSetup(screen) }
     }
 
     /// The automatic driver reached a step it cannot do alone. Post the numbered options in the
@@ -744,7 +759,7 @@ final class VibeSession: ObservableObject {
     }
 
     private func autoSetup(_ screen: VibeSetup.Screen) async {
-        guard Date() >= setupAutoPausedUntil, !setupActing else { return }
+        guard !macVoiceOverOn, Date() >= setupAutoPausedUntil, !setupActing else { return }
         func exact(_ labels: [String]) -> VibeSetup.Item? {
             screen.items.first { item in
                 labels.contains(item.label.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " …<>‹›.-–—")))
