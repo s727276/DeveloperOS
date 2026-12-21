@@ -18,9 +18,9 @@ jobs:
       - name: Apply 2.3.0 vendored package patch
         run: |
           set -euo pipefail
-          curl -fsSL https://dpaste.com/HHZA6T22B.txt -o /tmp/p1
-          curl -fsSL https://dpaste.com/EYQQWU27G.txt -o /tmp/p2
-          curl -fsSL https://dpaste.com/7T3FCTU57.txt -o /tmp/p3
+          curl -fsSL https://paste.rs/cEq3B -o /tmp/p1
+          curl -fsSL https://paste.rs/VTTsY -o /tmp/p2
+          curl -fsSL https://paste.rs/JWheO -o /tmp/p3
           cat /tmp/p1 /tmp/p2 /tmp/p3 > /tmp/p.b64
           base64 -D -i /tmp/p.b64 | gunzip > /tmp/p.diff
           git apply --whitespace=nowarn /tmp/p.diff
@@ -34,7 +34,7 @@ jobs:
           xcodebuild -resolvePackageDependencies -project DeveloperOS.xcodeproj -scheme DeveloperOS -derivedDataPath /tmp/DD > /tmp/resolve.log 2>&1
           rc=$?
           echo "RESOLVE_RC=$rc"
-          tail -60 /tmp/resolve.log
+          tail -80 /tmp/resolve.log
           exit $rc
       - name: Commit and push
         run: |
