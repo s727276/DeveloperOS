@@ -1,4 +1,4 @@
-name: Temp upload 2.4.0
+name: Temp verify and upload 2.4.0
 
 on:
   workflow_dispatch: {}
@@ -9,13 +9,24 @@ permissions:
 jobs:
   upload:
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
+      - name: Check out policy and mock
+        uses: actions/checkout@v4
+        with:
+          ref: 841bff935768f2055a621f5b09c40a676863bed3
+      - name: Mock fill policy
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mock
+          cp tests/vibe_account_fill_mock.swift /tmp/mock/main.swift
+          xcrun swiftc ios/Henge/Vibe/VibeAccountFillPolicy.swift /tmp/mock/main.swift -o /tmp/mock/account-fill-mock
+          /tmp/mock/account-fill-mock
       - name: Download built IPA
         uses: actions/download-artifact@v4
         with:
-          name: DeveloperOS-ipa-1142e2a9ba2846f12ca4d91dab10ec045dc25b8a
-          run-id: 50843833853
+          name: DeveloperOS-ipa-841bff935768f2055a621f5b09c40a676863bed3
+          run-id: 50852662354
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: artifact
       - name: Verify IPA strings and version
@@ -34,7 +45,7 @@ jobs:
           test "$V" = "2.4.0"
           test "$B" = "21"
           strings -a "$APP/DeveloperOS" > /tmp/ipa-strings.txt
-          for s in "Fill Mac account in Setup Assistant" "Setup Assistant is not in front." "Waiting for the name field" "Waiting for the account name field" "Waiting for the password field" "Waiting for the confirm password field" "Name filled" "Account name filled" "Password filled" "Confirm password filled" "Mac account filled" "No Mac account is saved. Open Settings, Mac account, and save your full name, account name and password first."; do
+          for s in "Fill Mac account in Setup Assistant" "Setup Assistant is not in front." "Waiting for the name field" "Waiting for the account name field" "Waiting for the password field" "Waiting for the confirm password field" "Name filled" "Account name filled" "Password filled" "Confirm password filled" "Mac account filled" "Name filled. Waiting for the account name field." "Account name filled. Waiting for the password field." "Password filled. Waiting for the confirm password field." "Password filled. Mac account filled." "Confirm password filled. Mac account filled." "No Mac account is saved. Open Settings, Mac account, and save your full name, account name and password first."; do
             if grep -Fq "$s" /tmp/ipa-strings.txt; then
               echo "found: $s"
             else
