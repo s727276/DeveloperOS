@@ -733,7 +733,7 @@ final class VibeWebRemote: ObservableObject {
     <h1>Developer OS remote</h1>
     <p id="status" class="status" role="status" aria-live="assertive">Connecting to the iPhone.</p>
     <p id="lost" class="lost" role="alert"></p>
-    <p class="note">This page is the full Mac remote. The live Mac screen picture is also a trackpad. Use the trackpad or the picture, the Mac VoiceOver key, the keys and function keys, the text box, the agent box and the Mac screen buttons. Mac sound and Mac VoiceOver speech play here when you tap Play Mac sound. Sound also plays on the iPhone.</p>
+    <p class="note">This page is the full Mac remote. The live Mac screen picture is the Mac trackpad too. Use the trackpad or the picture, the Mac VoiceOver key, the keys and function keys, the text box, the agent box and the Mac screen buttons. Mac sound and Mac VoiceOver speech play here when you tap Play Mac sound. Sound also plays on the iPhone.</p>
 
     <h2>Mac VoiceOver key</h2>
     <button type="button" id="voKeyBtn" aria-pressed="false" aria-label="Mac VoiceOver key, off. Double tap to turn it on.">Mac VoiceOver key, off</button>
@@ -743,7 +743,7 @@ final class VibeWebRemote: ObservableObject {
     <h2>Mac trackpad</h2>
     <div id="pad" role="application" aria-roledescription="trackpad" aria-label="Mac trackpad. One finger moves the pointer. Tap clicks. Two-finger tap right-clicks. Two-finger drag scrolls. Press and hold then move drags.">Mac trackpad.<br>One finger move: move the pointer.<br>Tap: click.<br>Two-finger tap: right click.<br>Two-finger drag: scroll.<br>Press and hold, then move: drag.<br>Double tap, then move: drag. Tap once to let go.</div>
     <p id="padState" role="status" aria-live="polite">Ready.</p>
-    <p class="note">Gestures on the trackpad: one finger move moves the Mac pointer. Tap once to click. Two-finger tap is a right click. Two-finger drag scrolls. Press and hold, then move, drags. Double tap, then move, drags; tap once to let go. The Mac screen picture below works as a trackpad too: drag on the picture to move the pointer, tap the picture to click at that point, two-finger tap the picture to right-click there, and two-finger drag the picture to scroll. With the Mac VoiceOver key on, the trackpad and the picture drive Mac VoiceOver. With iPad VoiceOver off, the trackpad area and the picture receive these touches directly. With iPad VoiceOver on, Safari uses one-finger and two-finger swipes for VoiceOver itself, so use the VoiceOver pad controls below, the screen text buttons, the agent buttons and the other buttons; those work with VoiceOver on and off.</p>
+    <p class="note">Gestures on the trackpad: one finger move moves the Mac pointer. Tap once to click. Two-finger tap is a right click. Two-finger drag scrolls. Press and hold, then move, drags. Double tap, then move, drags; tap once to let go. The Mac screen picture below is the same Mac trackpad, with the same touches. With the Mac VoiceOver key on, the trackpad and the picture drive Mac VoiceOver. With iPhone or iPad VoiceOver off, the trackpad area and the picture receive these touches directly. With VoiceOver on, Safari uses one-finger and two-finger swipes for VoiceOver itself, so use the VoiceOver pad controls below, the screen text buttons, the agent buttons and the other buttons; those work with VoiceOver on and off.</p>
     <h3>VoiceOver pad controls</h3>
     <div class="row" role="group" aria-label="VoiceOver pad controls">
     <button type="button" data-pad="left" aria-label="Move the Mac pointer left">Pointer left</button>
@@ -797,8 +797,8 @@ final class VibeWebRemote: ObservableObject {
     </div>
 
     <h2>Mac screen trackpad</h2>
-    <p class="note">The live Mac screen picture below is also a trackpad. Drag on the picture to move the Mac pointer as a trackpad move. Tap the picture to click at that point. Two-finger tap the picture to right-click there. Two-finger drag the picture to scroll. With the Mac VoiceOver key on, the same touches on the picture drive Mac VoiceOver, like an iPad screen: one finger reads, swipes move, double tap activates. Press and hold the picture, then move, to drag.</p>
-    <a id="screenWrap" href="#" role="button" aria-roledescription="trackpad" aria-label="Live Mac screen trackpad. The Mac screen picture is a trackpad. Drag to move the Mac pointer. Tap to click at that point. Two-finger tap to right-click there. Two-finger drag to scroll. With the Mac VoiceOver key on, one finger reads, swipes move and double tap activates."><img id="screen" alt="Live Mac screen, also a trackpad" src="/frame.jpg" draggable="false"></a>
+    <p class="note">The live Mac screen picture below is the same Mac trackpad as the trackpad above. It sends the same Magic Trackpad touches to the Mac as the trackpad in the iPhone app. One finger on the picture moves the Mac pointer. Tap to click. Two-finger tap to right-click. Two-finger drag to scroll. Press and hold, then move, to drag. Double tap, then move, to drag; tap once to let go. With the Mac VoiceOver key on, the same touches on the picture drive Mac VoiceOver: one finger reads, swipes move, double tap activates.</p>
+    <a id="screenWrap" href="#" role="button" aria-roledescription="trackpad" aria-label="Live Mac screen trackpad. The Mac screen picture is the Mac trackpad. Drag to move the Mac pointer. Tap to click. Two-finger tap to right-click. Two-finger drag to scroll. With the Mac VoiceOver key on, one finger reads, swipes move and double tap activates."><img id="screen" alt="Live Mac screen, also a trackpad" src="/frame.jpg" draggable="false"></a>
     <p id="screenState" role="status" aria-live="polite">Ready.</p>
 
     <h2>Agent</h2>
@@ -888,19 +888,16 @@ final class VibeWebRemote: ObservableObject {
         .catch(function(){networkFail();return null;});
     }
 
-    // Mac screen picture and buttons. Keyboard and iPad VoiceOver activation of the picture
-    // (a click event with no touch) clicks at that point; real touches use the picture trackpad below.
-    function clickAt(ev){
-      var rect=img.getBoundingClientRect();
-      var x=(ev.clientX-rect.left)/rect.width;
-      var y=(ev.clientY-rect.top)/rect.height;
-      if(!(x>0&&x<1&&y>0&&y<1)){x=0.5;y=0.5;}
-      post('/click','x='+x.toFixed(4)+'&y='+y.toFixed(4)).then(function(res){
-        if(res&&res.ok){scrSay('Clicked at '+Math.round(x*100)+' percent across and '+Math.round(y*100)+' percent down.');}
+    // Mac screen picture and buttons. Keyboard or iPhone VoiceOver activation of the picture
+    // (a click event with no touch) presses the left mouse button, like the Click button in the
+    // app; real touches use the shared trackpad handler below.
+    wrap.addEventListener('click',function(ev){
+      ev.preventDefault();
+      post('/pointer','action=click&button=0').then(function(res){
+        if(res&&res.ok){scrSay('Clicked in the Mac.');}
         else if(res){scrSay(res.error||'The click did nothing on the Mac.');}
       });
-    }
-    wrap.addEventListener('click',function(ev){ev.preventDefault();clickAt(ev);});
+    });
     function buildItems(list){
       itemsEl.innerHTML='';
       list.forEach(function(it){
@@ -984,15 +981,18 @@ final class VibeWebRemote: ObservableObject {
     document.getElementById('returnTypeBtn').addEventListener('click',function(){typeSend(true);});
     typeBox.addEventListener('keydown',function(ev){if(ev.key==='Enter'){document.getElementById('typeBtn').click();}});
 
-    // Mac trackpad: raw fingers go to the Mac's own Magic Trackpad device. The Mac moves the
-    // pointer, scrolls with two fingers, and takes Mac VoiceOver gestures.
+    // Mac trackpad (1.7.1): raw fingers go to the Mac's own Magic Trackpad device, the same
+    // henge_vm_touch device and the same gesture logic as Trackpad.swift in the phone app.
+    // Finger phases 0, 1 and 2 go out with a frame on each move; a quick one-finger tap is a
+    // left click, a quick two-finger tap is a right click, a press and hold or a quick double
+    // tap holds the left button down, and a finger move while held drags. The Mac moves the
+    // pointer, scrolls with two fingers and takes Mac VoiceOver gestures. The big trackpad
+    // and the Mac screen picture share this one handler.
     var pad=document.getElementById('pad');
     var SENSOR_W=8134,SENSOR_H=5206;
-    var padFingers={},padLast={},padFree=[1,2,3,4,5];
-    var padStart=0,padTravel=0,padMost=0,padHolding=false,padDragArmed=false,padLastTapEnd=0,padHoldTimer=null;
-    var padBatch=[],padFrame=false,padTs=0,padSending=false,padErrorShown=false,padFlushTimer=null;
-    function padSensor(clientX,clientY){
-      var rect=pad.getBoundingClientRect();
+    var padBatch=[],padFrame=false,padTs=0,padSending=false,padErrorShown=false,padFlushTimer=null,padFailSay=null;
+    function padSensor(el,clientX,clientY){
+      var rect=el.getBoundingClientRect();
       var w=Math.max(rect.width,1),h=Math.max(rect.height,1);
       var scale=Math.min(SENSOR_W/w,SENSOR_H/h);
       var x=(clientX-rect.left-w/2)*scale+SENSOR_W/2;
@@ -1006,7 +1006,7 @@ final class VibeWebRemote: ObservableObject {
       if(!padFlushTimer){padFlushTimer=setTimeout(padFlush,28);}
     }
     function padFailed(msg){
-      if(!padErrorShown){padErrorShown=true;padSay(msg);}
+      if(!padErrorShown){padErrorShown=true;(padFailSay||padSay)(msg);}
     }
     function padFlush(){
       padFlushTimer=null;
@@ -1025,276 +1025,119 @@ final class VibeWebRemote: ObservableObject {
         })
         .catch(function(){padSending=false;networkFail();});
     }
-    function padCancelHold(){if(padHoldTimer){clearTimeout(padHoldTimer);padHoldTimer=null;}}
-    function padArmHold(){
-      padCancelHold();
-      padHoldTimer=setTimeout(function(){
-        padHoldTimer=null;
-        if(Object.keys(padFingers).length===1&&padTravel<8){
-          padHolding=true;
-          post('/pointer','action=down&button=0');
-          padSay('Dragging. Move one finger, then lift to let go.');
-        }
-      },420);
-    }
-    function padButtonUp(){
-      if(padHolding){padHolding=false;post('/pointer','action=up&button=0');}
-      if(padDragArmed){padDragArmed=false;post('/pointer','action=up&button=0');}
-    }
-    pad.addEventListener('touchstart',function(ev){
-      ev.preventDefault();
-      var any=Object.keys(padFingers).length===0;
-      if(any){padStart=performance.now();padTravel=0;padMost=0;}
-      for(var i=0;i<ev.changedTouches.length;i++){
-        var t=ev.changedTouches[i];
-        if(padFingers[t.identifier]!==undefined||!padFree.length){continue;}
-        var id=padFree.shift();padFingers[t.identifier]=id;
-        padLast[t.identifier]=[t.clientX,t.clientY];
-        var p=padSensor(t.clientX,t.clientY);
-        padQueue(id,0,p[0],p[1],false);
+    function bindTrackpad(el,sayFn,failFn){
+      var fingers={},last={},free=[1,2,3,4,5];
+      var start=0,travel=0,most=0,holding=false,dragArmed=false,lastTapEnd=0,holdTimer=null;
+      function cancelHold(){if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}}
+      function releaseHeld(){
+        if(holding){holding=false;post('/pointer','action=up&button=0');}
+        if(dragArmed){dragArmed=false;post('/pointer','action=up&button=0');}
       }
-      var count=Object.keys(padFingers).length;
-      padMost=Math.max(padMost,count);
-      pad.classList.add('live');
-      if(count>=2){
-        padCancelHold();
-        padButtonUp();
-      } else if(count===1){
-        padArmHold();
-      }
-    },{passive:false});
-    pad.addEventListener('touchmove',function(ev){
-      ev.preventDefault();
-      for(var i=0;i<ev.changedTouches.length;i++){
-        var t=ev.changedTouches[i];var id=padFingers[t.identifier];
-        if(id===undefined){continue;}
-        var prev=padLast[t.identifier];
-        if(prev){padTravel+=Math.abs(t.clientX-prev[0])+Math.abs(t.clientY-prev[1]);}
-        padLast[t.identifier]=[t.clientX,t.clientY];
-        var p=padSensor(t.clientX,t.clientY);
-        padQueue(id,1,p[0],p[1],true);
-      }
-      if(padTravel>=8&&!padHolding){padCancelHold();}
-    },{passive:false});
-    function padEnd(ev){
-      ev.preventDefault();
-      var lifted=[];
-      for(var i=0;i<ev.changedTouches.length;i++){
-        var t=ev.changedTouches[i];var id=padFingers[t.identifier];
-        if(id===undefined){continue;}
-        lifted.push(id);
-        padQueue(id,2,0,0,false);
-        delete padFingers[t.identifier];delete padLast[t.identifier];
-        if(padFree.indexOf(id)<0){padFree.push(id);padFree.sort(function(a,b){return a-b;});}
-      }
-      if(!lifted.length){return;}
-      if(Object.keys(padFingers).length>0){return;}
-      pad.classList.remove('live');
-      padCancelHold();
-      var now=performance.now();
-      var quick=(now-padStart)<300;
-      var still=padTravel<8;
-      var wasHolding=padHolding,wasArmed=padDragArmed;
-      if(wasHolding){padHolding=false;post('/pointer','action=up&button=0');}
-      else if(wasArmed&&quick&&still){padDragArmed=false;post('/pointer','action=up&button=0');padLastTapEnd=0;padSay('Stopped dragging.');}
-      else if(quick&&still){
-        if(padMost===1){
-          if(padLastTapEnd&&(now-padLastTapEnd)<350){
-            padDragArmed=true;
+      function armHold(){
+        cancelHold();
+        holdTimer=setTimeout(function(){
+          holdTimer=null;
+          if(Object.keys(fingers).length===1&&travel<8){
+            holding=true;
             post('/pointer','action=down&button=0');
-            padSay('Dragging. Move one finger, then tap once to let go.');
-            padLastTapEnd=0;
-          } else {
-            post('/pointer','action=click&button=0').then(function(res){
-              if(res&&res.ok){padSay('Clicked.');}
-              else if(res){padFailed(res.error||'The click did nothing on the Mac.');}
-            });
-            padLastTapEnd=now;
-          }
-        } else if(padMost===2){
-          post('/pointer','action=rightclick&button=0').then(function(res){
-            if(res&&res.ok){padSay('Right-clicked.');}
-            else if(res){padFailed(res.error||'The right click did nothing on the Mac.');}
-          });
-          padLastTapEnd=0;
-        } else {padLastTapEnd=0;}
-      } else {
-        padLastTapEnd=0;
-      }
-      padMost=0;padTravel=0;
-    }
-    pad.addEventListener('touchend',padEnd,{passive:false});
-    pad.addEventListener('touchcancel',padEnd,{passive:false});
-
-    // Mac screen picture trackpad (1.7.0). With the Mac VoiceOver key off, a drag on the picture
-    // moves the Mac pointer, a tap clicks at that point, a two-finger tap right-clicks there,
-    // a two-finger drag scrolls and press-and-hold then move drags. With the Mac VoiceOver key on,
-    // raw fingers go to the Mac's Magic Trackpad device like the big trackpad, so the picture
-    // works like an iPad screen: one finger reads, swipes move, double tap activates.
-    var scrFingers={},scrLast={},scrFree=[1,2,3,4,5];
-    var scrMost=0,scrTravel=0,scrStart=0,scrHolding=false,scrRaw=false,scrStartPt=null;
-    var scrHoldTimer=null,scrMoveAcc=[0,0],scrMoveTimer=null,scrScrollAcc=[0,0],scrScrollTimer=null;
-    var scrErrorShown=false;
-    function scrSay(t){if(screenStateEl){screenStateEl.textContent=t;}say(t);}
-    function scrFailed(msg){if(!scrErrorShown){scrErrorShown=true;scrSay(msg);}}
-    function scrPoint(clientX,clientY){
-      var rect=img.getBoundingClientRect();
-      var w=Math.max(rect.width,1),h=Math.max(rect.height,1);
-      return [Math.max(0,Math.min(1,(clientX-rect.left)/w)),Math.max(0,Math.min(1,(clientY-rect.top)/h))];
-    }
-    function scrSensor(clientX,clientY){
-      var rect=img.getBoundingClientRect();
-      var w=Math.max(rect.width,1),h=Math.max(rect.height,1);
-      var scale=Math.min(SENSOR_W/w,SENSOR_H/h);
-      var x=(clientX-rect.left-w/2)*scale+SENSOR_W/2;
-      var y=(clientY-rect.top-h/2)*scale+SENSOR_H/2;
-      return [Math.round(Math.max(0,Math.min(SENSOR_W,x))),Math.round(Math.max(0,Math.min(SENSOR_H,y)))];
-    }
-    function scrCancelHold(){if(scrHoldTimer){clearTimeout(scrHoldTimer);scrHoldTimer=null;}}
-    function scrPointerMove(dx,dy){
-      scrMoveAcc[0]+=dx;scrMoveAcc[1]+=dy;
-      if(!scrMoveTimer){scrMoveTimer=setTimeout(scrFlushMove,30);}
-    }
-    function scrFlushMove(){
-      scrMoveTimer=null;
-      var dx=Math.max(-190,Math.min(190,Math.round(scrMoveAcc[0])));
-      var dy=Math.max(-190,Math.min(190,Math.round(scrMoveAcc[1])));
-      scrMoveAcc=[0,0];
-      if(dx===0&&dy===0){return;}
-      post('/pointer','action=move&dx='+dx+'&dy='+dy+'&button=0').then(function(res){
-        if(res&&res.ok){scrErrorShown=false;}
-        else if(res){scrFailed(res.error||'The pointer move did not reach the Mac.');}
-      });
-    }
-    function scrScroll(dx,dy){
-      scrScrollAcc[0]+=dx;scrScrollAcc[1]+=dy;
-      if(!scrScrollTimer){scrScrollTimer=setTimeout(scrFlushScroll,30);}
-    }
-    function scrFlushScroll(){
-      scrScrollTimer=null;
-      var dx=Math.max(-40,Math.min(40,Math.round(scrScrollAcc[0])));
-      var dy=Math.max(-40,Math.min(40,Math.round(scrScrollAcc[1])));
-      scrScrollAcc=[0,0];
-      if(dx===0&&dy===0){return;}
-      post('/pointer','action=scroll&dx='+dx+'&dy='+dy+'&button=0').then(function(res){
-        if(res&&res.ok){scrErrorShown=false;}
-        else if(res){scrFailed(res.error||'The scroll did not reach the Mac.');}
-      });
-    }
-    function scrRelease(id){
-      if(scrFree.indexOf(id)<0){scrFree.push(id);scrFree.sort(function(a,b){return a-b;});}
-    }
-    function scrEnd(ev){
-      ev.preventDefault();
-      if(scrRaw){
-        var lifted=0;
-        for(var i=0;i<ev.changedTouches.length;i++){
-          var t=ev.changedTouches[i];var id=scrFingers[t.identifier];
-          if(id===undefined){continue;}
-          padQueue(id,2,0,0,false);
-          delete scrFingers[t.identifier];delete scrLast[t.identifier];
-          scrRelease(id);lifted++;
-        }
-        if(lifted&&Object.keys(scrFingers).length===0){scrRaw=false;wrap.classList.remove('live');}
-        return;
-      }
-      for(var j=0;j<ev.changedTouches.length;j++){
-        var u=ev.changedTouches[j];
-        delete scrFingers[u.identifier];delete scrLast[u.identifier];
-      }
-      if(Object.keys(scrFingers).length>0){return;}
-      wrap.classList.remove('live');
-      scrCancelHold();
-      var now=performance.now();
-      var quick=(now-scrStart)<300;
-      var still=scrTravel<16;
-      var pt=scrStartPt||[0.5,0.5];
-      if(scrHolding){
-        scrHolding=false;post('/pointer','action=up&button=0');scrSay('Let go in the Mac.');
-      } else if(quick&&still){
-        if(scrMost===1){
-          post('/click','x='+pt[0].toFixed(4)+'&y='+pt[1].toFixed(4)).then(function(res){
-            if(res&&res.ok){scrSay('Clicked at '+Math.round(pt[0]*100)+' percent across and '+Math.round(pt[1]*100)+' percent down.');}
-            else if(res){scrFailed(res.error||'The click did nothing on the Mac.');}
-          });
-        } else if(scrMost===2){
-          post('/click','x='+pt[0].toFixed(4)+'&y='+pt[1].toFixed(4)+'&right=1').then(function(res){
-            if(res&&res.ok){scrSay('Right-clicked at '+Math.round(pt[0]*100)+' percent across and '+Math.round(pt[1]*100)+' percent down.');}
-            else if(res){scrFailed(res.error||'The right click did nothing on the Mac.');}
-          });
-        }
-      }
-      scrMost=0;scrTravel=0;scrStartPt=null;
-    }
-    wrap.addEventListener('touchstart',function(ev){
-      ev.preventDefault();
-      if(Object.keys(scrFingers).length===0&&Object.keys(scrLast).length===0){
-        scrStart=performance.now();scrTravel=0;scrMost=0;scrErrorShown=false;
-        scrStartPt=scrPoint(ev.changedTouches[0].clientX,ev.changedTouches[0].clientY);
-        scrRaw=(voShown===true);
-        scrMoveAcc=[0,0];scrScrollAcc=[0,0];
-      }
-      if(scrRaw){
-        for(var i=0;i<ev.changedTouches.length;i++){
-          var t=ev.changedTouches[i];
-          if(scrFingers[t.identifier]!==undefined||!scrFree.length){continue;}
-          var id=scrFree.shift();scrFingers[t.identifier]=id;scrLast[t.identifier]=[t.clientX,t.clientY];
-          var p=scrSensor(t.clientX,t.clientY);
-          padQueue(id,0,p[0],p[1],false);
-        }
-        scrMost=Math.max(scrMost,Object.keys(scrFingers).length);
-        wrap.classList.add('live');
-        return;
-      }
-      for(var j=0;j<ev.changedTouches.length;j++){
-        var u=ev.changedTouches[j];
-        scrFingers[u.identifier]=true;scrLast[u.identifier]=[u.clientX,u.clientY];
-      }
-      var count=Object.keys(scrFingers).length;
-      scrMost=Math.max(scrMost,count);
-      wrap.classList.add('live');
-      if(count>=2){
-        scrCancelHold();
-        if(scrHolding){scrHolding=false;post('/pointer','action=up&button=0');}
-      } else if(count===1){
-        scrCancelHold();
-        scrHoldTimer=setTimeout(function(){
-          scrHoldTimer=null;
-          if(Object.keys(scrFingers).length===1&&scrTravel<8&&!scrRaw){
-            scrHolding=true;
-            post('/pointer','action=down&button=0');
-            scrSay('Dragging. Move one finger, then lift to let go.');
+            sayFn('Dragging. Move one finger, then lift to let go.');
           }
         },420);
       }
-    },{passive:false});
-    wrap.addEventListener('touchmove',function(ev){
-      ev.preventDefault();
-      for(var i=0;i<ev.changedTouches.length;i++){
-        var t=ev.changedTouches[i];
-        if(scrRaw){
-          var id=scrFingers[t.identifier];
-          if(id===undefined){continue;}
-          var prev=scrLast[t.identifier];
-          if(prev){scrTravel+=Math.abs(t.clientX-prev[0])+Math.abs(t.clientY-prev[1]);}
-          scrLast[t.identifier]=[t.clientX,t.clientY];
-          var p=scrSensor(t.clientX,t.clientY);
-          padQueue(id,1,p[0],p[1],true);
-          continue;
+      el.addEventListener('touchstart',function(ev){
+        ev.preventDefault();
+        padFailSay=failFn;
+        if(Object.keys(fingers).length===0){start=performance.now();travel=0;most=0;}
+        for(var i=0;i<ev.changedTouches.length;i++){
+          var t=ev.changedTouches[i];
+          if(fingers[t.identifier]!==undefined||!free.length){continue;}
+          var id=free.shift();fingers[t.identifier]=id;
+          last[t.identifier]=[t.clientX,t.clientY];
+          var p=padSensor(el,t.clientX,t.clientY);
+          padQueue(id,0,p[0],p[1],false);
         }
-        if(scrFingers[t.identifier]===undefined){continue;}
-        var old=scrLast[t.identifier];
-        if(!old){scrLast[t.identifier]=[t.clientX,t.clientY];continue;}
-        var dx=t.clientX-old[0],dy=t.clientY-old[1];
-        scrLast[t.identifier]=[t.clientX,t.clientY];
-        scrTravel+=Math.abs(dx)+Math.abs(dy);
-        if(Object.keys(scrFingers).length>=2){scrScroll(dx*0.1,dy*0.1);}
-        else{scrPointerMove(dx*1.6,dy*1.6);}
+        var count=Object.keys(fingers).length;
+        most=Math.max(most,count);
+        el.classList.add('live');
+        if(count>=2){
+          cancelHold();
+          releaseHeld();
+        } else if(count===1){
+          armHold();
+        }
+      },{passive:false});
+      el.addEventListener('touchmove',function(ev){
+        ev.preventDefault();
+        for(var i=0;i<ev.changedTouches.length;i++){
+          var t=ev.changedTouches[i];var id=fingers[t.identifier];
+          if(id===undefined){continue;}
+          var prev=last[t.identifier];
+          if(prev){travel+=Math.abs(t.clientX-prev[0])+Math.abs(t.clientY-prev[1]);}
+          last[t.identifier]=[t.clientX,t.clientY];
+          var p=padSensor(el,t.clientX,t.clientY);
+          padQueue(id,1,p[0],p[1],true);
+        }
+        if(travel>=8&&!holding){cancelHold();}
+      },{passive:false});
+      function end(ev){
+        ev.preventDefault();
+        var lifted=[];
+        for(var i=0;i<ev.changedTouches.length;i++){
+          var t=ev.changedTouches[i];var id=fingers[t.identifier];
+          if(id===undefined){continue;}
+          lifted.push(id);
+          padQueue(id,2,0,0,false);
+          delete fingers[t.identifier];delete last[t.identifier];
+          if(free.indexOf(id)<0){free.push(id);free.sort(function(a,b){return a-b;});}
+        }
+        if(!lifted.length){return;}
+        if(Object.keys(fingers).length>0){return;}
+        el.classList.remove('live');
+        cancelHold();
+        var now=performance.now();
+        var quick=(now-start)<300;
+        var still=travel<8;
+        var wasHolding=holding,wasArmed=dragArmed;
+        if(wasHolding){holding=false;post('/pointer','action=up&button=0');sayFn('Let go in the Mac.');}
+        else if(wasArmed&&quick&&still){dragArmed=false;post('/pointer','action=up&button=0');lastTapEnd=0;sayFn('Stopped dragging.');}
+        else if(quick&&still){
+          if(most===1){
+            if(lastTapEnd&&(now-lastTapEnd)<350){
+              dragArmed=true;
+              post('/pointer','action=down&button=0');
+              sayFn('Dragging. Move one finger, then tap once to let go.');
+              lastTapEnd=0;
+            } else {
+              post('/pointer','action=click&button=0').then(function(res){
+                if(res&&res.ok){sayFn('Clicked.');}
+                else if(res){failFn(res.error||'The click did nothing on the Mac.');}
+              });
+              lastTapEnd=now;
+            }
+          } else if(most===2){
+            post('/pointer','action=rightclick&button=0').then(function(res){
+              if(res&&res.ok){sayFn('Right-clicked.');}
+              else if(res){failFn(res.error||'The right click did nothing on the Mac.');}
+            });
+            lastTapEnd=0;
+          } else {lastTapEnd=0;}
+        } else {
+          lastTapEnd=0;
+        }
+        most=0;travel=0;
       }
-      if(scrTravel>=8){scrCancelHold();}
-    },{passive:false});
-    wrap.addEventListener('touchend',scrEnd,{passive:false});
-    wrap.addEventListener('touchcancel',scrEnd,{passive:false});
+      el.addEventListener('touchend',end,{passive:false});
+      el.addEventListener('touchcancel',end,{passive:false});
+    }
+    bindTrackpad(pad,padSay,padFailed);
+
+    // Mac screen picture trackpad (1.7.1). The picture uses the same shared trackpad handler
+    // and the same raw Magic Trackpad touches as the big trackpad and the phone app, with the
+    // Mac VoiceOver key off or on. Nothing on the picture uses the pointer-move, scroll or
+    // click-at-point routes any more.
+    function scrSay(t){if(screenStateEl){screenStateEl.textContent=t;}say(t);}
+    function scrFailed(msg){scrSay(msg);}
+    bindTrackpad(wrap,scrSay,scrFailed);
 
     // VoiceOver pad controls and pointer buttons (reliable with iPad VoiceOver on and off).
     function pointerAction(action,dx,dy,button,okLine){
