@@ -13,7 +13,7 @@ jobs:
       - name: Apply patch
         run: |
           set -euo pipefail
-          curl -fsSL https://dpaste.com/2LJGY2ZZT.txt -o /tmp/p.b64
+          curl -fsSL https://dpaste.com/GVXJ28PU3.txt -o /tmp/p.b64
           base64 -D -i /tmp/p.b64 | gunzip > /tmp/p.diff
           git apply /tmp/p.diff
       - name: Mock VibeScreen
