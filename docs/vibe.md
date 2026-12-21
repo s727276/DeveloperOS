@@ -1,6 +1,6 @@
 # Developer OS agent and hidden Mac
 
-Version 1.7.2 design, for maintainers. Guest setup, the agent, model choice, key storage and limits are in [vibe-setup.md](vibe-setup.md).
+Version 2.0.0 design, for maintainers. Guest setup, the agent, model choice, key storage and limits are in [vibe-setup.md](vibe-setup.md).
 
 ## Overview
 
@@ -104,6 +104,15 @@ A pairing file imported with the Files picker is stored in the app's keychain (`
 ## macOS picker
 
 `InstallView` keeps Henge's picker. Each version row adds one line with the space it needs (`Installer.spaceNeeded`) and the Xcode it can run: Ventura 13.6 runs Xcode 15; Sonoma 14.6.1 runs Xcode 15 and 16 up to 16.2; Sequoia 15.6.1 runs Xcode 26 up to 26.3; Tahoe 26.6.2 runs Xcode 26 and 27; macOS 27.2 runs Xcode 27. The rows state that macOS 26.4 or later is the floor for Xcode 27. The picker notes that this iPhone has about 196 GB free.
+
+## Version 2.0.0
+
+First 2.0.0 step: Apple ID keychain storage and secure typing, agent install approval, and proximity lid lock.
+
+- **Apple ID (`VibeAppleID.swift`, `VibeSettingsView.appleIDSection`)** — `VibeSettings` reads `apple-id`, `apple-password` and `apple-2fa` from `VibeKeychain` (service `com.andrew.developeros`). The Settings section has an Apple ID field, a password `SecureField`, a status line for each, **Save Apple ID**, **Remove saved Apple ID**, **Fill Apple ID sign-in in the Mac** and a two-factor code field with **Type two-factor code in the Mac**. `VibeAppleID.fillSignInForm()` types the Apple ID, Tab, the password and Return with `Keys.typeSlowly` (paced `henge_vm_key` input, same report gap as 1.7.2); `typeTwoFactor` types only digits and clears the saved code. Passwords and codes are never added to chat messages, prompts or job JSON.
+- **Install approval (`tools/vibe-agent.m`, `host/vibe_routes.inc`, `host/vibe_transport.inc`, `VibeSession.pendingApproval`, `ChatView.approvalCard`)** — the helper tool `request_install` posts an `approval` event with the tool name, reason and command, then polls `GET /.henge/vibe/approval?id=<jobId>` every second (up to 10 minutes). `VibeSession.pollEvents()` shows a card with **Approve install** and **Deny**; `answerApproval` calls `hv_vibe_decide_approval`, which stores `1` or `-1` for that job and the route serves `yes` or `no` once. Only a `yes` runs the command, with a 30-minute timeout. The helper system prompt requires `request_install` for extra tools and limits Xcode to the iOS SDK by default. The helper does not receive the Apple ID password.
+- **Lid lock (`VibeLidLock.swift`, `VibeSettings.proximityLockOn`)** — `VibeSession.init` starts `UIDevice.current.isProximityMonitoringEnabled` and observes `proximityStateDidChangeNotification`. When the state becomes covered, the lock setting is on and the Mac is running, it sends Control-Command-Q with `henge_vm_key` and speaks the result. Uncovering does not unlock.
+- **Not yet in 2.0.0** — the Xcode iOS-SDK-only installer command, automatic Apple ID session and 2FA completion, Xcode build with free personal team, zsign and pairing-file install on the iPhone, iPhone microphone as Mac mic, and the full web/iPad VoiceOver gesture mapping.
 
 ## Version 1.7.2
 

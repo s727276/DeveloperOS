@@ -7,6 +7,8 @@ static pthread_mutex_t vibe_mu = PTHREAD_MUTEX_INITIALIZER;
 static char *vibe_job;
 static int vibe_job_waiting;
 static char vibe_cancel_id[128];
+static char vibe_approval_job[128];
+static int vibe_approval_answer;
 static char *vibe_events[VIBE_EVENTS];
 static unsigned long long vibe_seqs[VIBE_EVENTS];
 static unsigned long long vibe_next_seq = 1;
@@ -48,6 +50,26 @@ int hv_vibe_is_cancelled(const char *job_id) {
     int yes = vibe_cancel_id[0] && !strcmp(vibe_cancel_id, job_id);
     pthread_mutex_unlock(&vibe_mu);
     return yes;
+}
+
+void hv_vibe_decide_approval(const char *job_id, int approved) {
+    if (!job_id || !*job_id) return;
+    pthread_mutex_lock(&vibe_mu);
+    snprintf(vibe_approval_job, sizeof vibe_approval_job, "%s", job_id);
+    vibe_approval_answer = approved ? 1 : -1;
+    pthread_mutex_unlock(&vibe_mu);
+}
+
+int hv_vibe_take_approval(const char *job_id) {
+    if (!job_id || !*job_id) return 0;
+    pthread_mutex_lock(&vibe_mu);
+    int answer = (vibe_approval_job[0] && !strcmp(vibe_approval_job, job_id)) ? vibe_approval_answer : 0;
+    if (answer != 0) {
+        vibe_approval_job[0] = 0;
+        vibe_approval_answer = 0;
+    }
+    pthread_mutex_unlock(&vibe_mu);
+    return answer;
 }
 
 void hv_vibe_push_event(const char *json) {
@@ -97,6 +119,8 @@ void hv_vibe_reset(void) {
     vibe_job = NULL;
     vibe_job_waiting = 0;
     vibe_cancel_id[0] = 0;
+    vibe_approval_job[0] = 0;
+    vibe_approval_answer = 0;
     for (unsigned i = 0; i < VIBE_EVENTS; i++) {
         free(vibe_events[i]);
         vibe_events[i] = NULL;

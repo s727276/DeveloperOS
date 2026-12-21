@@ -24,6 +24,11 @@ struct ChatView: View {
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
                         .padding(.bottom, 8)
+                    if let request = session.pendingApproval {
+                        approvalCard(request)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 8)
+                    }
                     macControls
                     conversation
                     composer
@@ -245,6 +250,41 @@ struct ChatView: View {
                 }
             }
         }
+    }
+
+    /// The agent asks before it installs a tool on the Mac. Approve or deny with one button.
+    private func approvalCard(_ request: VibeInstallRequest) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Install \(request.name)?")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Desk.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(request.purpose)
+                .font(.footnote)
+                .foregroundStyle(Desk.text)
+                .fixedSize(horizontal: false, vertical: true)
+            if !request.command.isEmpty {
+                Text(request.command)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(Desk.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Command: \(request.command)")
+            }
+            HStack(spacing: 10) {
+                Button("Approve install") { session.answerApproval(true) }
+                    .buttonStyle(VibeButtonStyle(compact: true))
+                    .accessibilityLabel("Approve install of \(request.name)")
+                    .accessibilityHint("Lets the agent install \(request.name) on the Mac.")
+                Button("Deny") { session.answerApproval(false) }
+                    .buttonStyle(VibeButtonStyle(compact: true))
+                    .accessibilityLabel("Deny install of \(request.name)")
+                    .accessibilityHint("The agent will not install \(request.name).")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Desk.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Desk.warn.opacity(0.7), lineWidth: 1))
     }
 
     // MARK: Conversation

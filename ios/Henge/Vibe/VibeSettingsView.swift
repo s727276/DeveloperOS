@@ -36,9 +36,16 @@ struct VibeSettingsView: View {
     @State private var agentNote: String?
     @State private var returnLineBreakOn = VibeSettings.returnSendsLineBreak
     @State private var returnKeyNote: String?
+    @State private var appleIDField = ""
+    @State private var applePasswordField = ""
+    @State private var appleCodeField = ""
+    @State private var appleNote: String?
+    @State private var proximityLockOn = VibeSettings.proximityLockOn
 
     private var keySaved: Bool { VibeSettings.hasAPIKey }
     private var macPasswordSaved: Bool { VibeSettings.hasMacPassword }
+    private var appleIDSaved: Bool { VibeSettings.hasAppleID }
+    private var applePasswordSaved: Bool { VibeSettings.hasApplePassword }
 
     var body: some View {
         NavigationStack {
@@ -47,7 +54,9 @@ struct VibeSettingsView: View {
                 modelSection
                 searchSection
                 macSection
+                appleIDSection
                 setupSection
+                lidLockSection
                 macKeyboardSection
                 keepAwakeSection
                 webRemoteSection
@@ -370,6 +379,91 @@ struct VibeSettingsView: View {
         .listRowBackground(Desk.card)
     }
 
+    // MARK: Apple ID
+
+    private var appleIDSection: some View {
+        Section {
+            Text("Optional. For Xcode, the App Store and iCloud sign-in on the Mac. Your Apple ID and password stay in this iPhone's keychain. The app types them into the Mac as keyboard input. The agent never sees the password in its chat.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField(appleIDSaved ? "New Apple ID (leave empty to keep the saved one)" : "Apple ID (email address)", text: $appleIDField)
+                .textContentType(.username)
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.body)
+                .accessibilityLabel("Apple ID")
+                .accessibilityHint("The email address for your Apple Account. Stored in the keychain.")
+            SecureField(applePasswordSaved ? "New Apple ID password (leave empty to keep the saved one)" : "Apple ID password", text: $applePasswordField)
+                .textContentType(.password)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.body)
+                .accessibilityLabel("Apple ID password")
+                .accessibilityHint(applePasswordSaved ? "A password is saved. Type a new one only to replace it." : "Used to sign in to Xcode, the App Store and iCloud on the Mac. Stored in the keychain and typed into the Mac as keyboard input.")
+            LabeledContent("Apple ID", value: appleIDSaved ? "Saved in keychain" : "Not set")
+                .accessibilityLabel("Apple ID status: \(appleIDSaved ? "saved in keychain" : "not set")")
+            LabeledContent("Apple ID password", value: applePasswordSaved ? "Saved in keychain" : "Not set")
+                .accessibilityLabel("Apple ID password status: \(applePasswordSaved ? "saved in keychain" : "not set")")
+            Button("Save Apple ID") { saveAppleID() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                .accessibilityHint("Saves your Apple ID and password in the keychain on this phone.")
+            if appleIDSaved || applePasswordSaved {
+                Button("Remove saved Apple ID", role: .destructive) { removeAppleID() }
+                    .font(.body.weight(.semibold))
+                    .accessibilityHint("Deletes the Apple ID, password and two-factor code from the keychain.")
+            }
+            Button("Fill Apple ID sign-in in the Mac") { fillAppleSignIn() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .listRowBackground(Color.clear)
+                .accessibilityHint("Open the sign-in window on the Mac, then double tap here. Types your Apple ID and password from the keychain as keyboard input, then presses Return.")
+            SecureField("Two-factor code", text: $appleCodeField)
+                .keyboardType(.numberPad)
+                .textContentType(.oneTimeCode)
+                .font(.body)
+                .accessibilityLabel("Two-factor code")
+                .accessibilityHint("The six-digit code Apple sends when you sign in. Typed into the Mac, then forgotten.")
+            Button("Type two-factor code in the Mac") { typeAppleCode() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                .accessibilityHint("Types the two-factor code into the focused field on the Mac. Use it for Xcode, the App Store or iCloud.")
+            if let appleNote {
+                Text(appleNote)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.good)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(appleNote)
+            }
+        } header: {
+            Text("Apple ID").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
+    }
+
+    // MARK: Lid lock
+
+    private var lidLockSection: some View {
+        Section {
+            Toggle("Lid lock with proximity sensor", isOn: Binding(get: { proximityLockOn }, set: { setProximityLock($0) }))
+                .font(.body.weight(.semibold))
+                .accessibilityLabel("Lid lock with proximity sensor")
+                .accessibilityHint("When on, covering the iPhone proximity sensor locks the Mac, like closing a MacBook lid.")
+            Text(proximityLockOn
+                 ? "Lid lock is on. Cover the top of the iPhone to lock the Mac. Uncovering the sensor does not unlock the Mac."
+                 : "Lid lock is off. Covering the proximity sensor does not lock the Mac.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            Text("Lid lock").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
+    }
+
     // MARK: Setup Assistant
 
     private var setupSection: some View {
@@ -601,7 +695,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "1.7.2")
+            LabeledContent("Version", value: "2.0.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
@@ -610,7 +704,7 @@ struct VibeSettingsView: View {
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Developer OS has no signing service and does not sign IPAs. It produces or works with unsigned files. Red Store or another signing app signs them with your own Apple ID. Your Apple ID, password and signing stay in that app.")
+            Text("Version 2.0.0 adds secure Apple ID storage, two-factor code entry, approval before the agent installs a tool, and lid lock. The Apple ID and password stay in this phone's keychain and are typed into the Mac as keyboard input. Automatic signing with zsign and installing a signed IPA on this iPhone are still coming.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -659,6 +753,11 @@ struct VibeSettingsView: View {
         agentNote = nil
         returnLineBreakOn = VibeSettings.returnSendsLineBreak
         returnKeyNote = nil
+        appleIDField = ""
+        applePasswordField = ""
+        appleCodeField = ""
+        appleNote = nil
+        proximityLockOn = VibeSettings.proximityLockOn
     }
 
     private func setReturnLineBreak(_ on: Bool) {
@@ -806,5 +905,68 @@ struct VibeSettingsView: View {
         macPassword = ""
         macNote = "Saved Mac password removed."
         UIAccessibility.post(notification: .announcement, argument: macNote)
+    }
+
+    // MARK: Apple ID and lid lock
+
+    private func saveAppleID() {
+        let newID = appleIDField.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newPassword = applePasswordField
+        if !newID.isEmpty {
+            VibeKeychain.save(newID, account: VibeSettings.appleIDAccount)
+        }
+        if !newPassword.isEmpty {
+            VibeKeychain.save(newPassword, account: VibeSettings.applePasswordAccount)
+        }
+        appleIDField = ""
+        applePasswordField = ""
+        if appleIDSaved && applePasswordSaved {
+            appleNote = "Apple ID and password saved in the keychain."
+        } else if appleIDSaved {
+            appleNote = "Apple ID saved. Add the Apple ID password too."
+        } else if applePasswordSaved {
+            appleNote = "Apple ID password saved. Add the Apple ID too."
+        } else {
+            appleNote = "No Apple ID is saved."
+        }
+        UIAccessibility.post(notification: .announcement, argument: appleNote)
+    }
+
+    private func removeAppleID() {
+        VibeKeychain.save("", account: VibeSettings.appleIDAccount)
+        VibeKeychain.save("", account: VibeSettings.applePasswordAccount)
+        VibeKeychain.save("", account: VibeSettings.appleTwoFactorAccount)
+        appleIDField = ""
+        applePasswordField = ""
+        appleCodeField = ""
+        appleNote = "Saved Apple ID removed."
+        UIAccessibility.post(notification: .announcement, argument: appleNote)
+    }
+
+    private func fillAppleSignIn() {
+        Task { @MainActor in
+            let line = await VibeAppleID.fillSignInForm()
+            appleNote = line
+            UIAccessibility.post(notification: .announcement, argument: line)
+        }
+    }
+
+    private func typeAppleCode() {
+        let code = appleCodeField
+        appleCodeField = ""
+        Task { @MainActor in
+            let line = await VibeAppleID.typeTwoFactor(code)
+            appleNote = line
+            UIAccessibility.post(notification: .announcement, argument: line)
+        }
+    }
+
+    private func setProximityLock(_ on: Bool) {
+        proximityLockOn = on
+        VibeSettings.proximityLockOn = on
+        let line = on
+            ? "Lid lock on. Cover the top of the iPhone to lock the Mac."
+            : "Lid lock off. Covering the proximity sensor does not lock the Mac."
+        UIAccessibility.post(notification: .announcement, argument: line)
     }
 }

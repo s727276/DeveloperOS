@@ -27,6 +27,8 @@ char *hv_vibe_take_job(void);                /* the waiting job, once, or NULL *
 void hv_vibe_cancel(const char *job_id);     /* ask the helper to stop that job */
 int hv_vibe_is_cancelled(const char *job_id);
 void hv_vibe_push_event(const char *json);   /* called by the guest, through HTTP */
+void hv_vibe_decide_approval(const char *job_id, int approved); /* 1 yes, 0 no */
+int hv_vibe_take_approval(const char *job_id); /* 1 yes, -1 no, 0 waiting */
 char *hv_vibe_take_events(unsigned long long since, unsigned long long *next);
 void hv_vibe_heartbeat(void);
 long hv_vibe_agent_ago(void);

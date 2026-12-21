@@ -29,6 +29,7 @@ final class VibeSession: ObservableObject {
     @Published private(set) var macVoiceOverOn = false
     /// Agent switch (1.5.0). On by default. When off, the agent never touches the Mac.
     @Published private(set) var agentOn = VibeSettings.agentOn
+    @Published private(set) var pendingApproval: VibeInstallRequest?
 
     private var activated = false
     private var activeVoiceOverChange: Bool?
@@ -83,7 +84,9 @@ final class VibeSession: ObservableObject {
     private var bootAnnouncedPercent = 0
     private var bootDoneAt: Date?
 
-    private init() {}
+    private init() {
+        VibeLidLock.shared.start(session: self)
+    }
 
     var macStatusText: String {
         if !jitReady { return "JIT is off" }
@@ -507,6 +510,16 @@ final class VibeSession: ObservableObject {
                         self.builtIPA = Sharing.newestIPA()
                     }
                 }
+            case "approval":
+                if let data = body.data(using: .utf8),
+                   let ask = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    let request = VibeInstallRequest(name: ask["name"] as? String ?? "a tool",
+                                                     purpose: ask["purpose"] as? String ?? "The agent needs this tool.",
+                                                     command: ask["command"] as? String ?? "",
+                                                     jobId: jobId)
+                    pendingApproval = request
+                    add(.agent, .status, "The agent asks to install \(request.name). \(request.purpose) Approve or deny in the app.")
+                }
             case "error":
                 add(.agent, .error, body)
                 announce("Problem. \(body)")
@@ -516,9 +529,23 @@ final class VibeSession: ObservableObject {
         }
     }
 
+    /// The user's answer to the agent's install request. The Mac helper runs the command only
+    /// after a yes.
+    func answerApproval(_ approve: Bool) {
+        guard let request = pendingApproval else { return }
+        pendingApproval = nil
+        if let job = activeJobId, job == request.jobId {
+            _ = job.withCString { hv_vibe_decide_approval($0, approve ? 1 : 0) }
+        }
+        add(.agent, .status, approve
+            ? "Approved. Installing \(request.name)."
+            : "Denied. The agent will not install \(request.name).")
+    }
+
     private func finishBusy() {
         busy = false
         activeJobId = nil
+        pendingApproval = nil
         activeSince = nil
         activeVoiceOverChange = nil
     }

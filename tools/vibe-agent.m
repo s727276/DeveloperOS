@@ -291,11 +291,11 @@ static NSString *systemPrompt(void) {
            @"- Use run_shell to do the work. Make one clear change or check per call. Read output before the next step.\n"
            @"- ~/Henge is a private drop folder. The app copies finished files one way into the Files app under On My iPhone, Developer OS, Shared. You cannot see, edit, or delete files already in the user's Documents. Put finished unsigned IPA files, zipped Xcode projects and logs in ~/Henge with normal names. Hidden files and folders that start with a dot are not copied.\n"
            @"- Before writing code, if the request needs facts, current library versions, API details or documentation, call web_search first. You can also fetch pages with curl in run_shell.\n"
-           @"- You may install tools with Homebrew or other installers, and install Xcode command line tools. Commands run as the Mac's user. If a Mac password was supplied, sudo already has it, so use sudo -n or normal sudo without asking for a password. Never print passwords, API keys, or tokens.\n"
+           @"- To install any extra tool or app on the Mac, call request_install first with the exact command. The user sees the command and approves or denies it in the app. This covers Xcode, the Xcode command line tools, Homebrew packages and other software. Never install software with run_shell without approval. When you install Xcode, use a command that installs only the iOS SDK, with no simulators and no macOS command line tools, unless the user asks for more. Commands run as the Mac's user. If a Mac password was supplied, sudo already has it, so use sudo -n or normal sudo without asking for a password. Never print passwords, API keys, or tokens.\n"
            @"- You may prepare the hidden Mac for the task, such as installing tools or creating files inside it. Do not change app settings or any phone settings. Never change or overwrite the user's model choice, API key, search endpoint, pairing file, Mac password, drop folder choice, shared folder rule, or any other saved option. Do not edit Developer OS app storage or preferences on the iPhone.\n"
            @"- Never turn on VoiceOver, Zoom, or other accessibility features inside the Mac unless the user asks you to in that same request. They can stop the Mac from being set up. If the user asks you to turn one off, turn it off right away. Do not change the Mac's language, region, or keyboard input.\n"
            @"- Never touch macOS Setup Assistant. Setup Assistant belongs to the user. Do not click, type or run commands to get past its screens. If the Mac is still at Setup Assistant, stop and tell the user that Setup Assistant is waiting for them.\n"
-           @"- Do not ask the user to look at or touch the Mac. Do not sign in to an Apple Account. Do not sign IPAs. Unsigned IPA output is correct.\n"
+           @"- Do not ask the user to look at or touch the Mac. The user signs in to the Apple Account from Settings in the app, and the app types the Apple ID and password from secure fields. Never ask for the Apple ID or password in chat and never type them yourself. If the Mac asks for a two-factor code, tell the user to type it in Settings. You may build apps. The app handles signing and installing the IPA; do not claim to sign or install it.\n"
            @"- Some installs are slow because the Mac is emulated. For a very long install, run it in the background with output in a log under ~/Henge/.vibe, then check the log in later calls.\n"
            @"- Speak to the user in short, plain sentences. No markdown, no lists, no code blocks. Say what you found and what you will try next before each command. Keep progress lines short and plain.\n"
            @"- When the task is finished, call finish with a short spoken summary and the folder or file names the user can find in Files. If something failed and cannot be fixed, call finish and say so plainly.";
@@ -311,6 +311,14 @@ static NSArray *toolDefinitions(void) {
                                     @"purpose": @{@"type": @"string", @"description": @"One short sentence, in plain words, that tells the user what this command does."},
                                     @"timeout_seconds": @{@"type": @"integer", @"description": @"Maximum seconds to wait, from 1 to 1800. Default 180."}},
                               @"required": @[@"command", @"purpose"]}}},
+        @{@"type": @"function", @"function": @{
+              @"name": @"request_install",
+              @"description": @"Ask the user to approve installing a tool or app on the Mac. The user sees the name, reason and exact command, then approves or denies in the app before it runs. Use this for Xcode, the Xcode command line tools, Homebrew packages and other software; never install software with run_shell without approval. For Xcode, the default command installs only the iOS SDK, with no simulators and no macOS command line tools.",
+              @"parameters": @{@"type": @"object", @"properties": @{
+                                    @"name": @{@"type": @"string", @"description": @"Short plain name of the tool, for example Xcode."},
+                                    @"purpose": @{@"type": @"string", @"description": @"One plain sentence that tells the user why this tool is needed."},
+                                    @"command": @{@"type": @"string", @"description": @"The complete command that installs the tool after the user approves."}},
+                              @"required": @[@"name", @"purpose", @"command"]}}},
         @{@"type": @"function", @"function": @{
               @"name": @"web_search",
               @"description": @"Search the web with the search endpoint set in Developer OS Settings. Use it before writing code when the request needs facts, current library versions, API details or documentation. Returns the search results as plain text so you can read them.",
@@ -727,6 +735,56 @@ static void processJob(NSDictionary *job, NSString *home) {
                 [messages addObject:@{@"role": @"tool", @"tool_call_id": callId, @"content": clip(found, kModelTextMax)}];
                 continue;
             }
+            if ([name isEqualToString:@"request_install"]) {
+                NSString *toolName = oneLine(stringOrEmpty(args[@"name"]), 80);
+                NSString *purpose = oneLine(stringOrEmpty(args[@"purpose"]), 300);
+                NSString *command = stringOrEmpty(args[@"command"]);
+                if (!toolName.length || !command.length) {
+                    [messages addObject:@{@"role": @"tool", @"tool_call_id": callId, @"content": @"Error: name and command are required."}];
+                    continue;
+                }
+                if (!purpose.length) purpose = @"The agent needs this tool.";
+                NSDictionary *request = @{@"name": toolName, @"purpose": purpose, @"command": clip(command, 1000)};
+                NSData *requestData = [NSJSONSerialization dataWithJSONObject:request options:0 error:NULL];
+                NSString *payload = requestData ? [[NSString alloc] initWithData:requestData encoding:NSUTF8StringEncoding] : @"";
+                if (!payload.length) {
+                    [messages addObject:@{@"role": @"tool", @"tool_call_id": callId, @"content": @"Error: could not prepare the approval request."}];
+                    continue;
+                }
+                postEvent(jobId, @"approval", payload);
+                postEvent(jobId, @"status", [NSString stringWithFormat:@"Waiting for the user to approve installing %@.", toolName]);
+                NSString *answerPath = [NSString stringWithFormat:@"/approval?id=%@", jobId];
+                BOOL answered = NO;
+                BOOL approved = NO;
+                for (int i = 0; i < 600; i++) {
+                    if (jobCancelled(jobId)) { postEvent(jobId, @"result", @"Stopped."); return; }
+                    int answerStatus = 0;
+                    NSData *answerData = rawHTTP(kShareHost, 80, @"GET", [kVibeBase stringByAppendingString:answerPath], nil, &answerStatus);
+                    NSString *answer = (answerStatus == 200 && answerData) ? [[[NSString alloc] initWithData:answerData encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+                    if ([answer isEqualToString:@"yes"]) { approved = YES; answered = YES; break; }
+                    if ([answer isEqualToString:@"no"]) { answered = YES; break; }
+                    [NSThread sleepForTimeInterval:1.0];
+                }
+                if (!answered) {
+                    postEvent(jobId, @"status", [NSString stringWithFormat:@"No answer about installing %@, so I did not install it.", toolName]);
+                    [messages addObject:@{@"role": @"tool", @"tool_call_id": callId, @"content": @"The user did not answer, so the tool was not installed."}];
+                    continue;
+                }
+                if (!approved) {
+                    postEvent(jobId, @"status", [NSString stringWithFormat:@"Install of %@ denied.", toolName]);
+                    [messages addObject:@{@"role": @"tool", @"tool_call_id": callId, @"content": @"The user denied installing this tool. Do not try again in this request."}];
+                    continue;
+                }
+                postEvent(jobId, @"status", [NSString stringWithFormat:@"Approved. Installing %@.", toolName]);
+                postEvent(jobId, @"command", clip(command, 1000));
+                int installCode = 0;
+                NSString *installOutput = runShell(command, 1800, jobId, sudoPassword, workspace, &installCode);
+                postEvent(jobId, @"output", clip(installOutput, 2200));
+                if (jobCancelled(jobId)) { postEvent(jobId, @"result", @"Stopped."); return; }
+                NSString *forModel = [NSString stringWithFormat:@"Exit code: %d\n%@", installCode, clip(installOutput, kModelTextMax)];
+                [messages addObject:@{@"role": @"tool", @"tool_call_id": callId, @"content": forModel}];
+                continue;
+            }
             if ([name isEqualToString:@"run_shell"] || [name isEqualToString:@"run"]) {
                 NSString *command = stringOrEmpty(args[@"command"]);
                 NSString *purpose = oneLine(stringOrEmpty(args[@"purpose"]), 300);
@@ -748,7 +806,7 @@ static void processJob(NSDictionary *job, NSString *home) {
                 if (cancelled) { postEvent(jobId, @"result", @"Stopped."); return; }
                 continue;
             }
-            [messages addObject:@{@"role": @"tool", @"tool_call_id": callId, @"content": [NSString stringWithFormat:@"Error: unknown tool %@. Use run_shell, web_search or finish.", name]}];
+            [messages addObject:@{@"role": @"tool", @"tool_call_id": callId, @"content": [NSString stringWithFormat:@"Error: unknown tool %@. Use run_shell, request_install, web_search or finish.", name]}];
         }
         if (finished) return;
     }

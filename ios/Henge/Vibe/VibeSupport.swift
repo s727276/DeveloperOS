@@ -79,6 +79,10 @@ enum VibeSettings {
     static let searchEndpointKey = "vibe.searchEndpoint"
     static let apiKeyAccount = "model-api-key"
     static let macPasswordAccount = "mac-password"
+    static let appleIDAccount = "apple-id"
+    static let applePasswordAccount = "apple-password"
+    static let appleTwoFactorAccount = "apple-2fa"
+    static let proximityLockKey = "vibe.proximityLock"
     static let defaultEndpoint = "https://api.openai.com/v1"
     static let defaultModel = "gpt-5-mini"
     static let defaultSearchEndpoint = "https://lite.duckduckgo.com/lite/?q={query}"
@@ -163,6 +167,16 @@ enum VibeSettings {
     static var macPassword: String { VibeKeychain.read(account: macPasswordAccount) }
     static var hasAPIKey: Bool { !apiKey.isEmpty }
     static var hasMacPassword: Bool { !macPassword.isEmpty }
+    static var appleID: String { VibeKeychain.read(account: appleIDAccount) }
+    static var applePassword: String { VibeKeychain.read(account: applePasswordAccount) }
+    static var hasAppleID: Bool { !appleID.isEmpty }
+    static var hasApplePassword: Bool { !applePassword.isEmpty }
+
+    /// Lid lock is on by default: covering the proximity sensor locks the Mac.
+    static var proximityLockOn: Bool {
+        get { UserDefaults.standard.object(forKey: proximityLockKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: proximityLockKey) }
+    }
 
     static func save(endpoint: String, model: String, apiKey: String, searchEndpoint: String? = nil) {
         let cleanEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -175,6 +189,14 @@ enum VibeSettings {
         }
         VibeKeychain.save(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: apiKeyAccount)
     }
+}
+
+/// A tool install the agent asks for. The user approves or denies it in the app before it runs.
+struct VibeInstallRequest: Equatable {
+    var name: String
+    var purpose: String
+    var command: String
+    var jobId: String
 }
 
 enum VibeRole: String, Codable {

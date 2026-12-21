@@ -36,6 +36,20 @@
         return hv_vibe_is_cancelled(id) ? respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", "yes", 3)
                                         : respond_empty(c, r, 204, "No Content");
     }
+    if (!strcmp(what, "vibe/approval") && !strcmp(r->method, "GET")) {
+        if (body_discard(c, r) != 0) return -1;
+        char id[100] = {0};
+        const char *q = strstr(r->query, "id=");
+        if (q) {
+            q += 3;
+            size_t n = 0;
+            while (q[n] && q[n] != '&' && n + 1 < sizeof id) { id[n] = q[n]; n++; }
+        }
+        int answer = hv_vibe_take_approval(id);
+        if (answer == 1) return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", "yes", 3);
+        if (answer == -1) return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", "no", 2);
+        return respond_empty(c, r, 204, "No Content");
+    }
     if (!strcmp(what, "vibe/health") && !strcmp(r->method, "GET")) {
         if (body_discard(c, r) != 0) return -1;
         char body[96];
