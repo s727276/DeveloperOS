@@ -1,75 +1,21 @@
-name: Temp verify and upload 2.4.0
+name: Temp mock 2.4.0
 
 on:
   workflow_dispatch: {}
 
-permissions:
-  contents: write
-
 jobs:
-  upload:
+  mock:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
-      - name: Download built IPA
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: DeveloperOS-ipa-841bff935768f2055a621f5b09c40a676863bed3
-          run-id: 50852662354
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: artifact
-      - name: Verify IPA strings and version
+          ref: 841bff935768f2055a621f5b09c40a676863bed3
+      - name: Mock fill policy
         run: |
           set -euo pipefail
-          IPA=$(find artifact -name '*.ipa' | head -1)
-          test -n "$IPA"
-          cp "$IPA" DeveloperOS-2.4.0-unsigned.ipa
-          rm -rf /tmp/ipacheck
-          mkdir -p /tmp/ipacheck
-          unzip -q DeveloperOS-2.4.0-unsigned.ipa -d /tmp/ipacheck
-          APP=/tmp/ipacheck/Payload/DeveloperOS.app
-          python3 - <<'PY'
-          import plistlib
-          with open('/tmp/ipacheck/Payload/DeveloperOS.app/Info.plist','rb') as f:
-              d = plistlib.load(f)
-          v = d.get('CFBundleShortVersionString')
-          b = d.get('CFBundleVersion')
-          print('version=%s build=%s' % (v, b))
-          assert v == '2.4.0', v
-          assert b == '21', b
-          data = open('/tmp/ipacheck/Payload/DeveloperOS.app/DeveloperOS','rb').read()
-          need = [
-            'Fill Mac account in Setup Assistant',
-            'Setup Assistant is not in front.',
-            'Waiting for the name field',
-            'Waiting for the account name field',
-            'Waiting for the password field',
-            'Waiting for the confirm password field',
-            'Name filled',
-            'Account name filled',
-            'Password filled',
-            'Confirm password filled',
-            'Mac account filled',
-            'Name filled. Waiting for the account name field.',
-            'Account name filled. Waiting for the password field.',
-            'Password filled. Waiting for the confirm password field.',
-            'Password filled. Mac account filled.',
-            'Confirm password filled. Mac account filled.',
-            'No Mac account is saved. Open Settings, Mac account, and save your full name, account name and password first.',
-          ]
-          missing = []
-          for s in need:
-              if s.encode('utf-8') in data:
-                  print('found: ' + s)
-              else:
-                  print('MISSING: ' + s)
-                  missing.append(s)
-          assert not missing, missing
-          print('ALL STRINGS FOUND')
-          PY
-          ls -l DeveloperOS-2.4.0-unsigned.ipa
-          sha256sum DeveloperOS-2.4.0-unsigned.ipa
-      - name: Upload asset to release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload v2.4.0 DeveloperOS-2.4.0-unsigned.ipa --clobber --repo s727276/DeveloperOS
+          swift --version
+          mkdir -p /tmp/mock
+          cp tests/vibe_account_fill_mock.swift /tmp/mock/main.swift
+          swiftc ios/Henge/Vibe/VibeAccountFillPolicy.swift /tmp/mock/main.swift -o /tmp/mock/account-fill-mock
+          /tmp/mock/account-fill-mock
