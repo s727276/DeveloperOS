@@ -23,10 +23,11 @@ settings:
     CLANG_C_LANGUAGE_STANDARD: c11
 
 packages:
-  # Pairing-session install (same approach as Red Store). Pinned to the revision Red Store builds with.
+  # Pairing-session install (same approach as Red Store). Vendored copy of SideStore/minimuxer
+  # at f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb, because its local Common/DeviceGateway packages
+  # cannot resolve from a remote revision-based package.
   Minimuxer:
-    url: https://github.com/SideStore/minimuxer.git
-    revision: f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb
+    path: Minimuxer
 
 targets:
   DeveloperOS:
