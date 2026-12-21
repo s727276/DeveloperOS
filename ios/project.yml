@@ -121,9 +121,10 @@ targets:
       - target: DeveloperOSJITHelper
       # Pairing-session install used by the install step in Build and install.
       - package: Minimuxer
-      # llama.cpp for the on-device local model (static xcframework, built by build-vibe.yml).
+      # llama.cpp for the on-device local model (dynamic xcframework, built by build-vibe.yml).
+      # It must be embedded: the app links it with @rpath/llama.framework/llama.
       - framework: deps/llama.xcframework
-        embed: false
+        embed: true
     preBuildScripts:
       - name: Build the engine
         script: |
