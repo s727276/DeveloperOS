@@ -135,16 +135,24 @@ enum Sharing {
         }
     }
 
+    /// Puts text at the Mac's cursor through the helper's clipboard and Command-V. This is the
+    /// text-insert route for characters the virtual keyboard has no key for (emoji, accents).
+    /// Returns false when the helper is not running, so the caller can type instead.
+    @MainActor
+    @discardableResult
+    static func pasteExact(_ text: String) async -> Bool {
+        guard helperRunning else { return false }
+        henge_share_set_clipboard(text)
+        try? await Task.sleep(nanoseconds: 800_000_000) // for the helper to put it on the Mac's clipboard
+        Keys.chord(Keys.command, "v")
+        return true
+    }
+
     /// Text from this device, pasted at the Mac's cursor. Without the helper it is typed, as far as the keyboard can.
     static func paste(_ text: String) {
         Task { @MainActor in
-            if helperRunning {
-                henge_share_set_clipboard(text)
-                try? await Task.sleep(nanoseconds: 800_000_000) // for the helper to put it on the Mac's clipboard
-                Keys.chord(Keys.command, "v")
-            } else {
-                await Keys.typeSlowly(text)
-            }
+            if await pasteExact(text) { return }
+            await Keys.typeSlowly(text)
         }
     }
 

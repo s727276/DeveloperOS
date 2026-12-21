@@ -1469,11 +1469,11 @@ final class VibeSession: ObservableObject {
         Task { @MainActor in
             var rest = clean[...]
             if !armed.isEmpty {
-                for m in armed { henge_vm_key(m, 1) }
-                if let first = rest.first { Keys.type(first) }
-                rest = rest.dropFirst()
+                if let first = rest.first {
+                    _ = await Keys.typePaced(first, extraModifiers: armed)
+                    rest = rest.dropFirst()
+                }
                 try? await Task.sleep(nanoseconds: 60_000_000)
-                for m in armed.reversed() { henge_vm_key(m, 0) }
                 state.armed.removeAll()
             }
             if !rest.isEmpty { await Keys.typeSlowly(String(rest)) }

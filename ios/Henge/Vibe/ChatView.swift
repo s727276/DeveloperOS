@@ -444,20 +444,23 @@ struct ChatView: View {
 
     // MARK: Mac keyboard: Type and Return (1.6.0)
 
-    /// The Type key: sends the text box into the Mac with no Return. The box clears after it.
+    /// The Type key: sends the text box into the Mac with no Return. The box clears after it and
+    /// the spoken line comes when the last character has been typed (1.7.2).
     private func sendMacType() {
         let text = draft
         guard !text.isEmpty else {
             UIAccessibility.post(notification: .announcement, argument: "Type some text first.")
             return
         }
-        guard keys.sendText(text, pressReturnAfter: false) else { return }
+        guard keys.sendText(text, pressReturnAfter: false, completion: {
+            UIAccessibility.post(notification: .announcement, argument: "Typed into the Mac.")
+        }) else { return }
         draft = ""
-        UIAccessibility.post(notification: .announcement, argument: "Typed into the Mac.")
     }
 
     /// The Return key: sends the text box into the Mac, then presses Return in the Mac once when
-    /// the Settings switch "Return key sends line breaks" is on. The box clears after it.
+    /// the Settings switch "Return key sends line breaks" is on. The box clears after it and the
+    /// spoken line comes when typing is done (1.7.2).
     private func sendMacReturn() {
         let text = draft
         let withReturn = VibeSettings.returnSendsLineBreak
@@ -470,10 +473,11 @@ struct ChatView: View {
             }
             return
         }
-        guard keys.sendText(text, pressReturnAfter: withReturn) else { return }
+        guard keys.sendText(text, pressReturnAfter: withReturn, completion: {
+            UIAccessibility.post(notification: .announcement,
+                                 argument: withReturn ? "Typed into the Mac and pressed Return." : "Typed into the Mac.")
+        }) else { return }
         draft = ""
-        UIAccessibility.post(notification: .announcement,
-                             argument: withReturn ? "Typed into the Mac and pressed Return." : "Typed into the Mac.")
     }
 }
 

@@ -157,10 +157,27 @@ enum Keys {
         "<": 51, ">": 52, "?": 53,
     ]
 
-    static func press(_ code: UInt16, shifted: Bool = false) {
+    /// Characters on the Option layer of the Mac's US keyboard (1.7.2), so punctuation and
+    /// symbols that need Option go in as the same character instead of disappearing.
+    private static let optioned: [Character: UInt16] = [
+        "¡": 2, "™": 3, "£": 4, "¢": 5, "∞": 6, "§": 7, "¶": 8, "•": 9, "ª": 10, "º": 11,
+        "–": 12, "≠": 13, "“": 26, "‘": 27, "«": 43, "…": 39, "æ": 40, "≤": 51, "≥": 52, "÷": 53,
+        "å": 30, "∫": 48, "ç": 46, "∂": 32, "ƒ": 33, "©": 34, "˙": 35, "∆": 36, "˚": 37, "¬": 38,
+        "µ": 50, "ø": 24, "π": 25, "œ": 16, "®": 19, "ß": 31, "†": 20, "√": 47, "∑": 17, "≈": 45,
+        "¥": 21, "Ω": 44
+    ]
+    private static let optionedShift: [Character: UInt16] = [
+        "€": 3, "—": 12, "±": 13, "°": 9, "”": 26, "’": 27, "»": 43, "Æ": 40, "¯": 51, "˘": 52, "¿": 53,
+        "Å": 30, "Ç": 46, "Ø": 24, "∏": 25, "Œ": 16
+    ]
+
+    /// One key press, with Shift and/or Option for characters on those layers.
+    static func press(_ code: UInt16, shifted: Bool = false, optioned: Bool = false) {
         if shifted { henge_vm_key(shift, 1) }
+        if optioned { henge_vm_key(option, 1) }
         henge_vm_key(code, 1)
         henge_vm_key(code, 0)
+        if optioned { henge_vm_key(option, 0) }
         if shifted { henge_vm_key(shift, 0) }
     }
 
@@ -171,19 +188,60 @@ enum Keys {
         henge_vm_key(modifier, 0)
     }
 
+    /// How one character is pressed: its key code and whether Shift or Option is needed.
+    private static func stroke(for c: Character) -> (code: UInt16, shifted: Bool, optioned: Bool)? {
+        if c == "\n" || c == "\r" { return (returnKey, false, false) }
+        if let code = letters[c] { return (code, false, false) }
+        if let lower = c.lowercased().first, lower != c, let code = letters[lower] { return (code, true, false) }
+        if let code = plain[c] { return (code, false, false) }
+        if let code = shifted[c] { return (code, true, false) }
+        if let code = optioned[c] { return (code, false, true) }
+        if let code = optionedShift[c] { return (code, true, true) }
+        return nil
+    }
+
+    /// True when the Mac keyboard has a key press for this character.
+    static func canType(_ c: Character) -> Bool { stroke(for: c) != nil }
+
+    /// The Mac's USB keyboard is read every 10 ms, so each report needs a short gap.
+    private static let reportGap: UInt64 = 12_000_000
+
+    /// One character with a short pause after each keyboard report, so the Mac's USB keyboard
+    /// (read every 10 ms) never loses a press. `extraModifiers` are armed one-shot modifiers.
+    /// Returns false when no key press can type the character.
+    @MainActor
+    @discardableResult
+    static func typePaced(_ c: Character, extraModifiers: [UInt16] = []) async -> Bool {
+        guard let s = stroke(for: c) else { return false }
+        var mods = Set(extraModifiers)
+        if s.shifted { mods.insert(shift) }
+        if s.optioned { mods.insert(option) }
+        let ordered = VibeMacKey.ordered(mods)
+        for m in ordered {
+            henge_vm_key(m, 1)
+            try? await Task.sleep(nanoseconds: reportGap)
+        }
+        henge_vm_key(s.code, 1)
+        try? await Task.sleep(nanoseconds: reportGap)
+        henge_vm_key(s.code, 0)
+        try? await Task.sleep(nanoseconds: reportGap)
+        for m in ordered.reversed() {
+            henge_vm_key(m, 0)
+            try? await Task.sleep(nanoseconds: reportGap)
+        }
+        return true
+    }
+
     /// One character at a time, for what the Mac has to keep up with.
     @MainActor static func typeSlowly(_ text: String) async {
         for c in text {
-            type(c)
-            try? await Task.sleep(nanoseconds: 25_000_000)
+            _ = await typePaced(c)
         }
     }
 
     static func type(_ c: Character) {
-        if let code = letters[c] { press(code) }
-        else if let lower = c.lowercased().first, let code = letters[lower] { press(code, shifted: true) }
-        else if let code = plain[c] { press(code) }
-        else if let code = shifted[c] { press(code, shifted: true) }
+        guard let s = stroke(for: c) else { return }
+        press(s.code, shifted: s.shifted, optioned: s.optioned)
     }
 
     /// The key code for one typed character, or nil for a character the Mac keyboard has no key for.

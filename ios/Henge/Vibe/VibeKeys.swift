@@ -209,20 +209,61 @@ final class MacKeyboardState: ObservableObject {
         }
     }
 
-    /// Types text from the phone text box into the Mac. When `pressReturnAfter` is true, it then
-    /// presses Return in the Mac once, with nothing else. An armed modifier applies to the first
-    /// character, then clears. Returns false when the Mac is not running.
+    /// The last typing job, so two taps never mix their keys.
+    private var typingQueue: Task<Void, Never>?
+
+    /// Types text from the phone text box into the Mac (1.7.2). The characters go one at a time
+    /// with a short pause after each keyboard report, so the Mac's USB keyboard keeps up and
+    /// none go missing. Text with a character the keyboard has no key for (emoji, accents) is
+    /// inserted from the helper's clipboard with Command-V when the helper is running. When
+    /// `pressReturnAfter` is true, it then presses Return in the Mac once, with nothing else.
+    /// An armed modifier applies to the first character (or to Return when the text is empty),
+    /// then clears. `completion` runs on the main thread when typing is done. Returns false
+    /// when the Mac is not running.
+    @MainActor
     @discardableResult
-    func sendText(_ text: String, pressReturnAfter: Bool) -> Bool {
+    func sendText(_ text: String, pressReturnAfter: Bool, completion: (() -> Void)? = nil) -> Bool {
         guard running() else { return false }
-        if !text.isEmpty { typeText(text) }
-        if pressReturnAfter {
-            let mods = VibeMacKey.ordered(armed)
-            for m in mods { henge_vm_key(m, 1) }
-            henge_vm_key(Keys.returnKey, 1)
-            henge_vm_key(Keys.returnKey, 0)
-            for m in mods.reversed() { henge_vm_key(m, 0) }
-            if !mods.isEmpty { armed.removeAll() }
+        let usesArmed = !text.isEmpty || pressReturnAfter
+        let mods = usesArmed ? VibeMacKey.ordered(armed) : []
+        if usesArmed && !mods.isEmpty { armed.removeAll() }
+        let body = text
+        let previous = typingQueue
+        typingQueue = Task { @MainActor in
+            await previous?.value
+            var pasted = false
+            if !body.isEmpty {
+                if body.contains(where: { !Keys.canType($0) }) {
+                    pasted = await Sharing.pasteExact(body)
+                }
+                if !pasted {
+                    var first = true
+                    for c in body {
+                        _ = await Keys.typePaced(c, extraModifiers: first ? mods : [])
+                        first = false
+                    }
+                }
+            }
+            if pressReturnAfter {
+                if pasted {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                } else if !body.isEmpty {
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                }
+                let returnMods = body.isEmpty ? mods : []
+                for m in returnMods {
+                    henge_vm_key(m, 1)
+                    try? await Task.sleep(nanoseconds: 12_000_000)
+                }
+                henge_vm_key(Keys.returnKey, 1)
+                try? await Task.sleep(nanoseconds: 12_000_000)
+                henge_vm_key(Keys.returnKey, 0)
+                for m in returnMods.reversed() {
+                    henge_vm_key(m, 0)
+                    try? await Task.sleep(nanoseconds: 12_000_000)
+                }
+            }
+            completion?()
         }
         return true
     }

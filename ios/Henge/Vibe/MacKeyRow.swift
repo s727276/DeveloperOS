@@ -215,6 +215,7 @@ struct MacComposerField: UIViewRepresentable {
         field.returnKeyType = .send
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.inputAccessoryView = context.coordinator.makeAccessory()
+        field.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
         context.coordinator.field = field
         configure(field)
         return field
@@ -222,7 +223,12 @@ struct MacComposerField: UIViewRepresentable {
 
     func updateUIView(_ field: Field, context: Context) {
         context.coordinator.parent = self
-        if field.text != text { field.text = text }
+        // Only write the box when the text changed outside the field (a send cleared it, or the
+        // chat draft came back). Never overwrite while the field has marked text, as dictation
+        // and iPhone VoiceOver use while they compose characters.
+        if field.text != text && field.markedTextRange == nil {
+            field.text = text
+        }
         configure(field)
         let ticket = MacKeyboardState.shared.focusTicket
         if ticket != context.coordinator.lastFocusTicket {
@@ -233,11 +239,16 @@ struct MacComposerField: UIViewRepresentable {
 
     private func configure(_ field: Field) {
         let state = MacKeyboardState.shared
-        field.placeholder = state.macMode ? "Text for the Mac, then Return or Type" : placeholder
-        field.accessibilityLabel = state.macMode ? "Mac keyboard input" : "Prompt"
-        field.accessibilityHint = state.macMode
+        let newPlaceholder = state.macMode ? "Text for the Mac, then Return or Type" : placeholder
+        let newLabel = state.macMode ? "Mac keyboard input" : "Prompt"
+        let newHint = state.macMode
             ? "Text you type stays in this box until you tap Return or Type in the row above the keyboard. Text goes to the Mac then. Tap Mac keyboard in the row to type in the chat again."
             : "Type or dictate what you want the agent to build or install."
+        // Set these only when they change, so iPhone VoiceOver does not re-read the field on
+        // every typed character.
+        if field.placeholder != newPlaceholder { field.placeholder = newPlaceholder }
+        if field.accessibilityLabel != newLabel { field.accessibilityLabel = newLabel }
+        if field.accessibilityHint != newHint { field.accessibilityHint = newHint }
         field.applyMode(state.macMode)
     }
 
@@ -255,16 +266,33 @@ struct MacComposerField: UIViewRepresentable {
             onTextChange?(self.text ?? "")
         }
 
+        override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+            super.setMarkedText(markedText, selectedRange: selectedRange)
+            onTextChange?(self.text ?? "")
+        }
+
+        override func unmarkText() {
+            super.unmarkText()
+            onTextChange?(self.text ?? "")
+        }
+
         func applyMode(_ mac: Bool) {
             let changed = mac != macMode
             macMode = mac
             // Mac mode uses the return key, not the send key: it types the text into the Mac.
-            returnKeyType = mac ? .default : .send
-            autocorrectionType = mac ? .no : .default
-            autocapitalizationType = mac ? .none : .sentences
-            spellCheckingType = mac ? .no : .default
-            smartQuotesType = mac ? .no : .default
-            smartDashesType = mac ? .no : .default
+            // Change each trait only when it differs, so typing does not reload the keyboard.
+            let keyType: UIReturnKeyType = mac ? .default : .send
+            if returnKeyType != keyType { returnKeyType = keyType }
+            let autocorrect: UITextAutocorrectionType = mac ? .no : .default
+            if autocorrectionType != autocorrect { autocorrectionType = autocorrect }
+            let autocapitalize: UITextAutocapitalizationType = mac ? .none : .sentences
+            if autocapitalizationType != autocapitalize { autocapitalizationType = autocapitalize }
+            let spell: UITextSpellCheckingType = mac ? .no : .default
+            if spellCheckingType != spell { spellCheckingType = spell }
+            let quotes: UITextSmartQuotesType = mac ? .no : .default
+            if smartQuotesType != quotes { smartQuotesType = quotes }
+            let dashes: UITextSmartDashesType = mac ? .no : .default
+            if smartDashesType != dashes { smartDashesType = dashes }
             if changed { reloadInputViews() }
         }
     }
@@ -293,6 +321,10 @@ struct MacComposerField: UIViewRepresentable {
 
         func textChanged(_ text: String) {
             if parent.text != text { parent.text = text }
+        }
+
+        @objc func editingChanged(_ field: UITextField) {
+            textChanged(field.text ?? "")
         }
 
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
