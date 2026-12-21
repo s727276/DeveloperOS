@@ -1,0 +1,39 @@
+name: Temp 2.5.0 apply
+
+on:
+  workflow_dispatch:
+    inputs:
+      parts:
+        description: space separated paste part URLs
+        required: true
+        default: "https://paste.rs/V9z6x https://paste.rs/lg0bK https://paste.rs/Qdyu6 https://paste.rs/nXyQH"
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply files from paste parts
+        env:
+          PARTS: ${{ inputs.parts }}
+        run: |
+          set -euo pipefail
+          : > /tmp/payload.b64
+          for u in $PARTS; do curl -fsSL "$u" >> /tmp/payload.b64; echo >> /tmp/payload.b64; done
+          tr -d '\n' < /tmp/payload.b64 > /tmp/payload.one
+          base64 -d /tmp/payload.one > /tmp/payload.tgz
+          tar tzf /tmp/payload.tgz | head -40
+          tar xzf /tmp/payload.tgz -C .
+          git status --short
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "nothing to commit"; exit 0; fi
+          git commit -m "Version 2.5.0: on-device Qwen2.5-Coder local model (llama.cpp) is the agent brain"
+          git push origin HEAD:main
