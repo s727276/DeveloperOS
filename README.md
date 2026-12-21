@@ -8,7 +8,16 @@ You type or dictate a prompt. An agent running inside a hidden macOS virtual Mac
 
 Henge's emulator engine, JIT setup (StikDebug, StikJIT, built-in helper and the other Henge methods) and macOS install flow are kept. Developer OS replaces the user-facing screens with a chat, a file browser and voice-friendly settings.
 
-## What is in version 2.2.0
+## What is in version 2.3.0
+
+- **Pairing-file install replaces loopback OTA as the default (2.3.0)** — Build and install now sends the signed IPA to this iPhone through a pairing session (SideStore minimuxer, the same approach as Red Store) instead of the semi-local loopback OTA install. The app lands on the Home Screen with no manifest, no third-party site and no iOS install prompt. The zsign output is still the input and the signing step is unchanged.
+- **Pairing file in Settings** — A new row in **Build and install** shows **Pairing file ready** or **No pairing file** as one VoiceOver element. **Import pairing file from Files** imports an existing pairing file from Red Store or StikDebug (RPPairing or lockdown plist, XML or binary). It stays in the keychain and is never shown or logged. A pairing file already saved for JIT also counts.
+- **Pairing first, local OTA only as a choice** — If no pairing file is saved, the Install on this iPhone step says so plainly and offers **Use local OTA install instead**, with the spoken warning **Local OTA install may not work with a free account.** The old local OTA method runs only when Andrew taps that button; it never falls back on its own.
+- **Plain install progress** — The install step and VoiceOver report **Opening the pairing session**, **Sending the app to the iPhone**, **Fitting the app** and **App installed**. Failures name the install step and stage with a plain reason, never an error code alone. A missing signed IPA says so in plain words and names the Install on this iPhone step.
+- **Kept from 2.2.0** — The six spoken build steps, **Try again**, **Install the signed app again**, the Mac screen agent, Apple ID and keychain handling, lid lock, web remote and the 1.7.2 typing fix are unchanged. **Install the signed app again** stays available after a failed install-only try while the last signed IPA is on the iPhone.
+- **Notes** — The pairing install needs LocalDevVPN connected and this iPhone unlocked. Real-device install is for Andrew to test on the phone; CI checks typecheck, script syntax, a mock run of the install policy with a fake pairing file, and the built IPA strings.
+
+- **What is in version 2.2.0**
 
 - **Mac screen agent: find controls (2.2.0, item 1)** — the chat can now say **find language**, **find the close button**, **find buttons**, **where is Agree**, and pick a control by name. The app reads the accessibility tree of the focused Mac window after login and the Vision text reader during Setup Assistant. Controls include buttons, text fields, secure text fields, check boxes, radio buttons, pop-up buttons, menus, menu items, close buttons, links, tabs and sliders. A single match is named with its number and role. Two or more matches are listed in plain words with numbers, and the app asks which one do you mean. It never guesses. If nothing matches, it says so and lists the controls it can read.
   - The Mac helper's accessibility tree now reports close buttons, secure text fields and the focused control (role and label), and reads labels from title, description, placeholder, help text or value. It still uses the existing helper and the `ax` job; no new privilege is needed.
@@ -102,6 +111,7 @@ Henge's emulator engine, JIT setup (StikDebug, StikJIT, built-in helper and the 
 - **Local model is coming later.** Only the slot, file import and memory advice exist in this version. It does not load a model.
 - **Network model needs a connection.** It calls the endpoint from inside the Mac over HTTPS (or plain HTTP for a local endpoint).
 - **No signing.** The app does not sign IPAs and has no signing server. Red Store or another signing app does that with your own Apple ID.
+- **Pairing-file install needs LocalDevVPN and a matching pairing file.** If LocalDevVPN is off or the pairing file belongs to another iPhone, the install step says why in plain words. The old local OTA method is only offered as a choice and may not work with a free Apple account.
 - **Not yet tested on real hardware by the fork author.** The code is compile-checked and built in GitHub Actions; real VM boot, JIT, VoiceOver behaviour, the free Apple model, Red Store handoff and a full agent run need a device test.
 - The iPad, external display and mouse/trackpad parts of Henge are not part of the Developer OS screens and are hidden in this fork.
 

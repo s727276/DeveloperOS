@@ -51,6 +51,12 @@ final class VibeBuildLoop: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var running = false
     @Published private(set) var announceText = ""
+    /// Plain words for the install step while it runs, for example "Sending the app to the iPhone".
+    @Published private(set) var installProgress: String?
+    /// Shows the local OTA button as a choice. Never starts OTA by itself.
+    @Published private(set) var offerLocalOTA = false
+    /// True when the last signed IPA is on this iPhone, so Install the signed app again stays available.
+    @Published private(set) var canInstallAgain = false
 
     func state(for step: VibeBuildStep) -> VibeStepState {
         let i = step.index
@@ -106,9 +112,25 @@ final class VibeBuildLoop: ObservableObject {
         speak("\(step.title) failed. \(reason)")
     }
 
+    private func setInstallProgress(_ stage: VibeInstallStage) {
+        installProgress = stage.spoken
+        if stage != .installed {
+            speak(stage.spoken)
+        }
+    }
+
+    /// Called after a pairing file is imported in Settings. A ready pairing file removes the
+    /// local OTA choice from the last try.
+    func pairingDidChange() {
+        if VibePairingFileStore.isReady { offerLocalOTA = false }
+    }
+
     private func run(session: VibeSession) async {
         for i in states.indices { states[i] = .idle }
         message = nil
+        installProgress = nil
+        offerLocalOTA = false
+        canInstallAgain = false
         speak("Starting the build, sign and install loop.")
 
         // 1. Check Mac free space and the download before anything is installed.
@@ -193,37 +215,117 @@ final class VibeBuildLoop: ObservableObject {
         // Bring the signed IPA from the Mac drop folder to this iPhone.
         _ = Sharing.syncDropToShared()
         guard let local = newestSignedIPA(named: signedName) else {
-            fail(.install, "The signed IPA did not arrive on this iPhone. Make sure the Mac is running, then try again.")
+            fail(.install, "The signed IPA is missing on this iPhone, so the Install on this iPhone step could not start. Make sure the Mac is running, then try again.")
             return
         }
         UserDefaults.standard.set(["id": bundleID, "version": version, "name": appName, "file": local.lastPathComponent],
                                   forKey: "vibe.lastSignedInfo")
+        canInstallAgain = true
         await installLocalIPA(local, bundleID: bundleID, version: version, title: appName)
     }
 
     private func runInstallOnly() async {
         for i in states.indices { states[i] = .idle }
         message = nil
-        guard let local = newestSignedIPA(named: "DeveloperOS-test-signed.ipa") else {
-            set(.install, .failed("No signed IPA is on this iPhone yet. Run the whole loop first."))
+        installProgress = nil
+        offerLocalOTA = false
+        guard let found = signedIPAForInstall() else {
+            canInstallAgain = false
+            fail(.install, VibeInstallPolicy.missingSignedIPAMessage)
             return
         }
+        canInstallAgain = true
+        await installLocalIPA(found.url, bundleID: found.id, version: found.version, title: found.title)
+    }
+
+    /// The person picked the old local OTA install as a choice. OTA never starts by itself.
+    func installWithLocalOTA() {
+        guard !running else { return }
+        running = true
+        offerLocalOTA = false
+        Task { @MainActor in
+            await runLocalOTAOnly()
+            self.running = false
+        }
+    }
+
+    private func runLocalOTAOnly() async {
+        for i in states.indices { states[i] = .idle }
+        message = nil
+        installProgress = nil
+        offerLocalOTA = false
+        guard let found = signedIPAForInstall() else {
+            canInstallAgain = false
+            fail(.install, VibeInstallPolicy.missingSignedIPAMessage)
+            return
+        }
+        canInstallAgain = true
+        guard !found.id.isEmpty else {
+            fail(.install, "The signed IPA has no bundle identifier. Run the build and zsign steps again.")
+            return
+        }
+        set(.install, .running)
+        installProgress = "Opening the local OTA install"
+        speak("Opening the local OTA install. \(VibeInstallPolicy.localOTAWarning)")
+        do {
+            try await VibeOTAInstall.shared.install(ipa: found.url, bundleID: found.id, version: found.version, title: found.title)
+            installProgress = "The iPhone downloaded the app. Finish the install on the Home Screen."
+            set(.install, .done)
+            speak("The iPhone downloaded the signed app. Tap Install if iOS asks. \(found.title) is installing on this iPhone.")
+        } catch {
+            installProgress = nil
+            fail(.install, error.localizedDescription)
+        }
+    }
+
+    private func signedIPAForInstall() -> (url: URL, id: String, version: String, title: String)? {
+        guard let local = newestSignedIPA(named: "DeveloperOS-test-signed.ipa") else { return nil }
         let parsed = infoFromIPA(local)
-        await installLocalIPA(local, bundleID: parsed.id, version: parsed.version, title: parsed.name)
+        return (local, parsed.id, parsed.version, parsed.name)
     }
 
     private func installLocalIPA(_ ipa: URL, bundleID: String, version: String, title: String) async {
         set(.install, .running)
-        guard !bundleID.isEmpty else {
-            fail(.install, "The signed IPA has no bundle identifier. Run the whole loop again.")
-            return
-        }
-        do {
-            try await VibeOTAInstall.shared.install(ipa: ipa, bundleID: bundleID, version: version, title: title)
-            set(.install, .done)
-            speak("The iPhone downloaded the signed app. Tap Install if iOS asks. \(title) is installing on this iPhone.")
-        } catch {
-            fail(.install, error.localizedDescription)
+        installProgress = "Checking the signed app"
+        let decision = VibeInstallPolicy.decide(
+            ipaExists: FileManager.default.fileExists(atPath: ipa.path),
+            pairing: VibePairingFileStore.material
+        )
+        switch decision {
+        case .missingSignedIPA(let plain):
+            installProgress = nil
+            fail(.install, plain)
+        case .noPairing(let plain):
+            // Say so plainly and offer local OTA as a choice. Do not start it here.
+            installProgress = nil
+            offerLocalOTA = true
+            fail(.install, plain)
+        case .pair(let material):
+            guard !bundleID.isEmpty else {
+                installProgress = nil
+                fail(.install, "The signed IPA has no bundle identifier. Run the build and zsign steps again.")
+                return
+            }
+            do {
+                try await VibePairingInstall.shared.install(
+                    ipa: ipa,
+                    bundleID: bundleID,
+                    pairing: material,
+                    onStage: { [weak self] stage in self?.setInstallProgress(stage) }
+                )
+                installProgress = VibeInstallStage.installed.spoken
+                set(.install, .done)
+                speak("\(VibeInstallStage.installed.spoken). \(title) is on the Home Screen of this iPhone.")
+            } catch let error as VibePairingInstallError {
+                installProgress = nil
+                // Offer the old method only as a choice; never run it on its own.
+                offerLocalOTA = true
+                fail(.install, error.plainMessage)
+            } catch {
+                installProgress = nil
+                offerLocalOTA = true
+                fail(.install, "The pairing session could not finish. \(error.localizedDescription)")
+            }
         }
     }
 

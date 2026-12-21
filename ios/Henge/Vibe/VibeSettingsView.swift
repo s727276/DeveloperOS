@@ -805,12 +805,16 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "2.2.0")
+            LabeledContent("Version", value: "2.3.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Developer OS is a fork of Henge by Leviidev, under GPL-2.0-or-later. It keeps Henge's emulator engine, JIT setup and macOS install flow.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Version 2.3.0 replaces the default over-the-air install in Build and install with a pairing-file install. Import your pairing file from Red Store or StikDebug in Settings, Build and install. The app opens a pairing session to this iPhone and sends the signed IPA straight to it, so the app lands on the Home Screen with no manifest, no third-party site and no install prompt. If no pairing file is saved, the app says so and offers the old local OTA install only as a choice you can pick; that old method may not work with a free Apple account.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)

@@ -22,6 +22,12 @@ settings:
     GCC_OPTIMIZATION_LEVEL: "2"
     CLANG_C_LANGUAGE_STANDARD: c11
 
+packages:
+  # Pairing-session install (same approach as Red Store). Pinned to the revision Red Store builds with.
+  Minimuxer:
+    url: https://github.com/SideStore/minimuxer.git
+    revision: f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb
+
 targets:
   DeveloperOS:
     type: application
@@ -107,6 +113,8 @@ targets:
     dependencies:
       # Built-in StikJIT's debugger process. Embedded into PlugIns/.
       - target: DeveloperOSJITHelper
+      # Pairing-session install used by the install step in Build and install.
+      - package: Minimuxer
     preBuildScripts:
       - name: Build the engine
         script: |
