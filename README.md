@@ -8,7 +8,9 @@ You type or dictate a prompt. An agent running inside a hidden macOS virtual Mac
 
 Henge's emulator engine, JIT setup (StikDebug, StikJIT, built-in helper and the other Henge methods) and macOS install flow are kept. Developer OS replaces the user-facing screens with a chat, a file browser and voice-friendly settings.
 
-## What is in version 1.4.0
+## What is in version 1.5.0
+
+- **Agent switch (1.5.0)** — a plain Settings switch, **Agent**, on by default. Spoken lines: "Agent on. The agent can work on the Mac." and "Agent off. The agent will not touch the Mac. You control it." With Agent off the agent does nothing on the Mac by itself: no automatic clicks or typing anywhere (desktop, dialogs, alerts, permission prompts, Setup Assistant), no model call and no agent step. The automatic sign-in and helper typing, the automatic setup driver and the chat screen clicks are all gated on the switch. The Mac keeps running and Andrew controls it fully by hand from the phone (trackpad, Mac VoiceOver key, key row, direct keys) and from the iPad web remote page (trackpad, VoiceOver pad buttons, keys, typing, Mac VoiceOver key). The status line and the chat say plainly that Agent is off and the Mac is under his control, and the page text leads with "Agent off. You control the Mac." Reading the Mac screen and answering "what is on screen" in the chat still works when Andrew asks, and only reads: it never clicks or types. The same switch turns the agent back on for vibe coding. Setup Assistant still belongs to Andrew while the automatic setup driver switch is off.
 
 - **Full remote on the iPad page (1.4.0)** — the web remote page now lets Andrew control the Mac completely from the iPad, so he can leave the phone aside.
   - **Mac trackpad** — a large trackpad area (56% of the page height, at least 300 points). One finger move moves the Mac pointer smoothly. Tap clicks. Two-finger tap right-clicks. Two-finger drag scrolls. Press and hold then move drags; double tap then move drags, and a tap lets go. The fingers go to the same Magic Trackpad device the phone's Mac trackpad uses, so the Mac's own pointer, scrolling and Mac VoiceOver gestures work. The page text lists each gesture.
@@ -48,7 +50,7 @@ Henge's emulator engine, JIT setup (StikDebug, StikJIT, built-in helper and the 
 
 ## Install and first run
 
-1. Download `DeveloperOS-1.4.0-unsigned.ipa` from [Releases](https://github.com/s727276/DeveloperOS/releases). It is unsigned (ad-hoc signed inside out, no fake signatures) and has no signing service. Sign it with your own free Apple ID using Red Store, SideStore, AltStore, Impactor or a similar sideloader.
+1. Download `DeveloperOS-1.5.0-unsigned.ipa` from [Releases](https://github.com/s727276/DeveloperOS/releases). It is unsigned (ad-hoc signed inside out, no fake signatures) and has no signing service. Sign it with your own free Apple ID using Red Store, SideStore, AltStore, Impactor or a similar sideloader.
 2. Developer OS has its own bundle identifier, `com.andrew.developeros`. The home screen name is **Developer OS**. It is a new app next to Henge.
 3. Open the app. If JIT is off, turn it on from the status card or Settings. Developer OS uses Henge's JIT setup path. To reuse an existing pairing file, import it in Settings › JIT or in JIT setup.
 4. If you do not already have a Mac, install macOS from Settings. The installer and the engine are Henge's. The picker shows the space each version needs and the Xcode it can run.

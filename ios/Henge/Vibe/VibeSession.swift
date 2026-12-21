@@ -27,6 +27,8 @@ final class VibeSession: ObservableObject {
     @Published private(set) var setupActing = false
     /// True after Andrew turns on the Mac's own VoiceOver. Automatic setup clicks pause while it is on.
     @Published private(set) var macVoiceOverOn = false
+    /// Agent switch (1.5.0). On by default. When off, the agent never touches the Mac.
+    @Published private(set) var agentOn = VibeSettings.agentOn
 
     private var activated = false
     private var activeVoiceOverChange: Bool?
@@ -94,7 +96,14 @@ final class VibeSession: ObservableObject {
     var macStatusDetail: String {
         if !jitReady { return "Turn on JIT so the Mac can run." }
         if !hasMachine { return "Install macOS in Settings first." }
-        if agentReady { return "The agent is ready. Send a prompt." }
+        if agentReady {
+            return agentOn
+                ? "The agent is ready. Send a prompt."
+                : "Agent off. You control the Mac by hand. Use the Mac keys, trackpad or web remote."
+        }
+        if vmState == 1, !agentOn {
+            return "Agent off. You control the Mac by hand. Use the Mac keys, trackpad or web remote."
+        }
         if let bootNote { return bootNote }
         if vmState == 2 { return "Tap Start Mac to start it again." }
         return "The Mac is starting."
@@ -276,6 +285,8 @@ final class VibeSession: ObservableObject {
     /// If the Mac is at its login window, type the saved password once. Then, a little later, open
     /// Terminal through Spotlight and install the helper. Only the chat is visible to the user.
     private func driveAutoBootstrap() {
+        // Agent off: the app never types a password, opens Terminal or installs the helper by itself.
+        guard VibeSettings.agentOn else { return }
         // Setup Assistant is not the login window: never type a password or open Terminal there.
         guard !setupActive, !setupNeedsYou, !setupActing else { return }
         let elapsed = Date().timeIntervalSince(bootStartedAt)
@@ -309,6 +320,7 @@ final class VibeSession: ObservableObject {
     }
 
     private static func typeHelperSetup() async {
+        guard VibeSettings.agentOn else { return }
         Keys.press(Keys.escape)
         try? await Task.sleep(nanoseconds: 500_000_000)
         Keys.chord(Keys.command, " ")
@@ -328,6 +340,17 @@ final class VibeSession: ObservableObject {
         let prompt = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         add(.user, .said, prompt)
+        // Agent off (1.5.0): no model call, no plan, no click and no typing. Only a plain question
+        // about what is on the Mac screen is answered, and that answer only reads.
+        guard VibeSettings.agentOn else {
+            if vmState == 1, case .ask = VibeScreen.request(prompt) {
+                runScreenInput(prompt)
+                return
+            }
+            let line = "Agent off. The agent will not touch the Mac. You control it. Turn Agent on in Settings when you want the agent to work on the Mac."
+            add(.agent, .status, line)
+            return
+        }
         // Short direct commands for the Mac (for example "disable VoiceOver") are planned on the
         // iPhone, so they work with any model choice and need no key.
         if let direct = AppleModelPlanner.directPlan(prompt: prompt) {
@@ -383,6 +406,10 @@ final class VibeSession: ObservableObject {
     }
 
     private func enqueue(_ prompt: String, plan: AppleModelPlanner.Plan?, voiceOver: Bool? = nil) {
+        guard VibeSettings.agentOn else {
+            add(.agent, .status, "Agent off. The agent will not touch the Mac. You control it.")
+            return
+        }
         pendingPrompts.append(PendingPrompt(prompt: prompt, plan: plan, voiceOver: voiceOver))
         if agentReady, !busy {
             dispatchNext()
@@ -392,6 +419,10 @@ final class VibeSession: ObservableObject {
     }
 
     private func dispatchNext() {
+        guard VibeSettings.agentOn else {
+            pendingPrompts.removeAll()
+            return
+        }
         guard !busy, activeJobId == nil, axJobId == nil, agentReady, !pendingPrompts.isEmpty else { return }
         let pending = pendingPrompts[0]
         let prompt = pending.prompt
@@ -555,6 +586,15 @@ final class VibeSession: ObservableObject {
     }
 
     func wakeAgent() {
+        // Agent off: the helper wake types in the Mac, so it stays off. The Mac itself still starts.
+        guard VibeSettings.agentOn else {
+            if henge_vm_state() == 0 || henge_vm_state() == 2 {
+                startMac()
+            } else {
+                add(.agent, .status, "Agent off. The agent will not touch the Mac. You control it.")
+            }
+            return
+        }
         nextBootstrapAt = Date.distantPast
         bootstrapAttempts = 0
         loginTried = false
@@ -565,6 +605,23 @@ final class VibeSession: ObservableObject {
         } else {
             bootNote = "Waking the helper inside the Mac."
             add(.agent, .status, "I am trying to wake the helper inside the Mac.")
+        }
+    }
+
+    /// The Agent switch in Settings (1.5.0). The same switch turns the agent off and back on.
+    /// Off: the agent stops at once and never touches the Mac. The Mac keeps running and Andrew
+    /// controls it by hand from the phone keys, trackpad and the web remote page.
+    func setAgentEnabled(_ on: Bool) {
+        agentOn = on
+        VibeSettings.agentOn = on
+        if on {
+            add(.agent, .status, "Agent on. The agent can work on the Mac.")
+        } else {
+            if let activeJobId { hv_vibe_cancel(activeJobId) }
+            pendingPrompts.removeAll()
+            finishBusy()
+            planning = false
+            add(.agent, .status, "Agent off. The agent will not touch the Mac. You control it.")
         }
     }
 
@@ -709,7 +766,8 @@ final class VibeSession: ObservableObject {
         // Mac VoiceOver can make OCR reading and automatic clicks harder: pause automatic clicks.
         // Setup Assistant belongs to Andrew. The automatic driver only runs when its Settings
         // switch is on; by default the app never clicks or types there on its own.
-        let auto = VibeSettings.setupAuto && !macVoiceOverOn
+        // Agent off (1.5.0): no automatic step anywhere, including Setup Assistant.
+        let auto = VibeSettings.setupAuto && VibeSettings.agentOn && !macVoiceOverOn
         await refreshSetup(auto: auto)
     }
 
@@ -739,32 +797,43 @@ final class VibeSession: ObservableObject {
         let view = VibeScreen.fromVision(screen)
         liveScreen = view
         let key = screen.kind.rawValue + "|" + screen.choices.map(\.label).joined(separator: "|")
-        let line = "Setup Assistant is waiting for you. " + view.shortLine
+        let line = setupLine("Setup Assistant is waiting for you. " + view.shortLine)
         if !wasActive {
             setupLastStepKey = key
             setupNeedsYou = false
             setupWaitingSince = Date()
             setupWaitingPosted = false
-            bootNote = VibeSettings.setupAuto
-                ? "The Mac is at Setup Assistant. The automatic setup driver is on in Settings."
-                : "The Mac is at Setup Assistant and is waiting for you. Answer in the chat."
+            bootNote = setupWaitingNote
             postScreenText(line, force: true)
         } else if key != setupLastStepKey {
             setupLastStepKey = key
             setupNeedsYou = false
             setupWaitingSince = Date()
             setupWaitingPosted = false
-            bootNote = VibeSettings.setupAuto
-                ? "The Mac is at Setup Assistant. The automatic setup driver is on in Settings."
-                : "The Mac is at Setup Assistant and is waiting for you. Answer in the chat."
+            bootNote = setupWaitingNote
             postScreenText(line, force: true)
         } else if !auto, !setupWaitingPosted, Date().timeIntervalSince(setupWaitingSince) > 45 {
             // The Mac is still sitting at Setup Assistant: say plainly that it is waiting for Andrew.
             setupWaitingPosted = true
-            let again = "The Mac is still at Setup Assistant and is waiting for you. " + view.shortLine
+            let again = setupLine("The Mac is still at Setup Assistant and is waiting for you. " + view.shortLine)
             postScreenText(again, force: true)
         }
-        if auto, !macVoiceOverOn { await autoSetup(screen) }
+        if auto, VibeSettings.agentOn, !macVoiceOverOn { await autoSetup(screen) }
+    }
+
+    /// The plain line for Setup Assistant when it waits for Andrew.
+    private var setupWaitingNote: String {
+        if !VibeSettings.agentOn { return "The Mac is at Setup Assistant and is waiting for you. Use the Mac keys, trackpad or web remote." }
+        return VibeSettings.setupAuto
+            ? "The Mac is at Setup Assistant. The automatic setup driver is on in Settings."
+            : "The Mac is at Setup Assistant and is waiting for you. Answer in the chat."
+    }
+
+    /// With Agent off, the chat never clicks for Andrew, so the setup line says how to pick by hand.
+    private func setupLine(_ base: String) -> String {
+        guard !VibeSettings.agentOn else { return base }
+        let clean = base.replacingOccurrences(of: " Say a number or a word to pick one.", with: "")
+        return clean + " Use the Mac keys, trackpad or web remote to pick one."
     }
 
     /// The automatic driver reached a step it cannot do alone. Post the numbered options in the
@@ -787,7 +856,7 @@ final class VibeSession: ObservableObject {
     }
 
     private func autoSetup(_ screen: VibeSetup.Screen) async {
-        guard !macVoiceOverOn, Date() >= setupAutoPausedUntil, !setupActing else { return }
+        guard VibeSettings.agentOn, !macVoiceOverOn, Date() >= setupAutoPausedUntil, !setupActing else { return }
         func exact(_ labels: [String]) -> VibeSetup.Item? {
             screen.items.first { item in
                 labels.contains(item.label.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " …<>‹›.-–—")))
@@ -830,6 +899,7 @@ final class VibeSession: ObservableObject {
     }
 
     private func performSetupTap(_ item: VibeSetup.Item) async {
+        guard VibeSettings.agentOn else { return }
         setupActing = true
         defer { setupActing = false }
         await VibeSetup.click(item, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
@@ -839,6 +909,7 @@ final class VibeSession: ObservableObject {
     /// Creates the computer account for Andrew on the first-boot Setup Assistant screen, using the
     /// Mac password saved in Settings. The fields are found by their labels on the Mac screen.
     private func fillSetupAccount(_ screen: VibeSetup.Screen, password: String) async -> Bool {
+        guard VibeSettings.agentOn else { return false }
         func field(_ words: [String]) -> VibeSetup.Item? {
             screen.fields.first { item in words.contains { item.label.lowercased().contains($0) } }
         }
@@ -939,10 +1010,18 @@ final class VibeSession: ObservableObject {
             self.liveScreen = view
             switch VibeScreen.resolve(prompt, in: view) {
             case .ask:
-                self.postScreenText(view.fullLine, force: true)
+                self.postScreenText(self.setupLine(view.fullLine), force: true)
             case .item(let item):
+                guard VibeSettings.agentOn else {
+                    self.postScreenText("Agent off. The agent will not click the Mac. You control it.", force: true, keepAwaiting: false)
+                    return
+                }
                 await self.actOnScreenItem(item)
             case .pressReturn:
+                guard VibeSettings.agentOn else {
+                    self.postScreenText("Agent off. The agent will not press keys in the Mac. You control it.", force: true, keepAwaiting: false)
+                    return
+                }
                 await self.pressReturnOnScreen()
             case .none:
                 if req == .back {
@@ -956,6 +1035,10 @@ final class VibeSession: ObservableObject {
 
     /// One click at the item's own place in the Mac, then read again and post the new line.
     private func actOnScreenItem(_ item: MacScreenItem) async {
+        guard VibeSettings.agentOn else {
+            postScreenText("Agent off. The agent will not click the Mac. You control it.", force: true, keepAwaiting: false)
+            return
+        }
         guard vmState == 1 else {
             add(.agent, .status, "The Mac is not running.")
             return
@@ -976,6 +1059,10 @@ final class VibeSession: ObservableObject {
 
     /// Presses Return in the Mac for "next" or "continue" when there is no button to click.
     private func pressReturnOnScreen() async {
+        guard VibeSettings.agentOn else {
+            postScreenText("Agent off. The agent will not press keys in the Mac. You control it.", force: true, keepAwaiting: false)
+            return
+        }
         setupAutoPausedUntil = Date().addingTimeInterval(30)
         setupActing = true
         Keys.press(28)
@@ -1016,6 +1103,7 @@ final class VibeSession: ObservableObject {
 
     /// Reads the Mac screen once. After login with the helper running it uses the Mac
     /// accessibility tree through the agent. Before login it uses the Vision text reader.
+    /// This only reads. It never clicks or types, so it also works with Agent off.
     private func readLiveScreen() async -> MacScreenReading? {
         let width = setupDisplayWidth, height = setupDisplayHeight
         guard vmState == 1, width > 0, height > 0 else {
@@ -1055,6 +1143,7 @@ final class VibeSession: ObservableObject {
     }
 
     /// Sends an `ax` job to the guest helper and waits up to 4 seconds for the elements event.
+    /// The helper only reads the accessibility tree for this job. It never clicks or types.
     private func requestAXTree() async -> VibeScreen.AXAnswer? {
         guard agentReady, axJobId == nil, !busy, activeJobId == nil else { return nil }
         let id = UUID().uuidString
@@ -1138,9 +1227,10 @@ final class VibeSession: ObservableObject {
             return WebRemoteState(running: false, line: "The Mac is not running.", items: [], voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey)
         }
         let width = CGFloat(max(1, setupDisplayWidth)), height = CGFloat(max(1, setupDisplayHeight))
+        let lead = agentOn ? "" : "Agent off. You control the Mac. "
         guard let view = await webRemoteReading() else {
             return WebRemoteState(running: true,
-                                  line: "I cannot read text on the Mac screen right now. Tap the picture to click.",
+                                  line: lead + "I cannot read text on the Mac screen right now. Tap the picture to click.",
                                   items: [], voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey)
         }
         let items = webRemoteList(view).enumerated().map { index, item in
@@ -1148,7 +1238,7 @@ final class VibeSession: ObservableObject {
                           kind: item.actionable ? "option" : "text",
                           x: Double(item.point.x / width), y: Double(item.point.y / height))
         }
-        return WebRemoteState(running: true, line: view.shortLine, items: items, voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey)
+        return WebRemoteState(running: true, line: lead + view.shortLine, items: items, voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey)
     }
 
     /// A tap on a text or option button: click that item at its own place in the Mac.

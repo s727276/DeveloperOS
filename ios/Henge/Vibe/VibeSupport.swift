@@ -107,6 +107,16 @@ enum VibeSettings {
         return value.isEmpty ? defaultSearchEndpoint : value
     }
 
+    // The agent switch (1.5.0). On by default. When off, the agent never touches the Mac:
+    // Andrew controls the Mac by hand with the phone keys, trackpad and web remote page.
+    static let agentOnKey = "vibe.agent.on"
+
+    /// Agent on or off. On by default.
+    static var agentOn: Bool {
+        get { UserDefaults.standard.object(forKey: agentOnKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: agentOnKey) }
+    }
+
     // Setup Assistant belongs to Andrew (1.3.0). The automatic setup driver is off by default.
     static let setupAutoKey = "vibe.setup.auto"
 

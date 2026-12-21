@@ -32,6 +32,8 @@ struct VibeSettingsView: View {
     @State private var webNote: String?
     @State private var setupAutoOn = VibeSettings.setupAuto
     @State private var setupNote: String?
+    @State private var agentOn = VibeSettings.agentOn
+    @State private var agentNote: String?
 
     private var keySaved: Bool { VibeSettings.hasAPIKey }
     private var macPasswordSaved: Bool { VibeSettings.hasMacPassword }
@@ -39,6 +41,7 @@ struct VibeSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                agentSection
                 modelSection
                 searchSection
                 macSection
@@ -88,6 +91,37 @@ struct VibeSettingsView: View {
                 if let pairingNote { UIAccessibility.post(notification: .announcement, argument: pairingNote) }
             }
         }
+    }
+
+    // MARK: Agent
+
+    private var agentSection: some View {
+        Section {
+            Toggle("Agent", isOn: Binding(get: { agentOn }, set: { setAgent($0) }))
+                .font(.body.weight(.semibold))
+                .accessibilityLabel("Agent")
+                .accessibilityHint("On by default. When off, the agent will not touch the Mac. You control the Mac by hand with the phone keys, trackpad and web remote. The same switch turns the agent back on.")
+            Text(agentOn
+                 ? "Agent on. The agent can work on the Mac. Ask it to build or install in the chat, as a vibe coder."
+                 : "Agent off. The agent will not touch the Mac. You control it. The Mac keeps running. Use the Mac keys, the Mac trackpad and the web remote page by hand.")
+                .font(.footnote)
+                .foregroundStyle(Desk.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("With Agent off, nothing in the app clicks or types in the Mac by itself. That includes the desktop, dialogs, alerts, permission prompts and Setup Assistant. The app does not ask the model to act. In the chat you can still ask what is on the Mac screen, and it only reads. The same switch turns the agent back on.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            if let agentNote {
+                Text(agentNote)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.good)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(agentNote)
+            }
+        } header: {
+            Text("Agent").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
     }
 
     // MARK: Model choice
@@ -526,7 +560,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "1.4.0")
+            LabeledContent("Version", value: "1.5.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
@@ -580,6 +614,19 @@ struct VibeSettingsView: View {
         webNote = nil
         setupAutoOn = VibeSettings.setupAuto
         setupNote = nil
+        agentOn = VibeSettings.agentOn
+        agentNote = nil
+    }
+
+    private func setAgent(_ on: Bool) {
+        agentOn = on
+        // The session saves the switch, stops any running agent work, and speaks the plain line
+        // and posts it in the chat.
+        session.setAgentEnabled(on)
+        let line = on
+            ? "Agent on. The agent can work on the Mac."
+            : "Agent off. The agent will not touch the Mac. You control it."
+        agentNote = line
     }
 
     private func setSetupAuto(_ on: Bool) {
