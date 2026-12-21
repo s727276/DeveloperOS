@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 struct VibeSettingsView: View {
     @ObservedObject var session: VibeSession
     @ObservedObject private var jit = JITCoordinator.shared
+    @ObservedObject private var keepAwake = VibeKeepAwake.shared
+    @ObservedObject private var remote = VibeWebRemote.shared
 
     @State private var modelSource = VibeSettings.modelSource
     @State private var endpoint = VibeSettings.endpoint
@@ -22,6 +24,11 @@ struct VibeSettingsView: View {
     @State private var showModelImporter = false
     @State private var importingPairing = false
     @State private var appleCheckTick = 0
+    @State private var keepAwakeOn = VibeSettings.keepAwake
+    @State private var webRemoteOn = VibeSettings.webRemoteOn
+    @State private var webPIN = VibeSettings.webPIN
+    @State private var keepNote: String?
+    @State private var webNote: String?
 
     private var keySaved: Bool { VibeSettings.hasAPIKey }
     private var macPasswordSaved: Bool { VibeSettings.hasMacPassword }
@@ -32,6 +39,8 @@ struct VibeSettingsView: View {
                 modelSection
                 searchSection
                 macSection
+                keepAwakeSection
+                webRemoteSection
                 jitSection
                 aboutSection
                 creditsSection
@@ -319,6 +328,100 @@ struct VibeSettingsView: View {
         .listRowBackground(Desk.card)
     }
 
+    // MARK: Keep awake
+
+    private var keepAwakeSection: some View {
+        Section {
+            Toggle("Keep the Mac running when the phone is locked", isOn: Binding(get: { keepAwakeOn }, set: { setKeepAwake($0) }))
+                .font(.body.weight(.semibold))
+                .accessibilityLabel("Keep the Mac running when the phone is locked")
+                .accessibilityHint("When on, a silent audio loop keeps the app alive after you lock this iPhone.")
+            Text(keepAwake.playing
+                 ? "Keep awake is on. A silent audio loop is playing. When you lock this iPhone, the Mac keeps running and the web remote stays reachable."
+                 : "Keep awake is \(keepAwakeOn ? "on" : "off"). When you lock this iPhone, \(keepAwakeOn ? "the Mac keeps running and the web remote stays reachable." : "iOS may pause the Mac and the web remote.") The silent loop plays only while the Mac runs.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            if let keepNote {
+                Text(keepNote)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.good)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(keepNote)
+            }
+            Text("This uses the audio background mode the app already declares. Silent playback stops when the Mac is off.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            Text("Keep awake").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
+    }
+
+    // MARK: Web remote
+
+    private var webRemoteSection: some View {
+        Section {
+            Toggle("Web remote on the local network", isOn: Binding(get: { webRemoteOn }, set: { setWebRemote($0) }))
+                .font(.body.weight(.semibold))
+                .accessibilityLabel("Web remote on the local network")
+                .accessibilityHint("Serves a small web page on this iPhone's Wi-Fi address for iPad Safari.")
+            if webRemoteOn {
+                LabeledContent("Address", value: remote.address ?? "Not on Wi-Fi")
+                    .accessibilityLabel("Web remote address: \(remote.address ?? "not on Wi-Fi")")
+                if let address = remote.address {
+                    Button("Copy address") { copyAddress(address) }
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Desk.accentLight)
+                        .accessibilityLabel("Copy web remote address")
+                        .accessibilityHint("Copies the web remote address to the clipboard and speaks it.")
+                }
+                Text(remote.statusLine)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Desk.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(remote.statusLine)
+                LabeledContent("PIN", value: VibeSettings.webPIN.isEmpty ? "Not set" : VibeSettings.webPIN)
+                    .accessibilityLabel("Web remote PIN: \(VibeSettings.webPIN.isEmpty ? "not set" : VibeSettings.webPIN.map { String($0) }.joined(separator: " "))")
+                TextField("New web remote PIN", text: $webPIN)
+                    .keyboardType(.numberPad)
+                    .font(.body)
+                    .accessibilityLabel("New web remote PIN")
+                    .accessibilityHint("Four to eight digits. The iPad page asks for it once and keeps it in a cookie.")
+                Button("Save PIN") { saveWebPIN() }
+                    .buttonStyle(VibeButtonStyle(compact: true))
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                    .accessibilityHint("Saves the web remote PIN on this phone.")
+                Text("Mac sound and Mac VoiceOver speech do not play on the web page. They play on this iPhone only. The page shows the live Mac screen, its text and its options so iPad VoiceOver can read and use them.")
+                    .font(.footnote)
+                    .foregroundStyle(Desk.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let webNote {
+                    Text(webNote)
+                        .font(.footnote)
+                        .foregroundStyle(Desk.good)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(webNote)
+                }
+            } else if let webNote {
+                Text(webNote)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(webNote)
+            }
+            Text("The web remote listens only on this iPhone's Wi-Fi address, never on the open internet. Every visit needs the PIN. Both devices must be on the same Wi-Fi network. Turn on Keep awake if the phone will be locked.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            Text("Web remote").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
+    }
+
     // MARK: JIT
 
     private var jitSection: some View {
@@ -359,7 +462,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "1.1.7")
+            LabeledContent("Version", value: "1.2.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
@@ -406,6 +509,78 @@ struct VibeSettingsView: View {
         macNote = nil
         pairingNote = nil
         localNote = nil
+        keepAwakeOn = VibeSettings.keepAwake
+        webRemoteOn = VibeSettings.webRemoteOn
+        webPIN = VibeSettings.webPIN
+        keepNote = nil
+        webNote = nil
+    }
+
+    // MARK: Keep awake and web remote
+
+    private func setKeepAwake(_ on: Bool) {
+        keepAwakeOn = on
+        VibeKeepAwake.shared.setEnabled(on)
+        let line = on
+            ? "Keep awake on. When you lock this iPhone, the Mac keeps running and the web remote stays reachable."
+            : "Keep awake off. When you lock this iPhone, iOS may pause the Mac and the web remote."
+        keepNote = line
+        UIAccessibility.post(notification: .announcement, argument: line)
+    }
+
+    private func setWebRemote(_ on: Bool) {
+        webRemoteOn = on
+        webNote = nil
+        if on {
+            if VibeSettings.webPIN.count < 4 {
+                VibeSettings.webPIN = String(format: "%06d", Int.random(in: 0...999999))
+                webPIN = VibeSettings.webPIN
+            }
+            remote.setEnabled(true)
+            Task { @MainActor in
+                var waited = 0
+                while waited < 40 && remote.statusLine == "Web remote is off." {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    waited += 1
+                }
+                let line = remote.statusLine
+                webNote = line
+                UIAccessibility.post(notification: .announcement, argument: line)
+            }
+        } else {
+            remote.setEnabled(false)
+            let line = "Web remote is off."
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                webNote = line
+                UIAccessibility.post(notification: .announcement, argument: line)
+            }
+        }
+    }
+
+    private func copyAddress(_ address: String) {
+        UIPasteboard.general.string = address
+        let host = address.replacingOccurrences(of: "http://", with: "").replacingOccurrences(of: "/", with: "")
+        let parts = host.split(separator: ":")
+        let line = parts.count >= 2
+            ? "Web remote is on at \(parts[0]) port \(parts[1]). Address copied."
+            : "Address copied. \(address)"
+        webNote = line
+        UIAccessibility.post(notification: .announcement, argument: line)
+    }
+
+    private func saveWebPIN() {
+        let digits = webPIN.filter { $0.isNumber }
+        guard (4...8).contains(digits.count) else {
+            let line = "The PIN must be 4 to 8 digits."
+            webNote = line
+            UIAccessibility.post(notification: .announcement, argument: line)
+            return
+        }
+        VibeSettings.webPIN = digits
+        webPIN = digits
+        let line = "Web remote PIN saved. The iPad page asks for the new PIN on its next visit."
+        webNote = line
+        UIAccessibility.post(notification: .announcement, argument: line)
     }
 
     private func selectModel(_ source: VibeModelSource) {

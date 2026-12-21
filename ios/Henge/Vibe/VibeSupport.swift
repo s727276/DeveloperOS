@@ -107,6 +107,29 @@ enum VibeSettings {
         return value.isEmpty ? defaultSearchEndpoint : value
     }
 
+    // Keep awake and the web remote (1.2.0).
+    static let keepAwakeKey = "vibe.keepAwake"
+    static let webRemoteOnKey = "vibe.web.remoteOn"
+    static let webPINKey = "vibe.web.pin"
+
+    /// Silent audio loop keeps the app alive while the phone is locked. On by default.
+    static var keepAwake: Bool {
+        get { UserDefaults.standard.object(forKey: keepAwakeKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: keepAwakeKey) }
+    }
+
+    /// Web remote on the local Wi-Fi network. Off by default.
+    static var webRemoteOn: Bool {
+        get { UserDefaults.standard.bool(forKey: webRemoteOnKey) }
+        set { UserDefaults.standard.set(newValue, forKey: webRemoteOnKey) }
+    }
+
+    /// PIN for the web remote page. Kept in a cookie on the iPad after the first visit.
+    static var webPIN: String {
+        get { UserDefaults.standard.string(forKey: webPINKey) ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: webPINKey) }
+    }
+
     static var apiKey: String { VibeKeychain.read(account: apiKeyAccount) }
     static var macPassword: String { VibeKeychain.read(account: macPasswordAccount) }
     static var hasAPIKey: Bool { !apiKey.isEmpty }

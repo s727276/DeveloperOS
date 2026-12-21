@@ -46,6 +46,9 @@ final class VibeSession: ObservableObject {
     private var dropTask: Task<Void, Never>?
     private var setupDisplayWidth = 0
     private var setupDisplayHeight = 0
+    // The last screen the web remote read, so its buttons stay in step with its picture.
+    private var webView: MacScreenReading?
+    private var webViewAt = Date.distantPast
     private var setupAutoPausedUntil = Date.distantPast
     private var setupLastStepKey = ""
     private var stalledSetupNotified = false
@@ -109,6 +112,8 @@ final class VibeSession: ObservableObject {
         }
         builtIPA = Sharing.newestIPA()
         wantsRunning = true
+        if VibeSettings.webRemoteOn { VibeWebRemote.shared.start() }
+        VibeKeepAwake.shared.refresh()
         monitorTask = Task { [weak self] in await self?.monitor() }
         setupTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -136,6 +141,8 @@ final class VibeSession: ObservableObject {
             jitReady = JITBootstrap.ready
             hasMachine = !Machines.shared.all.isEmpty
             vmState = henge_vm_state()
+            // Keep the phone alive while the Mac runs, if Andrew turned on Keep awake.
+            VibeKeepAwake.shared.setMacRunning(vmState == 1 || vmState == 3 || vmState == 4)
             if wantsRunning, jitReady, hasMachine, bootTask == nil, henge_vm_can_start() != 0 {
                 startBoot()
             }
@@ -536,6 +543,7 @@ final class VibeSession: ObservableObject {
         bootNote = nil
         clearBootProgress()
         resetSetup()
+        VibeKeepAwake.shared.setMacRunning(false)
         agentReady = false
         if henge_vm_state() == 1 || henge_vm_state() == 4 {
             henge_vm_stop()
@@ -1046,5 +1054,126 @@ final class VibeSession: ObservableObject {
         }
         guard let answer else { return nil }
         return VibeScreen.parseAX(answer, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+    }
+
+    // MARK: Web remote on the local network (1.2.0)
+
+    /// The picture size for the web remote, or nil when the Mac is not running.
+    func webFrameSize() -> (width: Int, height: Int)? {
+        guard vmState == 1, setupDisplayWidth > 0, setupDisplayHeight > 0 else { return nil }
+        let w = min(setupDisplayWidth, 800)
+        let h = max(1, Int(Double(w) * Double(setupDisplayHeight) / Double(setupDisplayWidth)))
+        return (w, h)
+    }
+
+    /// Posts one short line in the chat when the web remote starts or stops being used.
+    func webRemoteNote(_ text: String) {
+        add(.agent, .status, text)
+    }
+
+    /// The items the web remote shows as buttons, in the same order the page numbers them.
+    private func webRemoteList(_ view: MacScreenReading) -> [MacScreenItem] {
+        var list = view.options
+        list += view.lines.filter { !$0.actionable && !$0.label.isEmpty && !$0.key.isEmpty }
+        return Array(list.prefix(48))
+    }
+
+    private func webRemoteReading() async -> MacScreenReading? {
+        let width = setupDisplayWidth, height = setupDisplayHeight
+        guard vmState == 1, width > 0, height > 0 else { return nil }
+        let now = Date()
+        if let webView, now.timeIntervalSince(webViewAt) < 1.5 { return webView }
+        let view: MacScreenReading?
+        if agentReady, !busy, activeJobId == nil, axJobId == nil {
+            view = await readLiveScreen()
+        } else {
+            let screen = await Task.detached(priority: .utility) {
+                VibeSetup.readScreen(displayWidth: width, displayHeight: height)
+            }.value
+            view = screen.map { VibeScreen.fromVision($0) }
+        }
+        if let view {
+            webView = view
+            webViewAt = now
+        }
+        return view
+    }
+
+    /// Text and options for the web remote page. Read at most about once every 1.5 seconds.
+    func webRemoteState() async -> WebRemoteState {
+        guard vmState == 1, setupDisplayWidth > 0, setupDisplayHeight > 0 else {
+            return WebRemoteState(running: false, line: "The Mac is not running.", items: [], voiceOverOn: macVoiceOverOn)
+        }
+        let width = CGFloat(max(1, setupDisplayWidth)), height = CGFloat(max(1, setupDisplayHeight))
+        guard let view = await webRemoteReading() else {
+            return WebRemoteState(running: true,
+                                  line: "I cannot read text on the Mac screen right now. Tap the picture to click.",
+                                  items: [], voiceOverOn: macVoiceOverOn)
+        }
+        let items = webRemoteList(view).enumerated().map { index, item in
+            WebRemoteItem(id: index, label: item.label, spoken: item.spokenLabel,
+                          kind: item.actionable ? "option" : "text",
+                          x: Double(item.point.x / width), y: Double(item.point.y / height))
+        }
+        return WebRemoteState(running: true, line: view.shortLine, items: items, voiceOverOn: macVoiceOverOn)
+    }
+
+    /// A tap on a text or option button: click that item at its own place in the Mac.
+    func webRemoteClick(index: Int) async {
+        guard vmState == 1 else { return }
+        let view: MacScreenReading?
+        if let webView {
+            view = webView
+        } else {
+            view = await webRemoteReading()
+        }
+        guard let view else { return }
+        let list = webRemoteList(view)
+        guard index >= 0, index < list.count else { return }
+        let item = list[index]
+        setupAutoPausedUntil = Date().addingTimeInterval(30)
+        await VibeSetup.click(point: item.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+    }
+
+    /// A tap on the picture: click at that place, with x and y from 0 to 1 across and down.
+    func webRemoteClick(x: Double, y: Double) async {
+        guard vmState == 1, setupDisplayWidth > 0, setupDisplayHeight > 0 else { return }
+        let nx = max(0, min(1, x)), ny = max(0, min(1, y))
+        setupAutoPausedUntil = Date().addingTimeInterval(30)
+        let point = CGPoint(x: nx * CGFloat(setupDisplayWidth), y: ny * CGFloat(setupDisplayHeight))
+        await VibeSetup.click(point: point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+    }
+
+    /// One key from the web remote page.
+    func webRemoteKey(_ name: String) {
+        guard vmState == 1 else { return }
+        let code: UInt16?
+        switch name.lowercased() {
+        case "esc", "escape": code = Keys.escape
+        case "tab": code = Keys.tab
+        case "return", "enter": code = Keys.returnKey
+        case "delete", "backspace": code = Keys.backspace
+        case "forwarddelete", "fwddelete": code = Keys.deleteForward
+        case "left": code = Keys.left
+        case "right": code = Keys.right
+        case "up": code = Keys.up
+        case "down": code = Keys.down
+        case "space": code = Keys.space
+        default: code = nil
+        }
+        guard let code else { return }
+        setupAutoPausedUntil = Date().addingTimeInterval(30)
+        henge_vm_key(code, 1)
+        henge_vm_key(code, 0)
+    }
+
+    /// Text from the web remote page, typed into the Mac through its virtual keyboard.
+    func webRemoteType(_ text: String) {
+        guard vmState == 1, !text.isEmpty else { return }
+        setupAutoPausedUntil = Date().addingTimeInterval(30)
+        let clean = String(text.prefix(400))
+        Task { @MainActor in
+            await Keys.typeSlowly(clean)
+        }
     }
 }
