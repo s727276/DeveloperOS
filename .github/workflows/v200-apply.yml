@@ -15,7 +15,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsS https://dpaste.com/7KW54LVWA.txt -o /tmp/p.b64
-          base64 -D -i /tmp/p.b64 -o /tmp/p.diff
+          base64 -D -i /tmp/p.b64 | gunzip > /tmp/p.diff
           git apply --whitespace=nowarn /tmp/p.diff
           python3 - <<'PY'
           import plistlib
