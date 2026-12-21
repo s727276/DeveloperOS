@@ -25,22 +25,9 @@ jobs:
           set +e
           xcrun --sdk iphoneos swiftc -frontend -parse ios/Henge/Vibe/VibeWebRemote.swift ios/Henge/Vibe/VibeSession.swift ios/Henge/Vibe/VibeSettingsView.swift > /tmp/tc.log 2>&1
           rc=$?
-          if [ $rc -ne 0 ]; then echo "PARSE_FAIL $rc"; head -c 14000 /tmp/tc.log > /tmp/err.txt; echo /tmp/err.txt > /tmp/failed; exit 1; fi
+          if [ $rc -ne 0 ]; then echo "PARSE_FAIL $rc"; head -c 14000 /tmp/tc.log > /tmp/err.txt; echo x > /tmp/failed; exit 1; fi
           echo PARSE_OK
-          python3 - <<'PY'
-import subprocess, os, shutil, re
-p='ios/Henge/Vibe/VibeWebRemote.swift'
-orig=open(p).read()
-open('/tmp/W.orig','w').write(orig)
-# Try removing the pageHTML raw string entirely.
-i=orig.index('    static let pageHTML = #"""')
-stub=orig[:i]+'    static let pageHTML = ""\n}\n'
-open(p,'w').write(stub)
-r=subprocess.run(['xcrun','--sdk','iphoneos','swiftc','-frontend','-parse',p],capture_output=True,text=True)
-print('WITHOUT_PAGEHTML_RC', r.returncode)
-print((r.stdout+r.stderr)[:3000])
-open(p,'w').write(orig)
-PY
+          python3 -c "import subprocess; p='ios/Henge/Vibe/VibeWebRemote.swift'; o=open(p).read(); i=o.index('    static let pageHTML = #' + chr(34)*3); open('/tmp/W.orig','w').write(o); open(p,'w').write(o[:i]+'    static let pageHTML = \"\"\n}\n'); r=subprocess.run(['xcrun','--sdk','iphoneos','swiftc','-frontend','-parse',p],capture_output=True,text=True); print('WITHOUT_PAGEHTML_RC', r.returncode); print((r.stdout+r.stderr)[:3000]); open(p,'w').write(o)"
       - name: Publish error log
         if: failure()
         run: |
