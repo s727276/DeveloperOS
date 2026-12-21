@@ -1649,6 +1649,13 @@ final class VibeSession: ObservableObject {
         return VibeScreen.parseAX(answer, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
     }
 
+    /// Reads the Mac accessibility tree for the Settings Mac account fill button. It is read only:
+    /// the existing `ax` job runs under its own id, so no agent turn starts and no chat message is added.
+    func readSetupAssistantFocus() async -> VibeScreen.AXAnswer? {
+        guard vmState == 1, agentReady else { return nil }
+        return await requestAXTree()
+    }
+
     // MARK: Web remote on the local network (1.2.0)
 
     /// The picture size for the web remote, or nil when the Mac is not running.

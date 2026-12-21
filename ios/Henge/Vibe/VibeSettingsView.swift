@@ -471,7 +471,7 @@ struct VibeSettingsView: View {
 
     private var setupAccountSection: some View {
         Section {
-            Text("For the Mac account screen in Setup Assistant. The agent asks for these details here instead of in the chat. They stay in this iPhone's keychain, and the agent fills the fields without seeing the password.")
+            Text("For the Mac account screen in Setup Assistant. The agent asks for these details here instead of in the chat. They stay in this iPhone's keychain, and the agent fills the fields without seeing the password. Fill Mac account in Setup Assistant fills them from this button with no agent.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -512,6 +512,11 @@ struct VibeSettingsView: View {
                     .accessibilityLabel("Remove saved Mac account")
                     .accessibilityHint("Deletes the saved full name, account name and password from the keychain.")
             }
+            Button("Fill Mac account in Setup Assistant") { fillSetupAccount() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .listRowBackground(Color.clear)
+                .accessibilityLabel("Fill Mac account in Setup Assistant")
+                .accessibilityHint("Types your saved full name, account name and password into the Setup Assistant account screen on the Mac. Setup Assistant must be in front and each field must have focus. No agent is used and nothing is added to the chat.")
             if let setupAccountNote {
                 Text(setupAccountNote)
                     .font(.footnote)
@@ -526,6 +531,7 @@ struct VibeSettingsView: View {
     }
 
     private func saveSetupAccount() {
+        VibeAccountFill.reset()
         let name = setupFullNameField.trimmingCharacters(in: .whitespacesAndNewlines)
         let account = setupAccountNameField.trimmingCharacters(in: .whitespacesAndNewlines)
         let password = setupPasswordField
@@ -548,12 +554,23 @@ struct VibeSettingsView: View {
     }
 
     private func removeSetupAccount() {
+        VibeAccountFill.reset()
         VibeSettings.removeSetupAccount()
         setupFullNameField = ""
         setupAccountNameField = ""
         setupPasswordField = ""
         setupAccountNote = "Saved Mac account removed."
         UIAccessibility.post(notification: .announcement, argument: setupAccountNote)
+    }
+
+    /// Fills the Setup Assistant account screen from the keychain with no agent turn and no chat
+    /// message. The returned line is short, never holds the password and is spoken by VoiceOver.
+    private func fillSetupAccount() {
+        Task { @MainActor in
+            let line = await VibeAccountFill.run(session: session)
+            setupAccountNote = line
+            UIAccessibility.post(notification: .announcement, argument: line)
+        }
     }
 
     private var lidLockSection: some View {
@@ -805,12 +822,16 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "2.3.0")
+            LabeledContent("Version", value: "2.4.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Developer OS is a fork of Henge by Leviidev, under GPL-2.0-or-later. It keeps Henge's emulator engine, JIT setup and macOS install flow.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Version 2.4.0 adds a button in Settings, Mac account: Fill Mac account in Setup Assistant. The app reads your saved full name, account name and password from this iPhone's keychain and types them into the Mac as keyboard input. No agent turn starts, no chat message is added and the agent stays idle. It types only when Setup Assistant is in front and only into the field that has focus: name field, then account name, then password, then confirm password if it exists. After each field it presses Tab and checks focus again. If a field is not focused it says which field it is waiting for and types nothing. The password is never typed into a plain field and never appears in a reply, status line or log.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)

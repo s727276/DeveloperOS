@@ -1,0 +1,175 @@
+import Foundation
+
+/// Saved Mac account details for Setup Assistant. The password never appears in a status line,
+/// a chat message or a log.
+struct VibeSavedAccount: Equatable {
+    var fullName: String
+    var accountName: String
+    var password: String
+
+    var isComplete: Bool { !fullName.isEmpty && !accountName.isEmpty && !password.isEmpty }
+}
+
+/// One control on the Mac screen, as far as the fill safety check needs it.
+struct VibeAccountFocusControl: Equatable {
+    var role: String
+    var label: String
+}
+
+/// What the Mac accessibility tree says right now: the frontmost app, the focused control and
+/// the fields on the screen.
+struct VibeAccountFocusSnapshot: Equatable {
+    var app: String = ""
+    var focusedRole: String = ""
+    var focusedLabel: String = ""
+    var controls: [VibeAccountFocusControl] = []
+
+    /// True when the screen has a confirm (verify) password field.
+    var hasConfirmPasswordField: Bool {
+        controls.contains { control in
+            let key = VibeAccountFillPolicy.clean(control.label)
+            return control.role.lowercased() == "secure text field" && VibeAccountFillPolicy.isConfirmLabel(key)
+        }
+    }
+}
+
+/// The fields of the Setup Assistant Mac account form, in the order they are filled.
+enum VibeAccountField: Int, CaseIterable, Equatable {
+    case fullName
+    case accountName
+    case password
+    case confirmPassword
+
+    /// Plain words for the field when the app waits for its focus.
+    var waitPhrase: String {
+        switch self {
+        case .fullName: return "name field"
+        case .accountName: return "account name field"
+        case .password: return "password field"
+        case .confirmPassword: return "confirm password field"
+        }
+    }
+
+    /// Short spoken line after the field is filled.
+    var filledLine: String {
+        switch self {
+        case .fullName: return "Name filled"
+        case .accountName: return "Account name filled"
+        case .password: return "Password filled"
+        case .confirmPassword: return "Confirm password filled"
+        }
+    }
+
+    /// True for the two fields that hold the password. They take text only from a secure field.
+    var isSecure: Bool { self == .password || self == .confirmPassword }
+}
+
+/// What one press of the Settings button should do right now.
+enum VibeAccountFillAction: Equatable {
+    /// Say this line and type nothing.
+    case stop(String)
+    /// Type `text` into `field`, say `line`, then remember `nextStep`.
+    case type(field: VibeAccountField, text: String, line: String, nextStep: Int)
+}
+
+/// Safety checks for the in-app Mac account fill. The app types only when Setup Assistant is the
+/// frontmost app and the field that has focus is the next field in order. It never types the
+/// password into a plain field. No agent, chat message or model is involved.
+enum VibeAccountFillPolicy {
+    static let notFrontmostLine = "Setup Assistant is not in front."
+    static let noAccountLine = "No Mac account is saved. Open Settings, Mac account, and save your full name, account name and password first."
+    static let incompleteAccountLine = "The saved Mac account is not complete. Open Settings, Mac account, and save your full name, account name and password first."
+    static let macNotRunningLine = "The Mac is not running."
+    static let cannotReadLine = "I cannot read the Mac screen now. Nothing typed."
+    static let completeLine = "Mac account filled."
+
+    /// Lowercased label with punctuation removed, the same cleaning the 2.2.0 focus check uses.
+    static func clean(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " -"))
+        let scalars = trimmed.unicodeScalars.map { allowed.contains($0) ? Character(String($0)) : " " }
+        return String(scalars).split(separator: " ").joined(separator: " ")
+    }
+
+    /// True only when the Mac's frontmost app is Setup Assistant.
+    static func isSetupAssistant(_ app: String) -> Bool {
+        let key = clean(app)
+        return key == "setup assistant" || key == "setupassistant"
+    }
+
+    /// True for a confirm (verify) password field label.
+    static func isConfirmLabel(_ key: String) -> Bool {
+        key.contains("verify") || key.contains("confirm") || key.contains("re enter") || key.contains("again")
+    }
+
+    /// The account field a focused control belongs to, or nil when it is not one of the account
+    /// fields. A password matches only when the control is a secure text field.
+    static func field(role: String, label: String) -> VibeAccountField? {
+        let r = role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let k = clean(label)
+        if r == "secure text field" {
+            if isConfirmLabel(k) { return .confirmPassword }
+            if k.contains("password") { return .password }
+            return nil
+        }
+        if r == "text field" {
+            if k.contains("password") || k.contains("secure") || k.contains("hint") { return nil }
+            if k.contains("account name") || k.contains("username") || k.contains("user name") || k.contains("short name") { return .accountName }
+            if k.contains("full name") || k == "name" || k.contains("name") { return .fullName }
+        }
+        return nil
+    }
+
+    /// The fields to fill in order. The confirm password field is included only when the screen
+    /// has one.
+    static func sequence(confirmExists: Bool) -> [VibeAccountField] {
+        var fields: [VibeAccountField] = [.fullName, .accountName, .password]
+        if confirmExists { fields.append(.confirmPassword) }
+        return fields
+    }
+
+    /// Plain words when no full Mac account is saved, or nil when it is ready.
+    static func accountProblem(_ account: VibeSavedAccount) -> String? {
+        guard !account.isComplete else { return nil }
+        if account.fullName.isEmpty && account.accountName.isEmpty && account.password.isEmpty {
+            return noAccountLine
+        }
+        return incompleteAccountLine
+    }
+
+    static func waitingLine(_ field: VibeAccountField) -> String {
+        "Waiting for the \(field.waitPhrase). Nothing typed."
+    }
+
+    /// Decides what one press does. Nothing is typed unless Setup Assistant is in front and the
+    /// focused control is the next account field with the right role (plain or secure).
+    static func action(step: Int, snapshot: VibeAccountFocusSnapshot?, account: VibeSavedAccount, macRunning: Bool) -> VibeAccountFillAction {
+        if let problem = accountProblem(account) { return .stop(problem) }
+        guard macRunning else { return .stop(macNotRunningLine) }
+        guard let snapshot else { return .stop(cannotReadLine) }
+        guard isSetupAssistant(snapshot.app) else { return .stop(notFrontmostLine) }
+        let fields = sequence(confirmExists: snapshot.hasConfirmPasswordField)
+        let index = (step >= 0 && step < fields.count) ? step : 0
+        let expected = fields[index]
+        let focused = field(role: snapshot.focusedRole, label: snapshot.focusedLabel)
+        guard focused == expected else { return .stop(waitingLine(expected)) }
+        // Check the role again: the password goes only into a secure text field.
+        let role = snapshot.focusedRole.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if expected.isSecure {
+            guard role == "secure text field" else { return .stop(waitingLine(expected)) }
+        } else {
+            guard role == "text field" else { return .stop(waitingLine(expected)) }
+        }
+        let text: String
+        switch expected {
+        case .fullName: text = account.fullName
+        case .accountName: text = account.accountName
+        case .password, .confirmPassword: text = account.password
+        }
+        let next = index + 1
+        if next >= fields.count {
+            return .type(field: expected, text: text, line: "\(expected.filledLine). \(completeLine)", nextStep: 0)
+        }
+        return .type(field: expected, text: text, line: expected.filledLine, nextStep: next)
+    }
+}

@@ -8,6 +8,12 @@ You type or dictate a prompt. An agent running inside a hidden macOS virtual Mac
 
 Henge's emulator engine, JIT setup (StikDebug, StikJIT, built-in helper and the other Henge methods) and macOS install flow are kept. Developer OS replaces the user-facing screens with a chat, a file browser and voice-friendly settings.
 
+## What is in version 2.4.0
+
+- **Fill the Mac account in Setup Assistant from Settings (2.4.0)** — The **Mac account** section has a new button, **Fill Mac account in Setup Assistant**, with a spoken VoiceOver label and hint. The app reads the saved full name, account name and password from this iPhone's keychain and types them into the Mac as keyboard input through the same app-to-Mac path it uses for the Mac password and the saved Apple ID. No agent turn starts, no chat message is added and the agent stays idle. The button types only when Setup Assistant is the frontmost app and only into the field that has focus: name field, then account name, then password, then confirm password if it exists. After each field it presses Tab and checks focus again. If a field is not focused it says which field it is waiting for and types nothing. The password is never typed into a plain field and never appears in a reply, status line or log. With no saved Mac account, the button says so in plain words and points to the Mac account fields.
+- **Kept from 2.3.0** — Pairing-file install, the local OTA choice, plain install progress, the six build steps and buttons, the Mac screen agent, Apple ID and keychain handling, lid lock, web remote and the 1.7.2 typing fix are unchanged.
+- **Notes** — A real Mac Setup Assistant fill has not been run by the fork author. CI checks Swift typecheck, plist lint, a mock run of the fill path (wrong frontmost app, field not focused, full success, missing saved account) and the built IPA spoken strings. Andrew should test the button on the iPhone with the Mac on the Setup Assistant account screen.
+
 ## What is in version 2.3.0
 
 - **Pairing-file install replaces loopback OTA as the default (2.3.0)** — Build and install now sends the signed IPA to this iPhone through a pairing session (SideStore minimuxer, the same approach as Red Store) instead of the semi-local loopback OTA install. The app lands on the Home Screen with no manifest, no third-party site and no iOS install prompt. The zsign output is still the input and the signing step is unchanged.
