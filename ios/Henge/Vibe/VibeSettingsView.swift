@@ -424,7 +424,7 @@ struct VibeSettingsView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
                     .accessibilityHint("Saves the web remote PIN on this phone.")
-                Text("Mac sound and Mac VoiceOver speech play on the web page when you tap Play Mac sound there. They play on this iPhone too. The page shows the live Mac screen, its text and its options so iPad VoiceOver can read and use them.")
+                Text("The page is a full Mac remote. It has a big Mac trackpad with a Mac VoiceOver key, a Command, Option, Control and Shift key that stay on for the next key, a text box with Type, Esc, Tab, Return, Delete and the arrow keys, plus the live Mac screen, its text and its options. Mac sound and Mac VoiceOver speech play on the page when you tap Play Mac sound there; they play on this iPhone too. The trackpad's own touches are reliable with iPad VoiceOver off. With iPad VoiceOver on, Safari uses those swipes for VoiceOver, so use the page's VoiceOver pad buttons, keys and screen text buttons instead. The page and the chat both say plainly when the page loses the iPhone.")
                     .font(.footnote)
                     .foregroundStyle(Desk.dim)
                     .fixedSize(horizontal: false, vertical: true)
@@ -526,7 +526,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "1.3.0")
+            LabeledContent("Version", value: "1.4.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)

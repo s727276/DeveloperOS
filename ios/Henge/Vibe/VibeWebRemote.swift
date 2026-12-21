@@ -22,6 +22,8 @@ struct WebRemoteState {
     let line: String
     let items: [WebRemoteItem]
     let voiceOverOn: Bool
+    let armed: [String]
+    let voiceOverKeyOn: Bool
 }
 
 /// A small web server for iPad Safari on the same Wi-Fi. It serves one page with the live Mac
@@ -42,6 +44,8 @@ final class VibeWebRemote: ObservableObject {
     private var listening = false
     private var idleTimer: Timer?
     private var lastUsed = Date.distantPast
+    /// True after the page stopped reaching the iPhone, until it comes back.
+    private var pageLost = false
     // Live Mac sound for one page at a time (1.3.0).
     private var audioClient: NWConnection?
     private var audioTimer: DispatchSourceTimer?
@@ -122,13 +126,17 @@ final class VibeWebRemote: ObservableObject {
         queue.async { [weak self] in self?.closeAudioClient() }
         DispatchQueue.main.async {
             let wasInUse = self.inUse
+            let wasLost = self.pageLost
             self.running = false
             self.address = nil
             self.inUse = false
+            self.pageLost = false
             self.statusLine = line
             self.idleTimer?.invalidate()
             self.idleTimer = nil
-            if wasInUse {
+            if wasLost {
+                VibeSession.shared.webRemoteNote("The web remote stopped. The iPad page lost the connection to the iPhone.")
+            } else if wasInUse {
                 VibeSession.shared.webRemoteNote("The web remote stopped.")
             }
         }
@@ -164,17 +172,24 @@ final class VibeWebRemote: ObservableObject {
             self.lastUsed = Date()
             if !self.inUse {
                 self.inUse = true
-                VibeSession.shared.webRemoteNote("The web remote is being used.")
+                if self.pageLost {
+                    self.pageLost = false
+                    VibeSession.shared.webRemoteNote("The iPad web page reached the iPhone again.")
+                } else {
+                    VibeSession.shared.webRemoteNote("The web remote is being used.")
+                }
             }
             if self.idleTimer == nil {
                 self.idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
                     guard let self else { return }
-                    if Date().timeIntervalSince(self.lastUsed) > 10 {
+                    // The page polls about once a second. Six seconds with no request means it lost the phone.
+                    if Date().timeIntervalSince(self.lastUsed) > 8 {
                         self.idleTimer?.invalidate()
                         self.idleTimer = nil
                         if self.inUse {
                             self.inUse = false
-                            VibeSession.shared.webRemoteNote("The web remote stopped.")
+                            self.pageLost = true
+                            VibeSession.shared.webRemoteNote("The iPad page lost the connection to the iPhone, or the page was closed. Check that both devices are on the same Wi-Fi.")
                         }
                     }
                 }
@@ -361,6 +376,8 @@ final class VibeWebRemote: ObservableObject {
                     "running": state.running,
                     "line": state.line,
                     "voiceOverOn": state.voiceOverOn,
+                    "armed": state.armed,
+                    "voiceOverKey": state.voiceOverKeyOn,
                     "items": state.items.map { item -> [String: Any] in
                         ["i": item.id, "label": item.label, "spoken": item.spoken, "kind": item.kind]
                     }
@@ -382,24 +399,66 @@ final class VibeWebRemote: ObservableObject {
             let x = form["x"].flatMap { Double($0) }
             let y = form["y"].flatMap { Double($0) }
             Task { [weak self] in
+                var result: [String: Any] = ["ok": false, "error": "That click had no place on the Mac screen."]
                 if let index {
-                    await VibeSession.shared.webRemoteClick(index: index)
+                    result = await VibeSession.shared.webRemoteClick(index: index)
                 } else if let x, let y {
-                    await VibeSession.shared.webRemoteClick(x: x, y: y)
+                    result = await VibeSession.shared.webRemoteClick(x: x, y: y)
                 }
-                self?.json(connection, ["ok": true])
+                self?.json(connection, result, status: (result["ok"] as? Bool) == true ? 200 : 400)
             }
         case ("POST", "/key"):
             let name = request.form["key"] ?? ""
             Task { [weak self] in
-                await MainActor.run { VibeSession.shared.webRemoteKey(name) }
-                self?.json(connection, ["ok": true])
+                let result = await MainActor.run { VibeSession.shared.webRemoteKey(name) }
+                self?.json(connection, result, status: (result["ok"] as? Bool) == true ? 200 : 400)
             }
         case ("POST", "/type"):
             let text = request.form["text"] ?? ""
             Task { [weak self] in
-                await MainActor.run { VibeSession.shared.webRemoteType(text) }
-                self?.json(connection, ["ok": true])
+                let result = await MainActor.run { VibeSession.shared.webRemoteType(text) }
+                self?.json(connection, result, status: (result["ok"] as? Bool) == true ? 200 : 400)
+            }
+        case ("POST", "/modifier"):
+            let name = request.form["name"] ?? ""
+            Task { [weak self] in
+                let result = await MainActor.run { VibeSession.shared.webRemoteModifier(name) }
+                self?.json(connection, result, status: (result["ok"] as? Bool) == true ? 200 : 400)
+            }
+        case ("POST", "/vo"):
+            let raw = request.form["on"] ?? ""
+            let want: Bool? = raw == "1" ? true : (raw == "0" ? false : nil)
+            Task { [weak self] in
+                let result = await MainActor.run { VibeSession.shared.webRemoteVoiceOverKey(want) }
+                self?.json(connection, result, status: (result["ok"] as? Bool) == true ? 200 : 400)
+            }
+        case ("POST", "/touch"):
+            let raw = request.form["ev"] ?? ""
+            let ts = UInt32(max(0, Double(request.form["ts"] ?? "") ?? 0))
+            let frame = (request.form["frame"] ?? "1") == "1"
+            var events: [(id: Int32, phase: Int32, x: Int32, y: Int32)] = []
+            for part in raw.split(separator: ";") {
+                let n = part.split(separator: ",").compactMap { Double($0) }
+                guard n.count == 4 else { continue }
+                events.append((Int32(n[0]), Int32(n[1]), Int32(n[2]), Int32(n[3])))
+            }
+            guard !events.isEmpty || frame else {
+                json(connection, ["ok": false, "error": "The trackpad sent no finger data."], status: 400)
+                return
+            }
+            Task { [weak self] in
+                let result = await MainActor.run { VibeSession.shared.webRemoteTouch(events: events, ts: ts, frame: frame) }
+                self?.json(connection, result, status: (result["ok"] as? Bool) == true ? 200 : 400)
+            }
+        case ("POST", "/pointer"):
+            let form = request.form
+            let action = form["action"] ?? ""
+            let dx = Double(form["dx"] ?? "") ?? 0
+            let dy = Double(form["dy"] ?? "") ?? 0
+            let button = Int(form["button"] ?? "") ?? 0
+            Task { [weak self] in
+                let result = await MainActor.run { VibeSession.shared.webRemotePointer(action: action, dx: dx, dy: dy, button: button) }
+                self?.json(connection, result, status: (result["ok"] as? Bool) == true ? 200 : 400)
             }
         // MARK: iPad vault (1.3.0). Every route here is behind the PIN check above.
         case ("GET", "/vault.json"):
@@ -615,10 +674,11 @@ final class VibeWebRemote: ObservableObject {
     body{margin:0;background:#070f1d;color:#f5f7fc;font-family:-apple-system,system-ui,sans-serif;font-size:18px}
     main{max-width:1000px;margin:0 auto;padding:14px}
     h1{font-size:22px;margin:6px 0}
-    h2{font-size:18px;margin:20px 0 4px}
+    h2{font-size:19px;margin:22px 0 6px}
     h3{font-size:16px;margin:12px 0 4px}
     p{margin:8px 0}
     .status{color:#ff8a94;font-weight:700}
+    .lost{color:#ffcf5c;font-weight:700;min-height:0}
     .note{color:#9fb0cc;font-size:15px;line-height:1.4}
     #screenWrap{display:block;background:#000;border:1px solid rgba(255,255,255,.3);border-radius:14px;overflow:hidden}
     #screen{display:block;width:100%;height:auto;min-height:140px;background:#000;touch-action:manipulation}
@@ -635,11 +695,66 @@ final class VibeWebRemote: ObservableObject {
     #vaultList{list-style:none;padding-left:0;margin:6px 0}
     #vaultList li{padding:8px 0;border-bottom:1px solid rgba(255,255,255,.15);line-height:1.5}
     #vaultList button{margin:6px 0 0 0}
+    #pad{width:100%;height:56vh;min-height:300px;box-sizing:border-box;background:#0c182c;border:1px solid rgba(255,255,255,.35);border-radius:18px;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;display:flex;align-items:center;justify-content:center;text-align:center;padding:14px;color:#9fb0cc;font-size:16px;line-height:1.5;overflow:hidden}
+    #pad.live{border-color:#ff5662;background:#122a4a}
+    #voKeyBtn{width:100%;margin:6px 0;min-height:64px;font-size:20px}
+    #padState{font-weight:700;color:#f5f7fc}
+    #modState{font-weight:700;color:#ffd479}
     </style></head>
     <body><main>
     <h1>Developer OS remote</h1>
-    <p id="status" class="status" role="status" aria-live="polite">Connecting to the iPhone.</p>
-    <p class="note">Mac sound and Mac VoiceOver speech can now play on this page. Tap Play to hear the Mac on the iPad, and Stop to end it. Sound also plays on the iPhone. This page shows the live Mac screen, its text and its options. Use iPad VoiceOver to read the buttons. Tap the picture to click at that place, or tap a button to click that item.</p>
+    <p id="status" class="status" role="status" aria-live="assertive">Connecting to the iPhone.</p>
+    <p id="lost" class="lost" role="alert"></p>
+    <p class="note">This page is the full Mac remote. Use the trackpad, the Mac VoiceOver key, the keys, the text box and the Mac screen buttons. Mac sound and Mac VoiceOver speech play here when you tap Play Mac sound. Sound also plays on the iPhone.</p>
+
+    <h2>Mac VoiceOver key</h2>
+    <button type="button" id="voKeyBtn" aria-pressed="false" aria-label="Mac VoiceOver key, off. Double tap to turn it on.">Mac VoiceOver key, off</button>
+    <p id="voState" role="status" aria-live="assertive">Mac VoiceOver key off. Trackpad gestures do not hold Control and Option.</p>
+    <p class="note">When the Mac VoiceOver key is on, Control and Option stay held down in the Mac. One finger move on the trackpad reads, swipes left and right move between items, swipes up and down choose a setting, and a double tap activates. Turn it on and off here as often as you need; the phone's Mac VoiceOver key shows the same state.</p>
+
+    <h2>Mac trackpad</h2>
+    <div id="pad" role="application" aria-roledescription="trackpad" aria-label="Mac trackpad. One finger moves the pointer. Tap clicks. Two-finger tap right-clicks. Two-finger drag scrolls. Press and hold then move drags.">Mac trackpad.<br>One finger move: move the pointer.<br>Tap: click.<br>Two-finger tap: right click.<br>Two-finger drag: scroll.<br>Press and hold, then move: drag.<br>Double tap, then move: drag. Tap once to let go.</div>
+    <p id="padState" role="status" aria-live="polite">Ready.</p>
+    <p class="note">Gestures on the trackpad: one finger move moves the Mac pointer. Tap once to click. Two-finger tap is a right click. Two-finger drag scrolls. Press and hold, then move, drags. Double tap, then move, drags; tap once to let go. With iPad VoiceOver off, the trackpad area receives these touches directly. With iPad VoiceOver on, Safari uses one-finger and two-finger swipes for VoiceOver itself, so use the VoiceOver pad controls below and the screen text buttons; those work with VoiceOver on and off.</p>
+    <h3>VoiceOver pad controls</h3>
+    <div class="row" role="group" aria-label="VoiceOver pad controls">
+    <button type="button" data-pad="left" aria-label="Move the Mac pointer left">Pointer left</button>
+    <button type="button" data-pad="right" aria-label="Move the Mac pointer right">Pointer right</button>
+    <button type="button" data-pad="up" aria-label="Move the Mac pointer up">Pointer up</button>
+    <button type="button" data-pad="down" aria-label="Move the Mac pointer down">Pointer down</button>
+    <button type="button" data-pad="click" class="primary" aria-label="Click in the Mac">Click</button>
+    <button type="button" data-pad="rightclick" aria-label="Right click in the Mac">Right click</button>
+    <button type="button" data-pad="scrollup" aria-label="Scroll up in the Mac">Scroll up</button>
+    <button type="button" data-pad="scrolldown" aria-label="Scroll down in the Mac">Scroll down</button>
+    </div>
+
+    <h2>Typing and keys</h2>
+    <p class="note">Use the iPad keyboard in the text box, then double tap Type. The text goes to the Mac. Return, Esc, Tab, Delete and the arrows are buttons below. For a shortcut, double tap a modifier key first (Command, Option, Control or Shift). It turns on, the next key or typed text sends with it, then it turns off. For example, double tap Command, then double tap Tab to send Command with Tab.</p>
+    <div class="box"><input id="typeBox" type="text" inputmode="text" autocomplete="off" autocapitalize="off" autocorrect="off" aria-label="Text to type into the Mac"><button type="button" id="typeBtn" class="primary" aria-label="Type the text into the Mac">Type</button></div>
+    <div class="row" role="group" aria-label="Modifier keys">
+    <button type="button" data-mod="command" data-label="Command" aria-pressed="false" aria-label="Command, off. Double tap to arm it for the next key.">Command off</button>
+    <button type="button" data-mod="option" data-label="Option" aria-pressed="false" aria-label="Option, off. Double tap to arm it for the next key.">Option off</button>
+    <button type="button" data-mod="control" data-label="Control" aria-pressed="false" aria-label="Control, off. Double tap to arm it for the next key.">Control off</button>
+    <button type="button" data-mod="shift" data-label="Shift" aria-pressed="false" aria-label="Shift, off. Double tap to arm it for the next key.">Shift off</button>
+    </div>
+    <p id="modState" role="status" aria-live="assertive"></p>
+    <div class="row" role="group" aria-label="Mac keys">
+    <button type="button" data-key="esc" aria-label="Escape">Esc</button>
+    <button type="button" data-key="tab" aria-label="Tab">Tab</button>
+    <button type="button" data-key="return" aria-label="Return">Return</button>
+    <button type="button" data-key="delete" aria-label="Delete (backspace)">Delete</button>
+    <button type="button" data-key="forwarddelete" aria-label="Forward Delete">Fwd Delete</button>
+    <button type="button" data-key="space" aria-label="Space">Space</button>
+    <button type="button" data-key="left" aria-label="Left arrow">←</button>
+    <button type="button" data-key="up" aria-label="Up arrow">↑</button>
+    <button type="button" data-key="down" aria-label="Down arrow">↓</button>
+    <button type="button" data-key="right" aria-label="Right arrow">→</button>
+    </div>
+
+    <h2>Mac screen</h2>
+    <a id="screenWrap" href="#" role="button" aria-label="Live Mac screen. Tap or double tap to click at the place you touch."><img id="screen" alt="Live Mac screen" src="/frame.jpg"></a>
+    <h2>Screen text and options</h2>
+    <div id="items" role="group" aria-label="Screen text and options"></div>
 
     <h2>Mac sound on this iPad</h2>
     <p id="audioState" role="status" aria-live="polite">Mac sound is stopped.</p>
@@ -648,24 +763,6 @@ final class VibeWebRemote: ObservableObject {
     <button type="button" id="audioStop" aria-label="Stop Mac sound on this iPad">Stop</button>
     </div>
     <p class="note">With iPad VoiceOver, swipe to Play Mac sound and double tap. Keep this page open. Swipe to Stop and double tap to end it. Mac sound and Mac VoiceOver speech both play here. iPad VoiceOver may talk over the Mac sound; lower or pause iPad VoiceOver speech with the rotor if needed.</p>
-
-    <h2>Mac screen</h2>
-    <a id="screenWrap" href="#" role="button" aria-label="Live Mac screen. Tap or double tap to click at the place you touch."><img id="screen" alt="Live Mac screen" src="/frame.jpg"></a>
-    <h2>Screen text and options</h2>
-    <div id="items" role="group" aria-label="Screen text and options"></div>
-    <h2>Keys</h2>
-    <div class="row" role="group" aria-label="Mac keys">
-    <button type="button" data-key="esc" aria-label="Escape">Esc</button>
-    <button type="button" data-key="tab" aria-label="Tab">Tab</button>
-    <button type="button" data-key="return" aria-label="Return">Return</button>
-    <button type="button" data-key="delete" aria-label="Delete">Delete</button>
-    <button type="button" data-key="left" aria-label="Left arrow">←</button>
-    <button type="button" data-key="up" aria-label="Up arrow">↑</button>
-    <button type="button" data-key="down" aria-label="Down arrow">↓</button>
-    <button type="button" data-key="right" aria-label="Right arrow">→</button>
-    </div>
-    <h2>Type into the Mac</h2>
-    <div class="box"><input id="typeBox" type="text" inputmode="text" autocomplete="off" autocapitalize="off" autocorrect="off" aria-label="Text to type into the Mac"><button type="button" id="typeBtn" class="primary" aria-label="Type text into the Mac">Type</button></div>
 
     <h2>iPad vault</h2>
     <p class="note">The iPad vault keeps files on this iPad instead of the iPhone. Files you move from the iPhone appear here. Each file has a Download button. Safari saves downloads in Files, under Downloads.</p>
@@ -678,23 +775,50 @@ final class VibeWebRemote: ObservableObject {
     </main>
     <script>
     var statusEl=document.getElementById('status');
+    var lostEl=document.getElementById('lost');
     var img=document.getElementById('screen');
     var wrap=document.getElementById('screenWrap');
     var itemsEl=document.getElementById('items');
     var typeBox=document.getElementById('typeBox');
     var lastSig='';
+    var padStateEl=document.getElementById('padState');
+    var modStateEl=document.getElementById('modState');
+    var voStateEl=document.getElementById('voState');
+    var voKeyBtn=document.getElementById('voKeyBtn');
     function say(t){statusEl.textContent=t;}
+    function padSay(t){padStateEl.textContent=t;say(t);}
+    function sayMod(t){modStateEl.textContent=t;say(t);}
+    var lost=false,lastReach=Date.now();
+    function lostLine(){return 'The page lost the iPhone. Check that both devices are on the same Wi-Fi and the web remote is on.';}
+    function networkFail(){
+      if(!lost){lost=true;say(lostLine());}
+      if(lostEl){lostEl.textContent=lostLine();}
+    }
+    function reached(){
+      lastReach=Date.now();
+      if(lost){
+        lost=false;
+        if(lostEl){lostEl.textContent='';}
+        say('The page reached the iPhone again.');
+      }
+    }
+    setInterval(function(){if(Date.now()-lastReach>4500){networkFail();}},1000);
     function post(path,body){
       return fetch(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
-        .then(function(r){if(r.status===401){location.href='/';return null;}return r.json().catch(function(){return null;});})
-        .catch(function(){say('The iPhone did not answer. Check that both devices are on the same Wi-Fi.');return null;});
+        .then(function(r){reached();if(r.status===401){location.href='/';return null;}return r.json().catch(function(){return {ok:false,error:'The iPhone sent an answer I could not read.'};});})
+        .catch(function(){networkFail();return null;});
     }
+
+    // Mac screen picture and buttons.
     function clickAt(ev){
       var rect=img.getBoundingClientRect();
       var x=(ev.clientX-rect.left)/rect.width;
       var y=(ev.clientY-rect.top)/rect.height;
       if(!(x>0&&x<1&&y>0&&y<1)){x=0.5;y=0.5;}
-      post('/click','x='+x.toFixed(4)+'&y='+y.toFixed(4)).then(function(){say('Clicked at '+Math.round(x*100)+' percent across and '+Math.round(y*100)+' percent down.');});
+      post('/click','x='+x.toFixed(4)+'&y='+y.toFixed(4)).then(function(res){
+        if(res&&res.ok){say('Clicked at '+Math.round(x*100)+' percent across and '+Math.round(y*100)+' percent down.');}
+        else if(res){say(res.error||'The click did nothing on the Mac.');}
+      });
     }
     wrap.addEventListener('click',function(ev){ev.preventDefault();clickAt(ev);});
     function buildItems(list){
@@ -706,32 +830,256 @@ final class VibeWebRemote: ObservableObject {
         var k=document.createElement('span');k.className='kind';k.textContent=(it.kind==='option'?'Option':'Screen text');
         var t=document.createElement('span');t.textContent=it.label;
         b.appendChild(k);b.appendChild(t);
-        b.addEventListener('click',function(){post('/click','index='+it.i).then(function(){say('Clicked '+it.label+'.');});});
+        b.addEventListener('click',function(){
+          post('/click','index='+it.i).then(function(res){
+            if(res&&res.ok){say('Clicked '+it.label+'.');}
+            else if(res){say(res.error||('Clicking '+it.label+' did nothing on the Mac.'));}
+          });
+        });
         itemsEl.appendChild(b);
       });
     }
+
+    // Mac VoiceOver key and armed modifiers.
+    var armedNow=[];
+    function paintMods(){
+      document.querySelectorAll('[data-mod]').forEach(function(b){
+        var label=b.getAttribute('data-label');
+        var on=armedNow.indexOf(label)>=0;
+        b.setAttribute('aria-pressed',on?'true':'false');
+        b.setAttribute('aria-label',label+(on?', on. Double tap to turn it off.':', off. Double tap to arm it for the next key.'));
+        b.textContent=label+(on?' on':' off');
+        if(on){b.classList.add('primary');}else{b.classList.remove('primary');}
+      });
+    }
+    var voShown=false;
+    function showVo(on,line){
+      voShown=on;
+      voKeyBtn.setAttribute('aria-pressed',on?'true':'false');
+      voKeyBtn.setAttribute('aria-label',on?'Mac VoiceOver key, on. Double tap to turn it off.':'Mac VoiceOver key, off. Double tap to turn it on.');
+      voKeyBtn.textContent=on?'Mac VoiceOver key, on':'Mac VoiceOver key, off';
+      if(on){voKeyBtn.classList.add('primary');}else{voKeyBtn.classList.remove('primary');}
+      if(line){voStateEl.textContent=line;}
+      else{voStateEl.textContent=on?'Mac VoiceOver key on. Trackpad gestures now control Mac VoiceOver.':'Mac VoiceOver key off. Trackpad gestures do not hold Control and Option.';}
+    }
+    voKeyBtn.addEventListener('click',function(){
+      post('/vo','').then(function(res){
+        if(res&&res.ok){showVo(res.on,res.line);say(res.line);}
+        else if(res){say(res.error||'The Mac VoiceOver key did not change.');}
+      });
+    });
+    document.querySelectorAll('[data-mod]').forEach(function(b){
+      var name=b.getAttribute('data-mod');
+      b.addEventListener('click',function(){
+        post('/modifier','name='+encodeURIComponent(name)).then(function(res){
+          if(res&&res.ok){armedNow=res.armed||[];paintMods();sayMod(res.line);}
+          else if(res){sayMod(res.error||'That modifier key did nothing.');}
+        });
+      });
+    });
+
+    // Keys and typing.
+    document.querySelectorAll('[data-key]').forEach(function(b){
+      b.addEventListener('click',function(){
+        var k=b.getAttribute('data-key');
+        post('/key','key='+encodeURIComponent(k)).then(function(res){
+          if(res&&res.ok){
+            if(res.armed){armedNow=res.armed;paintMods();}
+            say(res.line||('Sent '+k+' to the Mac.'));
+          } else if(res){say(res.error||('The '+k+' key did nothing on the Mac.'));}
+        });
+      });
+    });
+    document.getElementById('typeBtn').addEventListener('click',function(){
+      var t=typeBox.value;
+      if(!t){say('Type some text in the text box first.');return;}
+      post('/type','text='+encodeURIComponent(t)).then(function(res){
+        if(res&&res.ok){typeBox.value='';armedNow=[];paintMods();say(res.line||'Typed into the Mac.');}
+        else if(res){say(res.error||'The text did not reach the Mac.');}
+      });
+    });
+    typeBox.addEventListener('keydown',function(ev){if(ev.key==='Enter'){document.getElementById('typeBtn').click();}});
+
+    // Mac trackpad: raw fingers go to the Mac's own Magic Trackpad device. The Mac moves the
+    // pointer, scrolls with two fingers, and takes Mac VoiceOver gestures.
+    var pad=document.getElementById('pad');
+    var SENSOR_W=8134,SENSOR_H=5206;
+    var padFingers={},padLast={},padFree=[1,2,3,4,5];
+    var padStart=0,padTravel=0,padMost=0,padHolding=false,padDragArmed=false,padLastTapEnd=0,padHoldTimer=null;
+    var padBatch=[],padFrame=false,padTs=0,padSending=false,padErrorShown=false,padFlushTimer=null;
+    function padSensor(clientX,clientY){
+      var rect=pad.getBoundingClientRect();
+      var w=Math.max(rect.width,1),h=Math.max(rect.height,1);
+      var scale=Math.min(SENSOR_W/w,SENSOR_H/h);
+      var x=(clientX-rect.left-w/2)*scale+SENSOR_W/2;
+      var y=(clientY-rect.top-h/2)*scale+SENSOR_H/2;
+      return [Math.round(Math.max(0,Math.min(SENSOR_W,x))),Math.round(Math.max(0,Math.min(SENSOR_H,y)))];
+    }
+    function padQueue(id,phase,x,y,frame){
+      padBatch.push(id+','+phase+','+x+','+y);
+      if(frame){padFrame=true;}
+      padTs=Math.round(performance.now());
+      if(!padFlushTimer){padFlushTimer=setTimeout(padFlush,28);}
+    }
+    function padFailed(msg){
+      if(!padErrorShown){padErrorShown=true;padSay(msg);}
+    }
+    function padFlush(){
+      padFlushTimer=null;
+      if(padSending){padFlushTimer=setTimeout(padFlush,16);return;}
+      if(!padBatch.length&&!padFrame){return;}
+      var evs=padBatch.join(';');padBatch=[];var frame=padFrame?1:0;padFrame=false;
+      var body='ev='+encodeURIComponent(evs)+'&ts='+padTs+'&frame='+frame;
+      padSending=true;
+      fetch('/touch',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
+        .then(function(r){reached();if(r.status===401){location.href='/';return null;}return r.json();})
+        .then(function(res){
+          padSending=false;
+          if(res&&res.ok===false){padFailed(res.error||'The trackpad gesture did not reach the Mac.');}
+          else if(res){padErrorShown=false;}
+          if(padBatch.length||padFrame){padFlushTimer=setTimeout(padFlush,12);}
+        })
+        .catch(function(){padSending=false;networkFail();});
+    }
+    function padCancelHold(){if(padHoldTimer){clearTimeout(padHoldTimer);padHoldTimer=null;}}
+    function padArmHold(){
+      padCancelHold();
+      padHoldTimer=setTimeout(function(){
+        padHoldTimer=null;
+        if(Object.keys(padFingers).length===1&&padTravel<8){
+          padHolding=true;
+          post('/pointer','action=down&button=0');
+          padSay('Dragging. Move one finger, then lift to let go.');
+        }
+      },420);
+    }
+    function padButtonUp(){
+      if(padHolding){padHolding=false;post('/pointer','action=up&button=0');}
+      if(padDragArmed){padDragArmed=false;post('/pointer','action=up&button=0');}
+    }
+    pad.addEventListener('touchstart',function(ev){
+      ev.preventDefault();
+      var any=Object.keys(padFingers).length===0;
+      if(any){padStart=performance.now();padTravel=0;padMost=0;}
+      for(var i=0;i<ev.changedTouches.length;i++){
+        var t=ev.changedTouches[i];
+        if(padFingers[t.identifier]!==undefined||!padFree.length){continue;}
+        var id=padFree.shift();padFingers[t.identifier]=id;
+        padLast[t.identifier]=[t.clientX,t.clientY];
+        var p=padSensor(t.clientX,t.clientY);
+        padQueue(id,0,p[0],p[1],false);
+      }
+      var count=Object.keys(padFingers).length;
+      padMost=Math.max(padMost,count);
+      pad.classList.add('live');
+      if(count>=2){
+        padCancelHold();
+        padButtonUp();
+      } else if(count===1){
+        padArmHold();
+      }
+    },{passive:false});
+    pad.addEventListener('touchmove',function(ev){
+      ev.preventDefault();
+      for(var i=0;i<ev.changedTouches.length;i++){
+        var t=ev.changedTouches[i];var id=padFingers[t.identifier];
+        if(id===undefined){continue;}
+        var prev=padLast[t.identifier];
+        if(prev){padTravel+=Math.abs(t.clientX-prev[0])+Math.abs(t.clientY-prev[1]);}
+        padLast[t.identifier]=[t.clientX,t.clientY];
+        var p=padSensor(t.clientX,t.clientY);
+        padQueue(id,1,p[0],p[1],true);
+      }
+      if(padTravel>=8&&!padHolding){padCancelHold();}
+    },{passive:false});
+    function padEnd(ev){
+      ev.preventDefault();
+      var lifted=[];
+      for(var i=0;i<ev.changedTouches.length;i++){
+        var t=ev.changedTouches[i];var id=padFingers[t.identifier];
+        if(id===undefined){continue;}
+        lifted.push(id);
+        padQueue(id,2,0,0,false);
+        delete padFingers[t.identifier];delete padLast[t.identifier];
+        if(padFree.indexOf(id)<0){padFree.push(id);padFree.sort(function(a,b){return a-b;});}
+      }
+      if(!lifted.length){return;}
+      if(Object.keys(padFingers).length>0){return;}
+      pad.classList.remove('live');
+      padCancelHold();
+      var now=performance.now();
+      var quick=(now-padStart)<300;
+      var still=padTravel<8;
+      var wasHolding=padHolding,wasArmed=padDragArmed;
+      if(wasHolding){padHolding=false;post('/pointer','action=up&button=0');}
+      else if(wasArmed&&quick&&still){padDragArmed=false;post('/pointer','action=up&button=0');padLastTapEnd=0;padSay('Stopped dragging.');}
+      else if(quick&&still){
+        if(padMost===1){
+          if(padLastTapEnd&&(now-padLastTapEnd)<350){
+            padDragArmed=true;
+            post('/pointer','action=down&button=0');
+            padSay('Dragging. Move one finger, then tap once to let go.');
+            padLastTapEnd=0;
+          } else {
+            post('/pointer','action=click&button=0').then(function(res){
+              if(res&&res.ok){padSay('Clicked.');}
+              else if(res){padFailed(res.error||'The click did nothing on the Mac.');}
+            });
+            padLastTapEnd=now;
+          }
+        } else if(padMost===2){
+          post('/pointer','action=rightclick&button=0').then(function(res){
+            if(res&&res.ok){padSay('Right-clicked.');}
+            else if(res){padFailed(res.error||'The right click did nothing on the Mac.');}
+          });
+          padLastTapEnd=0;
+        } else {padLastTapEnd=0;}
+      } else {
+        padLastTapEnd=0;
+      }
+      padMost=0;padTravel=0;
+    }
+    pad.addEventListener('touchend',padEnd,{passive:false});
+    pad.addEventListener('touchcancel',padEnd,{passive:false});
+
+    // VoiceOver pad controls and pointer buttons (reliable with iPad VoiceOver on and off).
+    function pointerAction(action,dx,dy,button,okLine){
+      return post('/pointer','action='+action+'&dx='+dx+'&dy='+dy+'&button='+button).then(function(res){
+        if(res&&res.ok){padSay(okLine);}
+        else if(res){padFailed(res.error||'That did nothing on the Mac.');}
+        return res;
+      });
+    }
+    document.querySelectorAll('[data-pad]').forEach(function(b){
+      b.addEventListener('click',function(){
+        var a=b.getAttribute('data-pad');
+        if(a==='left'){pointerAction('move',-60,0,0,'Moved the pointer left.');}
+        else if(a==='right'){pointerAction('move',60,0,0,'Moved the pointer right.');}
+        else if(a==='up'){pointerAction('move',0,-60,0,'Moved the pointer up.');}
+        else if(a==='down'){pointerAction('move',0,60,0,'Moved the pointer down.');}
+        else if(a==='click'){pointerAction('click',0,0,0,'Clicked in the Mac.');}
+        else if(a==='rightclick'){pointerAction('rightclick',0,0,0,'Right-clicked in the Mac.');}
+        else if(a==='scrollup'){pointerAction('scroll',0,3,0,'Scrolled up in the Mac.');}
+        else if(a==='scrolldown'){pointerAction('scroll',0,-3,0,'Scrolled down in the Mac.');}
+      });
+    });
+
     function refresh(){
       fetch('/state.json',{cache:'no-store'})
-        .then(function(r){if(r.status===401){location.href='/';return null;}return r.json();})
+        .then(function(r){reached();if(r.status===401){location.href='/';return null;}return r.json();})
         .then(function(s){
           if(!s){return;}
           say(s.line+(s.voiceOverOn?' Mac VoiceOver is on.':''));
+          if(typeof s.voiceOverKey==='boolean'&&s.voiceOverKey!==voShown){showVo(s.voiceOverKey,null);}
+          if(s.armed&&s.armed.join('|')!==armedNow.join('|')){armedNow=s.armed;paintMods();}
           var sig=JSON.stringify(s.items);
           if(sig!==lastSig){lastSig=sig;buildItems(s.items);}
         })
-        .catch(function(){say('The iPhone did not answer. Check that both devices are on the same Wi-Fi.');});
+        .catch(function(){networkFail();});
     }
     setInterval(refresh,1200);
     refresh();
     setInterval(function(){if(!document.hidden){img.src='/frame.jpg?t='+Date.now();}},300);
-    document.querySelectorAll('[data-key]').forEach(function(b){
-      b.addEventListener('click',function(){var k=b.getAttribute('data-key');post('/key','key='+encodeURIComponent(k)).then(function(){say('Sent '+k+' to the Mac.');});});
-    });
-    document.getElementById('typeBtn').addEventListener('click',function(){
-      var t=typeBox.value;if(!t){return;}
-      post('/type','text='+encodeURIComponent(t)).then(function(r){if(r){typeBox.value='';say('Typed into the Mac.');}});
-    });
-    typeBox.addEventListener('keydown',function(ev){if(ev.key==='Enter'){document.getElementById('typeBtn').click();}});
 
     // Mac sound on this iPad: real PCM from the Mac over a WebSocket, played with Web Audio.
     var audioState=document.getElementById('audioState');
@@ -921,7 +1269,7 @@ final class VibeWebRemote: ObservableObject {
       var item=list[0];
       var q='job='+encodeURIComponent(item.job)+'&index='+item.index;
       fetch('/vault/out?'+q,{cache:'no-store'})
-        .then(function(r){if(r.status===401){location.href='/';return null;}if(!r.ok){throw new Error('missing');}return r.arrayBuffer();})
+        .then(function(r){reached();if(r.status===401){location.href='/';return null;}if(!r.ok){throw new Error('missing');}return r.arrayBuffer();})
         .then(function(ab){
           if(!ab){return {ok:false};}
           var u8=new Uint8Array(ab);
@@ -985,7 +1333,7 @@ final class VibeWebRemote: ObservableObject {
     }
     function vaultTick(){
       fetch('/vault.json',{cache:'no-store'})
-        .then(function(r){if(r.status===401){location.href='/';return null;}return r.json();})
+        .then(function(r){reached();if(r.status===401){location.href='/';return null;}return r.json();})
         .then(function(v){
           if(!v){return;}
           handleOut(v.out||[]);
@@ -995,6 +1343,7 @@ final class VibeWebRemote: ObservableObject {
         })
         .catch(function(){});
     }
+    paintMods();
     refreshVaultView();
     reportVault();
     vaultTick();
