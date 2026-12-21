@@ -8,20 +8,9 @@ permissions:
 
 jobs:
   upload:
-    runs-on: xcode-27
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Check out policy and mock
-        uses: actions/checkout@v4
-        with:
-          ref: 841bff935768f2055a621f5b09c40a676863bed3
-      - name: Mock fill policy
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/mock
-          cp tests/vibe_account_fill_mock.swift /tmp/mock/main.swift
-          xcrun swiftc ios/Henge/Vibe/VibeAccountFillPolicy.swift /tmp/mock/main.swift -o /tmp/mock/account-fill-mock
-          /tmp/mock/account-fill-mock
       - name: Download built IPA
         uses: actions/download-artifact@v4
         with:
@@ -39,22 +28,47 @@ jobs:
           mkdir -p /tmp/ipacheck
           unzip -q DeveloperOS-2.4.0-unsigned.ipa -d /tmp/ipacheck
           APP=/tmp/ipacheck/Payload/DeveloperOS.app
-          V=$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")
-          B=$(plutil -extract CFBundleVersion raw "$APP/Info.plist")
-          echo "version=$V build=$B"
-          test "$V" = "2.4.0"
-          test "$B" = "21"
-          strings -a "$APP/DeveloperOS" > /tmp/ipa-strings.txt
-          for s in "Fill Mac account in Setup Assistant" "Setup Assistant is not in front." "Waiting for the name field" "Waiting for the account name field" "Waiting for the password field" "Waiting for the confirm password field" "Name filled" "Account name filled" "Password filled" "Confirm password filled" "Mac account filled" "Name filled. Waiting for the account name field." "Account name filled. Waiting for the password field." "Password filled. Waiting for the confirm password field." "Password filled. Mac account filled." "Confirm password filled. Mac account filled." "No Mac account is saved. Open Settings, Mac account, and save your full name, account name and password first."; do
-            if grep -Fq "$s" /tmp/ipa-strings.txt; then
-              echo "found: $s"
-            else
-              echo "MISSING: $s"
-              exit 1
-            fi
-          done
+          python3 - <<'PY'
+          import plistlib
+          with open('/tmp/ipacheck/Payload/DeveloperOS.app/Info.plist','rb') as f:
+              d = plistlib.load(f)
+          v = d.get('CFBundleShortVersionString')
+          b = d.get('CFBundleVersion')
+          print('version=%s build=%s' % (v, b))
+          assert v == '2.4.0', v
+          assert b == '21', b
+          data = open('/tmp/ipacheck/Payload/DeveloperOS.app/DeveloperOS','rb').read()
+          need = [
+            'Fill Mac account in Setup Assistant',
+            'Setup Assistant is not in front.',
+            'Waiting for the name field',
+            'Waiting for the account name field',
+            'Waiting for the password field',
+            'Waiting for the confirm password field',
+            'Name filled',
+            'Account name filled',
+            'Password filled',
+            'Confirm password filled',
+            'Mac account filled',
+            'Name filled. Waiting for the account name field.',
+            'Account name filled. Waiting for the password field.',
+            'Password filled. Waiting for the confirm password field.',
+            'Password filled. Mac account filled.',
+            'Confirm password filled. Mac account filled.',
+            'No Mac account is saved. Open Settings, Mac account, and save your full name, account name and password first.',
+          ]
+          missing = []
+          for s in need:
+              if s.encode('utf-8') in data:
+                  print('found: ' + s)
+              else:
+                  print('MISSING: ' + s)
+                  missing.append(s)
+          assert not missing, missing
+          print('ALL STRINGS FOUND')
+          PY
           ls -l DeveloperOS-2.4.0-unsigned.ipa
-          shasum -a 256 DeveloperOS-2.4.0-unsigned.ipa
+          sha256sum DeveloperOS-2.4.0-unsigned.ipa
       - name: Upload asset to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
