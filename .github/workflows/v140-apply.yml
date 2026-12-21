@@ -20,19 +20,27 @@ jobs:
           git apply --check /tmp/v140.patch
           git apply /tmp/v140.patch
           echo APPLIED
-      - name: Typecheck
+      - name: Parse check
         run: |
-          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           set +e
-          xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios17.0 -sdk "$SDK" -import-objc-header ios/Henge/HengeBridge.h -I core -I host -I devices -I ios/Henge/Native -I third_party $(find ios/Henge -name '*.swift' -print) ios/HengeJITHelper/HengeJITMessages.swift > /tmp/tc.log 2>&1
+          xcrun --sdk iphoneos swiftc -frontend -parse ios/Henge/Vibe/VibeWebRemote.swift ios/Henge/Vibe/VibeSession.swift ios/Henge/Vibe/VibeSettingsView.swift > /tmp/tc.log 2>&1
           rc=$?
-          if [ $rc -ne 0 ]; then echo "SWIFT_FAIL $rc"; head -c 14000 /tmp/tc.log > /tmp/err.txt; echo /tmp/err.txt > /tmp/failed; exit 1; fi
-          echo TYPECHECK_OK
-          xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -fsyntax-only tools/vibe-agent.m > /tmp/cl.log 2>&1
-          rc=$?
-          if [ $rc -ne 0 ]; then echo "CLANG_FAIL $rc"; head -c 14000 /tmp/cl.log > /tmp/err.txt; echo /tmp/err.txt > /tmp/failed; exit 1; fi
-          echo CLANG_OK
-          plutil -lint ios/Henge/Info.plist
+          if [ $rc -ne 0 ]; then echo "PARSE_FAIL $rc"; head -c 14000 /tmp/tc.log > /tmp/err.txt; echo /tmp/err.txt > /tmp/failed; exit 1; fi
+          echo PARSE_OK
+          python3 - <<'PY'
+import subprocess, os, shutil, re
+p='ios/Henge/Vibe/VibeWebRemote.swift'
+orig=open(p).read()
+open('/tmp/W.orig','w').write(orig)
+# Try removing the pageHTML raw string entirely.
+i=orig.index('    static let pageHTML = #"""')
+stub=orig[:i]+'    static let pageHTML = ""\n}\n'
+open(p,'w').write(stub)
+r=subprocess.run(['xcrun','--sdk','iphoneos','swiftc','-frontend','-parse',p],capture_output=True,text=True)
+print('WITHOUT_PAGEHTML_RC', r.returncode)
+print((r.stdout+r.stderr)[:3000])
+open(p,'w').write(orig)
+PY
       - name: Publish error log
         if: failure()
         run: |
@@ -45,11 +53,3 @@ jobs:
             git commit -m "v140 typecheck error log"
             git push -f origin v140-err
           fi
-      - name: Commit and push
-        run: |
-          set -euo pipefail
-          git config user.name "Andrew"
-          git config user.email "s727276@users.noreply.github.com"
-          git add -A
-          git commit -m "Version 1.4.0: full web remote on the iPad page"
-          git push origin HEAD:main
