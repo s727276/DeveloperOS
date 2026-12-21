@@ -30,6 +30,10 @@ final class VibeSession: ObservableObject {
     /// Agent switch (1.5.0). On by default. When off, the agent never touches the Mac.
     @Published private(set) var agentOn = VibeSettings.agentOn
     @Published private(set) var pendingApproval: VibeInstallRequest?
+    let buildLoop = VibeBuildLoop()
+    private var pipelineJobId: String?
+    private var pipelineOutput = ""
+    private var pipelineContinuation: CheckedContinuation<(ok: Bool, output: String), Never>?
 
     private var activated = false
     private var activeVoiceOverChange: Bool?
@@ -479,6 +483,23 @@ final class VibeSession: ObservableObject {
             let jobId = event["jobId"] as? String ?? ""
             let kind = event["kind"] as? String ?? "status"
             let body = (event["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            // Build loop jobs also use their own job id and never appear in the chat.
+            if let pipelineJobId, jobId == pipelineJobId {
+                switch kind {
+                case "output", "status":
+                    if !body.isEmpty { pipelineOutput += (pipelineOutput.isEmpty ? "" : "\n") + body }
+                case "result":
+                    let lower = body.lowercased()
+                    let failed = lower.contains("failed") || lower.contains("stopped.") || lower.contains("could not")
+                    if failed, !body.isEmpty { pipelineOutput += (pipelineOutput.isEmpty ? "" : "\n") + body }
+                    finishPipelineJob(ok: !failed, result: body)
+                case "error":
+                    finishPipelineJob(ok: false, result: body)
+                default:
+                    break
+                }
+                continue
+            }
             // Screen accessibility reads use their own job id and never appear in the chat.
             if let axJobId, jobId == axJobId {
                 if kind == "elements" {
@@ -542,6 +563,52 @@ final class VibeSession: ObservableObject {
             : "Denied. The agent will not install \(request.name).")
     }
 
+    /// Runs commands in the Mac for the build loop. No model is called and nothing goes to chat.
+    func runMacPlan(summary: String, steps: [(purpose: String, command: String)]) async -> (ok: Bool, output: String) {
+        guard agentReady, vmState == 1 else {
+            return (false, "The Mac is not ready yet. Start the Mac and wait for the helper.")
+        }
+        guard activeJobId == nil, pipelineJobId == nil else {
+            return (false, "Another task is still running. Wait for it to finish, then try again.")
+        }
+        let id = UUID().uuidString
+        let job: [String: Any] = ["id": id,
+                                  "prompt": summary,
+                                  "mode": "applePlan",
+                                  "summary": summary,
+                                  "plan": steps.map { ["purpose": $0.purpose, "command": $0.command] },
+                                  "sudoPassword": VibeSettings.macPassword,
+                                  "workspace": "Henge",
+                                  "maxSteps": 8]
+        guard let data = try? JSONSerialization.data(withJSONObject: job), let json = String(data: data, encoding: .utf8) else {
+            return (false, "I could not prepare the request.")
+        }
+        pipelineJobId = id
+        pipelineOutput = ""
+        let queued = json.withCString { hv_vibe_put_job($0) }
+        guard queued == 0 else {
+            pipelineJobId = nil
+            return (false, queued == -2 ? "The Mac is still busy with another job." : "I could not give the request to the Mac helper.")
+        }
+        busy = true
+        activeSince = Date()
+        return await withCheckedContinuation { cont in
+            pipelineContinuation = cont
+        }
+    }
+
+    private func finishPipelineJob(ok: Bool, result: String) {
+        guard let cont = pipelineContinuation else { return }
+        pipelineContinuation = nil
+        pipelineJobId = nil
+        busy = false
+        activeSince = nil
+        var output = pipelineOutput
+        if !ok, !result.isEmpty { output += (output.isEmpty ? "" : "\n") + result }
+        pipelineOutput = ""
+        cont.resume(returning: (ok, output))
+    }
+
     private func finishBusy() {
         busy = false
         activeJobId = nil
@@ -580,6 +647,8 @@ final class VibeSession: ObservableObject {
         if let activeJobId {
             hv_vibe_cancel(activeJobId)
             add(.agent, .status, "Stopping the current task.")
+        } else if let pipelineJobId {
+            hv_vibe_cancel(pipelineJobId)
         } else if !pendingPrompts.isEmpty {
             pendingPrompts.removeAll()
             add(.agent, .status, "Cleared the waiting prompts.")

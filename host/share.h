@@ -10,6 +10,8 @@
 int hv_share_start(const char *folder, const char *socket_path, const char *agent);
 /* The gzipped Vibe helper, served at /.henge/vibe-agent. Call before or after hv_share_start. */
 void hv_share_set_vibe_agent(const char *vibe_agent);
+/* Build and sign scripts served at /.henge/vibe-xcode-ios.sh, vibe-build-ios.sh and vibe-sign-ipa.sh. */
+void hv_share_set_vibe_scripts(const char *xcode, const char *build, const char *sign);
 
 /* The device's clipboard, for the guest to pick up. */
 void hv_share_set_clipboard(const char *text);

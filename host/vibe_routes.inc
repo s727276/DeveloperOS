@@ -1,4 +1,7 @@
     if (!strcmp(what, "vibe-agent") && !strcmp(r->method, "GET")) return serve_helper(c, r, vibe_agent_path);
+    if (!strcmp(what, "vibe-xcode-ios.sh") && !strcmp(r->method, "GET")) return serve_helper(c, r, vibe_xcode_script);
+    if (!strcmp(what, "vibe-build-ios.sh") && !strcmp(r->method, "GET")) return serve_helper(c, r, vibe_build_script);
+    if (!strcmp(what, "vibe-sign-ipa.sh") && !strcmp(r->method, "GET")) return serve_helper(c, r, vibe_sign_script);
     if (!strcmp(what, "vibe-install") && !strcmp(r->method, "GET")) {
         if (body_discard(c, r) != 0) return -1;
         return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", vibe_install_script, sizeof vibe_install_script - 1);

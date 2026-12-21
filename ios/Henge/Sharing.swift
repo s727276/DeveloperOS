@@ -35,6 +35,9 @@ enum Sharing {
         if let vibe = Bundle.main.path(forResource: "vibe-agent", ofType: "gz") {
             hv_share_set_vibe_agent(vibe)
         }
+        hv_share_set_vibe_scripts(Bundle.main.path(forResource: "vibe-xcode-ios", ofType: "sh"),
+                                  Bundle.main.path(forResource: "vibe-build-ios", ofType: "sh"),
+                                  Bundle.main.path(forResource: "vibe-sign-ipa", ofType: "sh"))
         henge_vm_share(dropFolder.path, socket, Bundle.main.path(forResource: "henge-agent", ofType: "gz"))
     }
 

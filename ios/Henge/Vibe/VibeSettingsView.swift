@@ -55,6 +55,7 @@ struct VibeSettingsView: View {
                 searchSection
                 macSection
                 appleIDSection
+                VibeBuildStatusView(session: session, loop: session.buildLoop)
                 setupSection
                 lidLockSection
                 macKeyboardSection
@@ -420,16 +421,28 @@ struct VibeSettingsView: View {
                 .buttonStyle(VibeButtonStyle(compact: true))
                 .listRowBackground(Color.clear)
                 .accessibilityHint("Open the sign-in window on the Mac, then double tap here. Types your Apple ID and password from the keychain as keyboard input, then presses Return.")
+            ForEach(VibeAppleID.Place.allCases) { place in
+                Button(place.title) { signInTo(place) }
+                    .buttonStyle(VibeButtonStyle(compact: true))
+                    .listRowBackground(Color.clear)
+                    .accessibilityLabel(place.title)
+                    .accessibilityHint("Opens the \(place.placeName) sign-in on the Mac, then types your saved Apple ID and password. If a two-factor code is saved, types it too. The password stays in the keychain and is never shown in chat.")
+            }
             SecureField("Two-factor code", text: $appleCodeField)
                 .keyboardType(.numberPad)
                 .textContentType(.oneTimeCode)
                 .font(.body)
                 .accessibilityLabel("Two-factor code")
-                .accessibilityHint("The six-digit code Apple sends when you sign in. Typed into the Mac, then forgotten.")
-            Button("Type two-factor code in the Mac") { typeAppleCode() }
+                .accessibilityHint("The six-digit code Apple sends when you sign in. Save it so a sign-in button fills it when the Mac asks, or type it into the Mac.")
+            Button("Save two-factor code") { saveAppleCode() }
                 .buttonStyle(VibeButtonStyle(compact: true))
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                .accessibilityHint("Saves the two-factor code in the keychain so the sign-in buttons fill it when the Mac asks for it.")
+            Button("Type two-factor code in the Mac") { typeAppleCode() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
                 .accessibilityHint("Types the two-factor code into the focused field on the Mac. Use it for Xcode, the App Store or iCloud.")
             if let appleNote {
                 Text(appleNote)
@@ -695,7 +708,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "2.0.0")
+            LabeledContent("Version", value: "2.1.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
@@ -704,7 +717,7 @@ struct VibeSettingsView: View {
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Version 2.0.0 adds secure Apple ID storage, two-factor code entry, approval before the agent installs a tool, and lid lock. The Apple ID and password stay in this phone's keychain and are typed into the Mac as keyboard input. Automatic signing with zsign and installing a signed IPA on this iPhone are still coming.")
+            Text("Version 2.1.0 adds the build, sign and install loop: Mac space and download check, Xcode install for iOS, Apple ID sign-in buttons for App Store, Xcode and iCloud, Xcode build and sign with your personal team, zsign signing, and install on this iPhone with a local install server. The Apple ID and password stay in this phone's keychain and are typed into the Mac as keyboard input.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -953,9 +966,38 @@ struct VibeSettingsView: View {
 
     private func typeAppleCode() {
         let code = appleCodeField
+        if !code.isEmpty { VibeKeychain.save(code.filter { $0.isNumber }, account: VibeSettings.appleTwoFactorAccount) }
         appleCodeField = ""
         Task { @MainActor in
             let line = await VibeAppleID.typeTwoFactor(code)
+            appleNote = line
+            UIAccessibility.post(notification: .announcement, argument: line)
+        }
+    }
+
+    private func saveAppleCode() {
+        let code = appleCodeField.filter { $0.isNumber }
+        if code.isEmpty {
+            appleNote = "Type the two-factor code first."
+            UIAccessibility.post(notification: .announcement, argument: appleNote)
+            return
+        }
+        VibeKeychain.save(code, account: VibeSettings.appleTwoFactorAccount)
+        appleCodeField = ""
+        appleNote = "Two-factor code saved in the keychain. The sign-in buttons fill it when the Mac asks."
+        UIAccessibility.post(notification: .announcement, argument: appleNote)
+    }
+
+    private func signInTo(_ place: VibeAppleID.Place) {
+        let pendingCode = appleCodeField.filter { $0.isNumber }
+        if !pendingCode.isEmpty {
+            VibeKeychain.save(pendingCode, account: VibeSettings.appleTwoFactorAccount)
+            appleCodeField = ""
+        }
+        appleNote = "Signing in to \(place.placeName) on the Mac."
+        UIAccessibility.post(notification: .announcement, argument: appleNote)
+        Task { @MainActor in
+            let line = await VibeAppleID.signIn(place, session: session)
             appleNote = line
             UIAccessibility.post(notification: .announcement, argument: line)
         }

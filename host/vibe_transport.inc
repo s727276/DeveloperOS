@@ -137,6 +137,12 @@ void hv_share_set_vibe_agent(const char *vibe_agent) {
     if (vibe_agent) snprintf(vibe_agent_path, sizeof vibe_agent_path, "%s", vibe_agent);
 }
 
+void hv_share_set_vibe_scripts(const char *xcode, const char *build, const char *sign) {
+    if (xcode) snprintf(vibe_xcode_script, sizeof vibe_xcode_script, "%s", xcode);
+    if (build) snprintf(vibe_build_script, sizeof vibe_build_script, "%s", build);
+    if (sign) snprintf(vibe_sign_script, sizeof vibe_sign_script, "%s", sign);
+}
+
 static int serve_helper(Conn *c, Request *r, const char *path) {
     if (body_discard(c, r) != 0) return -1;
     int fd = path[0] ? open(path, O_RDONLY) : -1;

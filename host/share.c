@@ -37,6 +37,9 @@
 static char root[PATH_MAX];
 static char agent_path[PATH_MAX];
 static char vibe_agent_path[PATH_MAX];
+static char vibe_xcode_script[PATH_MAX];
+static char vibe_build_script[PATH_MAX];
+static char vibe_sign_script[PATH_MAX];
 
 /* ---- the clipboard ---- */
 

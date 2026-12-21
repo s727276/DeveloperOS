@@ -1,6 +1,6 @@
 # Developer OS agent and hidden Mac
 
-Version 2.0.0 design, for maintainers. Guest setup, the agent, model choice, key storage and limits are in [vibe-setup.md](vibe-setup.md).
+Version 2.1.0 design, for maintainers. Guest setup, the agent, model choice, key storage and limits are in [vibe-setup.md](vibe-setup.md).
 
 ## Overview
 
@@ -104,6 +104,15 @@ A pairing file imported with the Files picker is stored in the app's keychain (`
 ## macOS picker
 
 `InstallView` keeps Henge's picker. Each version row adds one line with the space it needs (`Installer.spaceNeeded`) and the Xcode it can run: Ventura 13.6 runs Xcode 15; Sonoma 14.6.1 runs Xcode 15 and 16 up to 16.2; Sequoia 15.6.1 runs Xcode 26 up to 26.3; Tahoe 26.6.2 runs Xcode 26 and 27; macOS 27.2 runs Xcode 27. The rows state that macOS 26.4 or later is the floor for Xcode 27. The picker notes that this iPhone has about 196 GB free.
+
+## Version 2.1.0
+
+Build, sign and install loop on top of 2.0.0.
+
+- **Scripts served to the Mac** — `tools/vibe-xcode-ios.sh` (`check` prints `SPACE_OK`, `DOWNLOAD_OK`, `MESSAGE`; `install` needs 35 GB free, uses Xcode from `xcodes`, no simulators and no separate command line tools), `tools/vibe-build-ios.sh` (newest `.xcodeproj` in `~/Henge`, team ID from `security find-identity` Apple Development line, `xcodebuild` Release iphoneos with automatic signing and `-allowProvisioningUpdates`, outputs `BUNDLE_ID`, `BUNDLE_VERSION`, `APP_NAME`, `UNSIGNED_IPA` and `MESSAGE`), and `tools/vibe-sign-ipa.sh` (exports the Apple Development identity with a random password, uses the embedded provisioning profile, runs `zsign`, outputs `SIGNED_IPA` and `MESSAGE`). They are bundle resources; `Sharing.prepare` passes their paths to `hv_share_set_vibe_scripts`, and the share server serves them at `/.henge/vibe-xcode-ios.sh`, `vibe-build-ios.sh` and `vibe-sign-ipa.sh`.
+- **Loop (`VibeSession.runMacPlan`, `VibeBuildLoop`, `VibeBuildStatusView`)** — `runMacPlan` queues an `applePlan` job and consumes its events under its own job id, so the loop calls no model and puts nothing in the chat. `VibeBuildLoop` runs the six steps in order, parses the `KEY=value` lines, stops at the first failure with the step name and plain reason, syncs the Mac drop folder to Shared, and calls the install step. `VibeBuildStatusView` is a Settings section; each row is one accessibility element "step title. state."
+- **Install (`VibeOTAInstall`)** — loopback HTTP server on 127.0.0.1 with a random 16-byte path token, Range support and progress tracking; builds `https://api.palera.in/genPlist` with the IPA URL and opens `itms-services://?action=download-manifest&url=...`; marks the step done when iOS has fetched every byte. The external manifest service receives the install metadata and the local IPA URL, never the IPA bytes. This is the semi-local OTA method (Feather/ForgeSign), not yet the pairing-file transport.
+- **Apple ID places (`VibeAppleID.Place`, `VibeAppleID.signIn`)** — one button per place opens the sign-in screen with `open` and an AppleScript click on Sign In, then reads the focused UI element role. Only `*TextField*` gives `READY=yes`; otherwise the password is not typed. Saved two-factor code is typed after a 12 second wait and then cleared. The password stays in the keychain and never goes to chat or jobs.
 
 ## Version 2.0.0
 
