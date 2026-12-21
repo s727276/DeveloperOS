@@ -137,8 +137,14 @@ enum VibeAccountFillPolicy {
         return incompleteAccountLine
     }
 
+    /// Short spoken line when the app waits for a field to get focus. Nothing is typed.
     static func waitingLine(_ field: VibeAccountField) -> String {
-        "Waiting for the \(field.waitPhrase). Nothing typed."
+        switch field {
+        case .fullName: return "Waiting for the name field. Nothing typed."
+        case .accountName: return "Waiting for the account name field. Nothing typed."
+        case .password: return "Waiting for the password field. Nothing typed."
+        case .confirmPassword: return "Waiting for the confirm password field. Nothing typed."
+        }
     }
 
     /// Decides what one press does. Nothing is typed unless Setup Assistant is in front and the
