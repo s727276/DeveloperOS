@@ -32,6 +32,11 @@ int hv_dt_fixup_start(uint8_t *ram, uint64_t ram_size, uint64_t ram_base, const 
    stock identity. Call before hv_dt_fixup_start; it applies to that start only, so a later machine
    does not inherit it. */
 void hv_dt_fixup_set_identity(const HvPlatformId *id);
+/* A command line for the next boot only: written into boot_args->CommandLine while
+   iBoot and the kernel start ("-s -v serial=11" boots a fresh install to a single-user
+   root shell on the PL011 serial port). NULL or empty: none. Call before
+   hv_dt_fixup_start; it applies to that start only, so a later boot does not inherit it. */
+void hv_dt_fixup_set_boot_args(const char *args);
 /* Start the background scan thread (does not stall the guest's CPU). */
 void hv_dt_fixup_run(void);
 /* One synchronous pass (tests; the thread calls this too). */
