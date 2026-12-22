@@ -83,10 +83,11 @@ The script prepares everything and opens `~/DeveloperOS-build/MacBox/MacBox/ios/
 ## VoiceOver in the app
 
 - The app opens on the Mac tab.
-- The live Mac screen is a wide rectangle across the top. The status chip and the Mac buttons that fit the state sit over it. Double tap the screen to open it full size; swipe down or use the two-finger scrub to close it.
+- The live Mac screen is a wide rectangle across the top. The screen is also the Mac trackpad. The status chip, the Full screen button and the Mac buttons that fit the state sit over it. Tap Full screen to open it full size; swipe down or use the two-finger scrub to close it.
 - Below the Mac screen: the Mac text box, Press Return and the common shortcuts, plus More shortcuts.
-- Below that, on the same screen: the Mac trackpad, a VoiceOver direct touch area. Double tap the "Mac trackpad" element to start direct touch; use the two-finger scrub (VoiceOver escape gesture) to leave and focus the text box.
-- Settings, Trackpad color picks the trackpad background color. It is saved and applied at once.
+- With VoiceOver off, Magic Trackpad gestures on the Mac screen go straight to the Mac: one finger moves the pointer, tap clicks, two-finger tap right-clicks, two-finger drag scrolls, double tap and move drags.
+- With VoiceOver on, the Mac screen works like an iPad screen: touch exploration reads the Mac control under the finger, swipes move between controls, and double tap activates. To use direct trackpad touch, choose Direct trackpad touch in the rotor actions and double tap the "Mac screen trackpad" element to start. Choose Explore Mac elements to go back. Use the two-finger scrub or choose Go to Mac text box to leave and focus the text box.
+- Settings, Trackpad color picks the color of the Mac screen surface around the live picture. It is saved and applied at once.
 - Tap the Mac text box to open the iPhone keyboard with the Mac key row (Type, Return, modifiers, keys and shortcuts).
 - All buttons are plain buttons with spoken labels and hints.
 

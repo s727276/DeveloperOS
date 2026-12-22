@@ -79,7 +79,8 @@ No IPA is made.
 
 The Mac tab is first.
 The live Mac screen is a wide rectangle at the top, full width, just below the Dynamic Island.
-Double tap the Mac screen to open it full size.
+The Mac screen is also the Mac trackpad.
+Tap Full screen, over the top right of the Mac screen, to open it full size.
 Swipe down or use the two-finger scrub to close the full size view.
 The status chip and the Mac buttons that fit the current state sit over the Mac screen.
 The red button row is gone. There are no red action buttons on the Mac tab.
@@ -97,16 +98,28 @@ With an empty text box, Return presses the Return key in the Mac.
 The Return key goes down, stays down for 80 ms, then goes up.
 The shortcuts below the text box send common Mac shortcuts to the Mac.
 More shortcuts opens the full key list.
-Below the text box and the shortcuts is the Mac trackpad, on the same Mac screen.
-The trackpad has its own background color. Settings, Trackpad color sets it and saves it.
-The trackpad is a VoiceOver direct touch area.
-Swipe to the Mac trackpad element. VoiceOver reads its label, hint and color name.
-Double tap to start direct touch.
-Then one finger moves the Mac pointer. Tap to click. Two-finger tap right-clicks.
-Two-finger drag scrolls. Double tap and move drags.
-To leave the trackpad, use the VoiceOver escape gesture: two-finger scrub.
+There is no separate trackpad below the shortcuts. The Mac screen is the trackpad.
+Settings, Trackpad color sets the screen surface color around the live Mac picture and saves it.
+
+With VoiceOver off, the Mac screen takes Magic Trackpad gestures.
+One finger moves the Mac pointer. Tap to click. Two-finger tap right-clicks.
+Two-finger drag scrolls. Double tap and move drags, and a tap lets go.
+
+With VoiceOver on, the Mac screen works like an iPad screen.
+Touch the screen and move your finger: VoiceOver reads the Mac control under it.
+Swipe left or right to move to the next or previous Mac control.
+Double tap to activate the focused Mac control.
+VoiceOver stays on. You do not need to turn it off.
+The Mac controls come from the Mac accessibility tree through the Mac helper.
+This works when the Mac helper is ready.
+
+To use direct trackpad touch with VoiceOver on, choose Direct trackpad touch in the rotor actions.
+VoiceOver reads the Mac screen trackpad element. Double tap to start direct touch.
+Then every gesture goes straight to the Mac.
+To go back to exploring the Mac controls, choose Explore Mac elements in the rotor actions.
+To leave the Mac screen, use the VoiceOver escape gesture: two-finger scrub.
+You can also choose Go to Mac text box in the rotor actions.
 Focus goes back to the Mac text box. The tabs below stay reachable.
-The trackpad uses no separate screen.
 
 ## What MacBox does not have
 

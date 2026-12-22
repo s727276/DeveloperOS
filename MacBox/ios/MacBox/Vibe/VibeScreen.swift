@@ -17,6 +17,9 @@ struct MacScreenItem: Identifiable, Equatable {
     let isBack: Bool
     let isPrimary: Bool
     var focused: Bool = false
+    /// Size of the item on the Mac screen, in guest display pixels. Used for the VoiceOver
+    /// touch area over the live Mac screen. The default is a small target for text read by Vision.
+    var size: CGSize = CGSize(width: 40, height: 40)
 
     var spokenLabel: String {
         var parts: [String] = [label]
@@ -173,6 +176,7 @@ enum VibeScreen {
             let selected = (item["selected"] as? Bool) ?? false
             let checked = item["checked"] as? Bool
             let value = (item["value"] as? String) ?? ""
+            let size = CGSize(width: max(CGFloat(w) * scaleX, 24), height: max(CGFloat(h) * scaleY, 24))
             let element = MacScreenItem(id: "ax-\(index)-\(role)-\(label)",
                                         label: label,
                                         role: role,
@@ -183,7 +187,8 @@ enum VibeScreen {
                                         actionable: actionable,
                                         isBack: isBack,
                                         isPrimary: isPrimary,
-                                        focused: (item["focused"] as? Bool) ?? false)
+                                        focused: (item["focused"] as? Bool) ?? false,
+                                        size: size)
             lines.append(element)
             if actionable { options.append(element) }
         }

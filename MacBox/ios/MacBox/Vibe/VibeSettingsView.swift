@@ -478,8 +478,8 @@ struct VibeSettingsView: View {
                 }
             }
             .accessibilityLabel("Trackpad color")
-            .accessibilityHint("The background color of the Mac trackpad on the Mac tab. Changes at once and is saved.")
-            Text("The Mac trackpad on the Mac tab uses \(trackpadColorName). VoiceOver reads the trackpad as Mac trackpad and speaks this color name, so it works without seeing the color.")
+            .accessibilityHint("The color of the Mac screen surface and its border on the Mac tab. The Mac screen is also the trackpad. Changes at once and is saved.")
+            Text("The Mac screen on the Mac tab uses \(trackpadColorName) around the live Mac picture. The Mac screen is the trackpad. VoiceOver reads it as Mac screen trackpad and speaks this color name, so it works without seeing the color.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -732,7 +732,7 @@ struct VibeSettingsView: View {
     private func setTrackpadColor(_ name: String) {
         trackpadColorName = VibeTrackpadColor.named(name).title
         VibeSettings.trackpadColorName = trackpadColorName
-        let line = "Trackpad color set to \(trackpadColorName). The Mac tab trackpad now shows this color."
+        let line = "Trackpad color set to \(trackpadColorName). The Mac screen on the Mac tab now shows this color."
         UIAccessibility.post(notification: .announcement, argument: line)
     }
 

@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// The Mac tab for MacBox: the live Mac screen is a wide rectangle across the top. Below it is
-/// the Mac text box with Press Return and the shortcuts. Below that, on the same page, is the
-/// Mac trackpad. The trackpad is a VoiceOver direct touch area. MacBox has no chat and no AI.
+/// The Mac tab for MacBox: the live Mac screen is a wide rectangle across the top. The screen is
+/// also the Mac trackpad: with VoiceOver off, Magic Trackpad gestures on the screen go straight
+/// to the Mac; with VoiceOver on, touch exploration and swipes read and activate the Mac
+/// controls like an iPad screen. Below it is the Mac text box with Press Return and the
+/// shortcuts. MacBox has no chat and no AI.
 struct MacBoxView: View {
     @ObservedObject var session: VibeSession
     @ObservedObject private var jit = JITCoordinator.shared
@@ -11,10 +13,22 @@ struct MacBoxView: View {
     @State private var showInstall = false
     @State private var showFullScreenMac = false
     @ObservedObject private var keys = MacKeyboardState.shared
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverOn
     @AppStorage(VibeSettings.trackpadColorKey) private var trackpadColorName = VibeSettings.defaultTrackpadColorName
     @AccessibilityFocusState private var focusedField: FocusTarget?
+    @AccessibilityFocusState private var screenFocused: Bool
+    @AccessibilityFocusState private var focusedItemID: String?
+    @State private var screenTrackpadDirect = false
+    @State private var exploreItems: [MacScreenItem] = []
+    @State private var exploreReading = false
 
     private enum FocusTarget: Hashable { case textField }
+
+    private var trackpadColor: VibeTrackpadColor { VibeTrackpadColor.named(trackpadColorName) }
+
+    /// With VoiceOver off, or after the user picks Direct trackpad touch, touches on the Mac
+    /// screen are Magic Trackpad gestures. Otherwise VoiceOver explores the Mac controls.
+    private var usesDirectTrackpad: Bool { !voiceOverOn || screenTrackpadDirect }
 
     var body: some View {
         NavigationStack {
@@ -23,10 +37,13 @@ struct MacBoxView: View {
                 VStack(spacing: 0) {
                     macDisplay
                     composer
-                    MacTrackpadArea(colorName: trackpadColorName, onLeave: leaveTrackpad)
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .onChange(of: voiceOverOn) { on in
+                if !on { screenTrackpadDirect = false }
+            }
+            .task { await watchExploreItems() }
             .sheet(isPresented: $showInstall) { InstallView() }
             .sheet(isPresented: $keys.moreShortcuts) { MoreShortcutsView() }
             .fullScreenCover(isPresented: $showFullScreenMac, onDismiss: {
@@ -40,40 +57,143 @@ struct MacBoxView: View {
         }
     }
 
-    // MARK: Mac screen: wide, full width, at the top
+    // MARK: Mac screen: wide, full width, at the top, and the trackpad
 
     /// The live Mac screen as a wide rectangle across the top of the Mac tab, full width, just
-    /// below the Dynamic Island. Double tap it to open the full size Mac screen. The status chip
-    /// and the Mac buttons that fit the current state sit over the screen.
+    /// below the Dynamic Island. The rectangle is the trackpad: the trackpad color from Settings
+    /// forms the border around the live picture. The status chip, the Full screen button and the
+    /// Mac buttons that fit the current state sit over the screen.
     private var macDisplay: some View {
         ZStack(alignment: .bottom) {
             Color.black
             BootDisplay(display: previewDisplay, role: .device)
                 .aspectRatio(16.0 / 10.0, contentMode: .fit)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture { showFullScreenMac = true }
-                .accessibilityElement(children: .ignore)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityLabel(liveAccessibilityLabel)
-                .accessibilityHint("Shows the Mac screen. Double tap to open the full screen view of the Mac screen.")
-                .accessibilityAction { showFullScreenMac = true }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            screenSurface
             displayOverlay
         }
         .aspectRatio(16.0 / 10.0, contentMode: .fit)
         .frame(maxWidth: .infinity)
-        .background(Color.black)
-        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(6)
+        .background(trackpadColor.color, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Desk.hairline, lineWidth: 1))
+    }
+
+    /// The touch surface over the live Mac picture: the Magic Trackpad surface, or the VoiceOver
+    /// explore layer that reads the Mac controls under the finger.
+    @ViewBuilder private var screenSurface: some View {
+        if usesDirectTrackpad {
+            MacScreenTrackpadSurface(colorTitle: trackpadColor.title,
+                                     onExplore: exploreMacScreen,
+                                     onLeave: leaveScreen)
+                .accessibilityFocused($screenFocused)
+        } else {
+            macScreenExplore
+        }
+    }
+
+    /// With VoiceOver on, the Mac screen works like an iPad screen: touch exploration reads the
+    /// Mac control under the finger, swipes move between controls, and a double tap activates
+    /// the focused control. The items come from the Mac accessibility tree through the helper.
+    private var macScreenExplore: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                if exploreItems.isEmpty {
+                    explorePlaceholder
+                        .frame(width: geo.size.width, height: geo.size.height)
+                } else {
+                    ForEach(exploreItems) { item in
+                        exploreElement(item, in: geo.size)
+                    }
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Mac screen")
+        .accessibilityHint("VoiceOver exploring the Mac. Move your finger on the screen to hear each Mac control. Swipe left or right to move between controls. Double tap to activate. For Magic Trackpad gestures, choose Direct trackpad touch in the rotor actions. To leave the screen, use the two-finger scrub or choose Go to Mac text box.")
+    }
+
+    private var explorePlaceholder: some View {
+        Color.white.opacity(0.001)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Mac screen")
+            .accessibilityValue("No Mac controls can be read right now.")
+            .accessibilityHint("Move your finger on the screen to explore the Mac when the Mac helper is ready. For Magic Trackpad gestures, choose Direct trackpad touch in the rotor actions. To leave the screen, use the two-finger scrub or choose Go to Mac text box.")
+            .accessibilityFocused($focusedItemID, equals: "placeholder")
+            .accessibilityAction(.escape) { leaveScreen() }
+            .accessibilityAction(named: Text("Direct trackpad touch")) { startDirectTrackpad() }
+            .accessibilityAction(named: Text("Go to Mac text box")) { leaveScreen() }
+    }
+
+    @ViewBuilder private func exploreElement(_ item: MacScreenItem, in size: CGSize) -> some View {
+        let dw = max(1, CGFloat(session.setupDisplayWidth))
+        let dh = max(1, CGFloat(session.setupDisplayHeight))
+        let x = min(max(item.point.x / dw, 0), 1) * size.width
+        let y = min(max(item.point.y / dh, 0), 1) * size.height
+        let w = max(30, item.size.width / dw * size.width)
+        let h = max(30, item.size.height / dh * size.height)
+        if item.actionable {
+            exploreBase(item, x: x, y: y, w: w, h: h)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Double tap to activate this Mac control.")
+                .accessibilityAction { activateExploreItem(item) }
+        } else {
+            exploreBase(item, x: x, y: y, w: w, h: h)
+                .accessibilityHint("Mac screen text.")
+        }
+    }
+
+    /// One invisible Mac control at its own place on the live Mac picture. VoiceOver reads it
+    /// when the finger touches there. The rotor actions switch to direct trackpad touch or leave
+    /// the screen.
+    private func exploreBase(_ item: MacScreenItem, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat) -> some View {
+        Color.white.opacity(0.001)
+            .frame(width: w, height: h)
+            .position(x: x, y: y)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(item.spokenLabel)
+            .accessibilityFocused($focusedItemID, equals: item.id)
+            .accessibilityAction(.escape) { leaveScreen() }
+            .accessibilityAction(named: Text("Direct trackpad touch")) { startDirectTrackpad() }
+            .accessibilityAction(named: Text("Go to Mac text box")) { leaveScreen() }
     }
 
     private var displayOverlay: some View {
         VStack(alignment: .leading, spacing: 8) {
-            statusChip
+            HStack(alignment: .top, spacing: 8) {
+                statusChip
+                Spacer(minLength: 0)
+                fullScreenButton
+            }
             Spacer(minLength: 0)
             statusActionsOverlay
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var fullScreenButton: some View {
+        Button {
+            showFullScreenMac = true
+        } label: {
+            Text("Full screen")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Desk.text)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 36)
+                .background(.black.opacity(0.62), in: Capsule())
+                .overlay(Capsule().stroke(Desk.hairline, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Full screen Mac")
+        .accessibilityHint("Opens the Mac screen at full size.")
     }
 
     private var statusChip: some View {
@@ -121,19 +241,6 @@ struct MacBoxView: View {
         if !session.jitReady { return Desk.warn }
         if !session.hasMachine { return Desk.warn }
         return session.agentReady ? Desk.good : Desk.accentLight
-    }
-
-    private var liveAccessibilityLabel: String {
-        if !session.hasMachine { return "Live Mac screen. No Mac is installed yet." }
-        if session.agentReady { return "Live Mac screen. The Mac helper is ready." }
-        if let progress = session.bootProgress {
-            let percent = progress >= 0.999 ? 100 : min(99, Int(progress * 100))
-            return "Live Mac screen. The Mac is starting, \(percent) percent."
-        }
-        if session.vmState == 1 || session.vmState == 3 || session.vmState == 4 {
-            return "Live Mac screen. The Mac is starting."
-        }
-        return "Live Mac screen. The Mac is stopped."
     }
 
     /// The Mac buttons that fit the current state, over the bottom of the Mac screen. They use
@@ -272,10 +379,80 @@ struct MacBoxView: View {
         keys.sendReturn()
     }
 
-    /// Leaves the trackpad direct touch area: moves VoiceOver focus to the Mac text box above.
-    private func leaveTrackpad() {
+    // MARK: VoiceOver on the Mac screen
+
+    /// Leaves the Mac screen: moves VoiceOver focus to the Mac text box. The tabs below stay
+    /// reachable. The next time the screen gets focus it starts in VoiceOver exploring mode.
+    private func leaveScreen() {
+        screenTrackpadDirect = false
+        screenFocused = false
+        focusedItemID = nil
         focusedField = .textField
-        UIAccessibility.post(notification: .announcement, argument: "Trackpad off. Focus is on the Mac text box.")
+        UIAccessibility.post(notification: .announcement,
+                             argument: "Mac screen off. Focus is on the Mac text box.")
+    }
+
+    /// Switches the Mac screen to direct trackpad touch while VoiceOver stays on. A double tap
+    /// on the Mac screen trackpad element starts the passthrough.
+    private func startDirectTrackpad() {
+        screenTrackpadDirect = true
+        focusedItemID = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            screenFocused = true
+        }
+    }
+
+    /// Switches the Mac screen back to VoiceOver exploring the Mac controls and moves VoiceOver
+    /// to the first Mac control on the screen.
+    private func exploreMacScreen() {
+        screenTrackpadDirect = false
+        screenFocused = false
+        let first = exploreItems.first?.id ?? "placeholder"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            focusedItemID = first
+        }
+    }
+
+    /// Reads the Mac accessibility tree again while VoiceOver is on and the Mac screen is in
+    /// exploring mode. Runs about every two seconds while the Mac tab is open.
+    @MainActor
+    private func watchExploreItems() async {
+        while !Task.isCancelled {
+            if UIAccessibility.isVoiceOverRunning && !screenTrackpadDirect {
+                await refreshExploreItems()
+            }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+    }
+
+    @MainActor
+    private func refreshExploreItems() async {
+        guard !exploreReading else { return }
+        guard session.vmState == 1, session.agentReady else {
+            if !exploreItems.isEmpty { exploreItems = [] }
+            return
+        }
+        exploreReading = true
+        defer { exploreReading = false }
+        guard let view = await session.exploreScreenReading() else { return }
+        let width = max(1, CGFloat(session.setupDisplayWidth))
+        let height = max(1, CGFloat(session.setupDisplayHeight))
+        let items = view.lines.filter { item in
+            !item.label.isEmpty && item.point.x >= 0 && item.point.x <= width && item.point.y >= 0 && item.point.y <= height
+        }
+        if items != exploreItems { exploreItems = items }
+    }
+
+    /// A double tap on a Mac control in exploring mode clicks it at its own place in the Mac,
+    /// then reads the Mac accessibility tree again so the new screen is ready.
+    @MainActor
+    private func activateExploreItem(_ item: MacScreenItem) {
+        guard item.actionable else { return }
+        Task { @MainActor in
+            await session.activateScreenItem(item)
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            await refreshExploreItems()
+        }
     }
 
     // MARK: Mac keyboard: Type and Return

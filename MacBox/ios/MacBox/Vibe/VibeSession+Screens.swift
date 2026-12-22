@@ -81,6 +81,24 @@ extension VibeSession {
         return VibeScreen.parseAX(answer, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
     }
 
+    /// The Mac screen as VoiceOver elements for the Mac screen on the Mac tab. Uses the Mac
+    /// accessibility tree through the Mac helper. Returns nil when the helper is not ready.
+    func exploreScreenReading() async -> MacScreenReading? {
+        guard vmState == 1, agentReady else { return nil }
+        return await readLiveScreen()
+    }
+
+    /// Clicks one Mac element at its own place, for VoiceOver exploring the Mac screen on the
+    /// Mac tab. Pauses automatic setup clicks for 30 seconds, as a tap on the web remote does.
+    func activateScreenItem(_ item: MacScreenItem) async {
+        guard vmState == 1 else {
+            note("The Mac is not running.")
+            return
+        }
+        setupAutoPausedUntil = Date().addingTimeInterval(30)
+        await VibeSetup.click(point: item.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+    }
+
     /// Reads the Mac accessibility tree for the Settings Mac account fill button. It is read only:
     /// the `ax` job runs under its own id. Returns nil when the Mac is not running or the helper is
     /// not ready; the fill then reads the screen with the Setup Assistant screen reader instead.
