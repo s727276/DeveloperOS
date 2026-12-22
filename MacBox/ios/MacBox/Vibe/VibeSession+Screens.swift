@@ -334,7 +334,11 @@ extension VibeSession {
         setupAutoPausedUntil = Date().addingTimeInterval(30)
         let state = MacKeyboardState.shared
         let armedBefore = VibeMacKey.ordered(state.armed)
-        state.send(key: code, modifiers: [], keyLabel: label, useArmed: true, announce: false)
+        if code == Keys.returnKey {
+            state.sendReturn(useArmed: true, announce: false)
+        } else {
+            state.send(key: code, modifiers: [], keyLabel: label, useArmed: true, announce: false)
+        }
         let armedAfter = VibeMacKey.ordered(state.armed).map(VibeMacKey.modifierName)
         let full = (armedBefore.map(VibeMacKey.modifierName) + [label]).joined(separator: " ")
         return ["ok": true, "sent": full, "line": "Sent \(full) to the Mac.", "armed": armedAfter]
@@ -364,9 +368,10 @@ extension VibeSession {
             }
             if !rest.isEmpty { await Keys.typeSlowly(String(rest)) }
             if withReturn {
-                // Only the line break: Return down, Return up, once. Nothing else.
+                // Only the line break: Return down, an 80 ms hold, Return up, once. Nothing else.
                 try? await Task.sleep(nanoseconds: 80_000_000)
                 henge_vm_key(Keys.returnKey, 1)
+                try? await Task.sleep(nanoseconds: 80_000_000)
                 henge_vm_key(Keys.returnKey, 0)
             }
         }

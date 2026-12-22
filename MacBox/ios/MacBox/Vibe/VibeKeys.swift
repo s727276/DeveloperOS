@@ -190,6 +190,44 @@ final class MacKeyboardState: ObservableObject {
         }
     }
 
+    // MARK: Real Return key
+
+    /// Return presses run in order on their own queue, so the main thread never waits.
+    private static let returnQueue = DispatchQueue(label: "macbox.return.key")
+
+    /// Presses Return in the Mac as a real key: down, a short hold, then up. Any armed or
+    /// extra modifiers go down before it and up after it, each with a short pause. The Mac's
+    /// USB keyboard is read every 10 ms, so the 80 ms hold lets the Mac see the key down for
+    /// several reads before the key up. Setup Assistant accepts this Return. The text box
+    /// needs no text and no modifier. Says "Sent Return to the Mac." when nothing is armed.
+    func sendReturn(extraModifiers: [UInt16] = [], useArmed: Bool = true, announce spoken: Bool = true) {
+        guard running() else { return }
+        var set = Set(extraModifiers)
+        if useArmed { set.formUnion(armed) }
+        let mods = VibeMacKey.ordered(set)
+        if useArmed { armed.removeAll() }
+        let full = (mods.map(VibeMacKey.modifierName) + ["Return"]).joined(separator: " ")
+        MacKeyboardState.returnQueue.async {
+            for m in mods {
+                henge_vm_key(m, 1)
+                usleep(20_000)
+            }
+            henge_vm_key(Keys.returnKey, 1)
+            usleep(80_000)
+            henge_vm_key(Keys.returnKey, 0)
+            usleep(20_000)
+            for m in mods.reversed() {
+                henge_vm_key(m, 0)
+                usleep(20_000)
+            }
+            if spoken {
+                DispatchQueue.main.async {
+                    UIAccessibility.post(notification: .announcement, argument: "Sent \(full) to the Mac.")
+                }
+            }
+        }
+    }
+
     /// Types text from the iPhone keyboard into the Mac. An armed modifier applies to the first character.
     func typeText(_ text: String) {
         guard running() else { return }
@@ -255,7 +293,7 @@ final class MacKeyboardState: ObservableObject {
                     try? await Task.sleep(nanoseconds: 12_000_000)
                 }
                 henge_vm_key(Keys.returnKey, 1)
-                try? await Task.sleep(nanoseconds: 12_000_000)
+                try? await Task.sleep(nanoseconds: 80_000_000)
                 henge_vm_key(Keys.returnKey, 0)
                 for m in returnMods.reversed() {
                     henge_vm_key(m, 0)
@@ -278,15 +316,9 @@ final class MacKeyboardState: ObservableObject {
         if !mods.isEmpty { armed.removeAll() }
     }
 
-    /// The iPhone keyboard's Return key while Mac mode is on.
+    /// The iPhone keyboard's Return key while Mac mode is on: a real, paced Return key press.
     func pressReturn() {
-        guard running() else { return }
-        let mods = VibeMacKey.ordered(armed)
-        for m in mods { henge_vm_key(m, 1) }
-        henge_vm_key(Keys.returnKey, 1)
-        henge_vm_key(Keys.returnKey, 0)
-        for m in mods.reversed() { henge_vm_key(m, 0) }
-        if !mods.isEmpty { armed.removeAll() }
+        sendReturn(announce: false)
     }
 
     // MARK: Mac VoiceOver key (holds Control and Option)

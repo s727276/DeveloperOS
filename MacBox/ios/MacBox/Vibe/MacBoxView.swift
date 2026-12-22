@@ -224,6 +224,15 @@ struct MacBoxView: View {
                 .accessibilityHint("Opens the iPhone keyboard with the Mac key row. Type your text, then tap Return or Type to send it to the Mac.")
 
                 Button {
+                    pressReturnInMac()
+                } label: {
+                    controlLabel("Press Return")
+                }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .accessibilityLabel("Press Return")
+                .accessibilityHint("Presses the Return key in the Mac")
+
+                Button {
                     showTrackpad = true
                 } label: {
                     controlLabel("Mac trackpad")
@@ -292,6 +301,14 @@ struct MacBoxView: View {
         keys.requestFocus()
     }
 
+    /// Press Return: a real Return key press in the Mac with no text and without opening the
+    /// iPhone keyboard. The key goes to the Mac's own virtual USB keyboard device, so it does
+    /// not need focus in the Mac text box or on the Mac screen. Setup Assistant accepts it on
+    /// its "Use English as the main language? Press the Return key" screen.
+    private func pressReturnInMac() {
+        keys.sendReturn()
+    }
+
     // MARK: Status note
 
     /// The last short status line from the Mac, spoken and shown in plain words.
@@ -349,17 +366,14 @@ struct MacBoxView: View {
 
     /// The Return key: sends the text box into the Mac, then presses Return in the Mac once when
     /// the Settings switch "Return key sends line breaks" is on. The box clears after it and the
-    /// spoken line comes when typing is done.
+    /// spoken line comes when typing is done. With an empty box it always presses Return alone
+    /// in the Mac as a real key, whatever the switch says.
     private func sendMacReturn() {
         let text = draft
         let withReturn = VibeSettings.returnSendsLineBreak
         if text.isEmpty {
-            if withReturn {
-                // No text: Return alone goes to the Mac, as on a real keyboard.
-                keys.send(key: Keys.returnKey, keyLabel: "Return")
-            } else {
-                UIAccessibility.post(notification: .announcement, argument: "Type some text first.")
-            }
+            // No text: a real Return key press goes to the Mac, as on a real keyboard.
+            keys.sendReturn()
             return
         }
         guard keys.sendText(text, pressReturnAfter: withReturn, completion: {

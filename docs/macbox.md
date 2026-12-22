@@ -83,10 +83,17 @@ Turn On JIT comes first.
 Install macOS comes next.
 Start Mac comes next.
 Mac keys opens the Mac key row.
+Press Return presses the Return key in the Mac.
+It needs no text in the Mac text box.
+Use it on the first Setup Assistant screen, "Use English as the main language? Press the Return key".
+Press Return opens no iPhone keyboard.
 Mac trackpad opens the trackpad.
 Turn on VoiceOver in the Mac turns on Mac VoiceOver.
 Turn off VoiceOver in the Mac turns it off.
 The Mac text box has Type and Return.
+With an empty text box, Return presses the Return key in the Mac.
+The Return key in the Mac key row also presses the Return key when the text box is empty.
+The Return key goes down, stays down for 80 ms, then goes up.
 Double tap the small live Mac screen to open it full size.
 Swipe down to close the full screen view.
 

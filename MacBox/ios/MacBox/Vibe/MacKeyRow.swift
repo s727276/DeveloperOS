@@ -108,6 +108,7 @@ struct VibeMacKeyRow: View {
 
     /// The Return key: types the text box into the Mac, then presses Return once when the switch
     /// "Return key sends line breaks" is on. With the switch off it types the text with no Return.
+    /// With an empty box it always presses Return in the Mac, as a real key.
     private var returnTextButton: some View {
         Button {
             onReturn?()
@@ -116,8 +117,8 @@ struct VibeMacKeyRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(returnLineBreak
-            ? "Return. Types your text, then presses Return in the Mac."
-            : "Return. Types your text into the Mac with no Return.")
+            ? "Return. Types your text, then presses Return in the Mac. With an empty box, presses Return in the Mac."
+            : "Return. Types your text into the Mac with no Return. With an empty box, presses Return in the Mac.")
         .accessibilityHint("Double tap to type your text into the Mac. The text box clears after it.")
     }
 
@@ -137,7 +138,13 @@ struct VibeMacKeyRow: View {
 
     private func keyButton(_ title: String, _ code: UInt16, _ name: String) -> some View {
         Button {
-            keys.send(key: code, keyLabel: name)
+            if code == Keys.returnKey {
+                // A real Return key press: held for 80 ms so the Mac's USB keyboard
+                // (read every 10 ms) and Setup Assistant both see the key down.
+                keys.sendReturn()
+            } else {
+                keys.send(key: code, keyLabel: name)
+            }
         } label: {
             rowLabel(title, on: false)
         }
@@ -423,6 +430,10 @@ struct MoreShortcutsView: View {
     }
 
     private func send(_ option: VibeMacKeyOption) {
-        keys.send(key: option.code, modifiers: chosen, keyLabel: option.spoken, useArmed: false)
+        if option.code == Keys.returnKey {
+            keys.sendReturn(extraModifiers: chosen, useArmed: false)
+        } else {
+            keys.send(key: option.code, modifiers: chosen, keyLabel: option.spoken, useArmed: false)
+        }
     }
 }
