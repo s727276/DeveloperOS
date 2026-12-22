@@ -5,6 +5,8 @@
 # free Apple ID can re-sign), as Husk's package_ipa.sh does: the sideloader (SideStore, AltStore,
 # Red Store, Impactor) re-signs it with the user's own certificate and keeps the entitlements it can.
 # --trollstore strips the entitlements TrollStore bans under PPL/TXM.
+# On failure it prints the error lines, the linker lines and the last 40 lines of the xcodebuild
+# log, so the reason is readable in a CI log without downloading build.log.
 set -e
 IOS="$(cd "$(dirname "$0")/.." && pwd)"
 TROLLSTORE=false
@@ -19,7 +21,9 @@ mkdir -p "$IOS/build"
 xcodebuild -project DeveloperOS.xcodeproj -scheme DeveloperOS -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
     -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > "$DD.buildlog" 2>&1 || {
     # Never package what an older build left behind.
-    grep -E "error:|BUILD" "$DD.buildlog" | sort -u
+    grep -E "error:|BUILD|Undefined symbols|duplicate symbol|ld:|referenced from|symbols? not found|framework not found|library not found|Could not find" "$DD.buildlog" | sort -u | tail -80
+    echo "==> last 40 lines of the xcodebuild log:" >&2
+    tail -40 "$DD.buildlog" >&2
     echo "==> the build failed; nothing packaged" >&2
     exit 1
 }
