@@ -264,7 +264,7 @@ static NSString *axValueAttr(AXUIElementRef el, CFStringRef attr) {
     CFTypeID t = CFGetTypeID(v);
     if (t == CFStringGetTypeID()) out = [NSString stringWithString:(__bridge NSString *)v];
     else if (t == CFNumberGetTypeID()) out = [NSString stringWithFormat:@"%lld", [(__bridge NSNumber *)v longLongValue]];
-    else if (t == CFBooleanGetTypeID()) out = [(__bridge NSNumber *)v boolValue] ? @"1" : @"0";
+    else if (t == CFBooleanGetTypeID()) out = (__bridge NSNumber *)v ? ([(__bridge NSNumber *)v boolValue] ? @"1" : @"0") : nil;
     CFRelease(v);
     return out;
 }
@@ -457,7 +457,7 @@ static void processJob(NSDictionary *job, NSString *home) {
     postEvent(jobId, @"result", @"This Mac helper only runs steps from the iPhone. It has no model and makes no cloud request.");
 }
 
-// Runs /usr/bin/defaults directly (no shell) so the guest Mac always uses English.
+// Runs /usr/bin/defaults directly (no shell).
 static void runDefaults(NSArray<NSString *> *args) {
     NSTask *task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/defaults"];
@@ -469,11 +469,21 @@ static void runDefaults(NSArray<NSString *> *args) {
     [task waitUntilExit];
 }
 
-// Sets the system language and region to English (United States) and the keyboard input to US.
-// Runs on every helper start so the Mac is never left in another language.
+// Sets the system language and region and the keyboard input to US. Runs on every helper
+// start. Since 2.6.0 the language and region come from the choices saved in Developer OS
+// Settings, Mac account, which VibeProvision.swift writes to /Users/Shared/.henge-language
+// (one line: "<language code> <locale>", for example "es es_ES"). English (United States)
+// when that file is missing or not valid, as before.
 static void applyEnglishDefaults(void) {
-    runDefaults(@[@"write", @"-g", @"AppleLanguages", @"-array", @"en-US"]);
-    runDefaults(@[@"write", @"-g", @"AppleLocale", @"-string", @"en_US"]);
+    NSString *language = @"en-US", *locale = @"en_US";
+    NSString *text = [NSString stringWithContentsOfFile:@"/Users/Shared/.henge-language" encoding:NSUTF8StringEncoding error:NULL];
+    NSArray<NSString *> *parts = text ? [[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] componentsSeparatedByString:@" "] : @[];
+    if (parts.count == 2 && parts[0].length >= 2 && parts[0].length <= 8 && parts[1].length >= 4 && parts[1].length <= 16) {
+        language = [parts[0] isEqualToString:@"en"] ? @"en-US" : parts[0];
+        locale = parts[1];
+    }
+    runDefaults(@[@"write", @"-g", @"AppleLanguages", @"-array", language]);
+    runDefaults(@[@"write", @"-g", @"AppleLocale", @"-string", locale]);
     runDefaults(@[@"write", @"com.apple.HIToolbox", @"AppleCurrentKeyboardLayoutInputSourceID", @"-string", @"com.apple.keylayout.US"]);
     NSString *usLayout = @"{ InputSourceKind = \"Keyboard Layout\"; \"KeyboardLayout ID\" = 0; \"KeyboardLayout Name\" = ABC; }";
     runDefaults(@[@"write", @"com.apple.HIToolbox", @"AppleEnabledInputSources", @"-array", usLayout]);
