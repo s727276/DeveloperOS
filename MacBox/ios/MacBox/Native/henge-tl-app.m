@@ -10,8 +10,8 @@
 #include "henge-ios-jit.h"
 #include "henge-tl.h"
 #include "henge-vm.h"
-#include "../../../tl/loader/tl_loader.h"
-#include "../../../tl/shim/appkit/HKShim.h"
+#include "../../../../tl/loader/tl_loader.h"
+#include "../../../../tl/shim/appkit/HKShim.h"
 
 HengeDualMapping *henge_ios_jit_get_mapping(void);
 extern _Atomic int henge_tl_ran;
