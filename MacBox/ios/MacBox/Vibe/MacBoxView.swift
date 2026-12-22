@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// The Mac tab for MacBox: a live view of the Mac screen with plain, VoiceOver-first buttons
-/// for the Mac keys, the Mac trackpad and Mac VoiceOver. MacBox has no chat and no AI.
+/// The Mac tab for MacBox: the live Mac screen is a wide rectangle across the top. Below it is
+/// the Mac text box with Press Return and the shortcuts. Below that, on the same page, is the
+/// Mac trackpad. The trackpad is a VoiceOver direct touch area. MacBox has no chat and no AI.
 struct MacBoxView: View {
     @ObservedObject var session: VibeSession
     @ObservedObject private var jit = JITCoordinator.shared
@@ -9,33 +10,28 @@ struct MacBoxView: View {
     @State private var draft = ""
     @State private var showInstall = false
     @State private var showFullScreenMac = false
-    @State private var showTrackpad = false
-    @State private var voiceOverNote: String?
     @ObservedObject private var keys = MacKeyboardState.shared
+    @AppStorage(VibeSettings.trackpadColorKey) private var trackpadColorName = VibeSettings.defaultTrackpadColorName
+    @AccessibilityFocusState private var focusedField: FocusTarget?
+
+    private enum FocusTarget: Hashable { case textField }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 Desk.page.ignoresSafeArea()
                 VStack(spacing: 0) {
-                    statusCard
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                        .padding(.bottom, 8)
-                    macControls
-                    statusNote
+                    macDisplay
                     composer
+                    MacTrackpadArea(colorName: trackpadColorName, onLeave: leaveTrackpad)
                 }
             }
-            .navigationTitle("MacBox")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Desk.tabBar, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showInstall) { InstallView() }
             .sheet(isPresented: $keys.moreShortcuts) { MoreShortcutsView() }
             .fullScreenCover(isPresented: $showFullScreenMac, onDismiss: {
                 // The big view takes the Mac's display layer while it is open. Give the
-                // small square the layer back as soon as the big view is gone.
+                // wide Mac screen the layer back as soon as the big view is gone.
                 previewDisplay.refresh()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { previewDisplay.refresh() }
             }) {
@@ -44,93 +40,87 @@ struct MacBoxView: View {
         }
     }
 
-    // MARK: Status
+    // MARK: Mac screen: wide, full width, at the top
 
-    @ViewBuilder private var statusCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .top, spacing: 12) {
-                        Circle()
-                            .fill(statusColor)
-                            .frame(width: 14, height: 14)
-                            .padding(.top, 6)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(session.macStatusText)
-                                .font(.headline)
-                                .foregroundStyle(Desk.text)
-                            Text(session.macStatusDetail)
-                                .font(.subheadline)
-                                .foregroundStyle(Desk.dim)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Mac status. \(session.macStatusText). \(session.macStatusDetail)")
-
-                    if let error = session.errorNote {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(Desk.bad)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityLabel("Problem. \(error)")
-                    }
-                }
-                Spacer(minLength: 0)
-                livePreview
-            }
-
-            if let progress = session.bootProgress {
-                bootProgressView(progress)
-            }
-
-            statusActions
+    /// The live Mac screen as a wide rectangle across the top of the Mac tab, full width, just
+    /// below the Dynamic Island. Double tap it to open the full size Mac screen. The status chip
+    /// and the Mac buttons that fit the current state sit over the screen.
+    private var macDisplay: some View {
+        ZStack(alignment: .bottom) {
+            Color.black
+            BootDisplay(display: previewDisplay, role: .device)
+                .aspectRatio(16.0 / 10.0, contentMode: .fit)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { showFullScreenMac = true }
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel(liveAccessibilityLabel)
+                .accessibilityHint("Shows the Mac screen. Double tap to open the full screen view of the Mac screen.")
+                .accessibilityAction { showFullScreenMac = true }
+            displayOverlay
         }
-        .padding(15)
-        .background(Desk.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
+        .aspectRatio(16.0 / 10.0, contentMode: .fit)
+        .frame(maxWidth: .infinity)
+        .background(Color.black)
+        .clipped()
+    }
+
+    private var displayOverlay: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            statusChip
+            Spacer(minLength: 0)
+            statusActionsOverlay
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var statusChip: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(statusColor)
+                .frame(width: 9, height: 9)
+                .accessibilityHidden(true)
+            Text(statusChipText)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Desk.text)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.black.opacity(0.62), in: Capsule())
+        .overlay(Capsule().stroke(Desk.hairline, lineWidth: 0.5))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(statusChipLabel)
+    }
+
+    private var statusChipText: String {
+        if let progress = session.bootProgress {
+            let percent = progress >= 0.999 ? 100 : min(99, Int(progress * 100))
+            return "\(session.macStatusText) · \(percent)%"
+        }
+        return session.macStatusText
+    }
+
+    private var statusChipLabel: String {
+        var parts = ["Mac status", session.macStatusText, session.macStatusDetail]
+        if let progress = session.bootProgress {
+            let percent = progress >= 0.999 ? 100 : min(99, Int(progress * 100))
+            parts.append("\(percent) percent")
+            if let stage = session.bootStageText { parts.append(stage) }
+        }
+        if let error = session.errorNote { parts.append("Problem. \(error)") }
+        if let note = session.bootNote, note != session.errorNote, session.vmState == 1 || session.vmState == 3 || session.vmState == 4 {
+            parts.append(note)
+        }
+        return parts.filter { !$0.isEmpty }.joined(separator: ". ") + "."
     }
 
     private var statusColor: Color {
         if !session.jitReady { return Desk.warn }
         if !session.hasMachine { return Desk.warn }
         return session.agentReady ? Desk.good : Desk.accentLight
-    }
-
-    // MARK: Live Mac view and boot progress
-
-    /// A small square live view of the Mac screen. Double tap to open it at full size.
-    private var livePreview: some View {
-        Button {
-            showFullScreenMac = true
-        } label: {
-            VStack(spacing: 4) {
-                BootDisplay(display: previewDisplay, role: .device)
-                    .frame(width: 96, height: 96)
-                    .background(Color.black)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(session.agentReady ? Desk.good.opacity(0.75) : Desk.hairline, lineWidth: 1))
-                Text(liveCaption)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(session.agentReady ? Desk.good : Desk.accentLight)
-                    .lineLimit(1)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(liveAccessibilityLabel)
-        .accessibilityHint("Shows the Mac screen. Double tap to open the full screen view of the Mac screen.")
-        .accessibilityAddTraits(.isButton)
-    }
-
-    private var liveCaption: String {
-        if !session.hasMachine { return "No Mac yet" }
-        if session.agentReady { return "Live · Ready" }
-        if session.bootProgress != nil || session.vmState == 1 || session.vmState == 3 || session.vmState == 4 { return "Live" }
-        return "Mac stopped"
     }
 
     private var liveAccessibilityLabel: String {
@@ -146,159 +136,132 @@ struct MacBoxView: View {
         return "Live Mac screen. The Mac is stopped."
     }
 
-    private func bootProgressView(_ progress: Double) -> some View {
-        let percent = progress >= 0.999 ? 100 : min(99, Int(progress * 100))
-        let stage = session.bootStageText ?? "Starting the Mac."
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text("Booting the Mac")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Desk.text)
-                Spacer(minLength: 0)
-                Text("\(percent)%")
-                    .font(.footnote.weight(.bold))
-                    .monospacedDigit()
-                    .foregroundStyle(Desk.accentLight)
-            }
-            DeskBar(fraction: progress, height: 10)
-            Text(stage)
-                .font(.caption)
-                .foregroundStyle(Desk.dim)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Mac boot progress")
-        .accessibilityValue("\(percent) percent. \(stage)")
-        .accessibilityAddTraits(.updatesFrequently)
-    }
-
-    @ViewBuilder private var statusActions: some View {
+    /// The Mac buttons that fit the current state, over the bottom of the Mac screen. They use
+    /// the card color, not the red action style.
+    @ViewBuilder private var statusActionsOverlay: some View {
         if !session.jitReady {
             // JIT turned on: say so at once and stay usable while the slow steps run off the main thread.
             if jit.starting || jit.busy {
-                Text(jit.status ?? "JIT is starting.")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Desk.dim)
-                    .accessibilityLabel(jit.status ?? "JIT is starting.")
+                overlayPill(jit.status ?? "JIT is starting.")
             } else {
-                Button("Turn On JIT") { jit.enable() }
-                    .buttonStyle(VibeButtonStyle(compact: true))
-                    .accessibilityHint("Turns JIT on. The Mac needs JIT to run.")
+                overlayButton("Turn On JIT", hint: "Turns JIT on. The Mac needs JIT to run.") { jit.enable() }
             }
         } else if !session.hasMachine {
-            Button("Install macOS") { showInstall = true }
-                .buttonStyle(VibeButtonStyle(compact: true))
-                .accessibilityHint("Opens the macOS installer. This is a large download.")
+            overlayButton("Install macOS", hint: "Opens the macOS installer. This is a large download.") { showInstall = true }
         } else if !session.agentReady {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 if session.vmState == 0 || session.vmState == 2 {
-                    Button("Start Mac") { session.startMac() }
-                        .buttonStyle(VibeButtonStyle(compact: true))
-                        .accessibilityHint("Starts the hidden Mac.")
+                    overlayButton("Start Mac", hint: "Starts the hidden Mac.") { session.startMac() }
                 } else {
-                    Button("Wake Mac helper") { session.wakeAgent() }
-                        .buttonStyle(VibeButtonStyle(compact: true))
-                        .accessibilityHint("Tries again to install or wake the helper inside the Mac.")
-                    Button("Stop Mac") { session.stopMac() }
-                        .buttonStyle(VibeButtonStyle(compact: true))
-                        .accessibilityHint("Stops the hidden Mac.")
+                    overlayButton("Wake Mac helper", hint: "Tries again to install or wake the helper inside the Mac.") { session.wakeAgent() }
+                    overlayButton("Stop Mac", hint: "Stops the hidden Mac.") { session.stopMac() }
                 }
             }
         }
     }
 
-    // MARK: Mac controls
+    private func overlayButton(_ title: String, hint: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(Desk.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(Desk.raised.opacity(0.94), in: Capsule())
+                .overlay(Capsule().stroke(Desk.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityHint(hint)
+    }
 
-    /// Buttons for the Mac keyboard, the Mac trackpad and Mac VoiceOver. Plain buttons, so iPhone
-    /// VoiceOver reads them clearly.
-    private var macControls: some View {
+    private func overlayPill(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Desk.text)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.black.opacity(0.62), in: Capsule())
+            .accessibilityLabel(text)
+    }
+
+    // MARK: Mac text box, Press Return and the shortcuts
+
+    private var composer: some View {
         VStack(spacing: 8) {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                Button {
-                    openMacKeys()
-                } label: {
-                    controlLabel("Mac keys")
-                }
-                .buttonStyle(VibeButtonStyle(compact: true))
-                .accessibilityLabel("Open Mac keys")
-                .accessibilityHint("Opens the iPhone keyboard with the Mac key row. Type your text, then tap Return or Type to send it to the Mac.")
+            HStack(alignment: .center, spacing: 8) {
+                MacComposerField(text: $draft, onType: sendMacType, onReturn: sendMacReturn)
+                    .frame(minHeight: 26)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Desk.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Desk.hairline, lineWidth: 1))
+                    .accessibilityFocused($focusedField, equals: .textField)
 
                 Button {
                     pressReturnInMac()
                 } label: {
-                    controlLabel("Press Return")
+                    Text("Press Return")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(Desk.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 46)
+                        .background(Desk.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Desk.hairline, lineWidth: 1))
                 }
-                .buttonStyle(VibeButtonStyle(compact: true))
+                .buttonStyle(.plain)
                 .accessibilityLabel("Press Return")
                 .accessibilityHint("Presses the Return key in the Mac")
-
-                Button {
-                    showTrackpad = true
-                } label: {
-                    controlLabel("Mac trackpad")
-                }
-                .buttonStyle(VibeButtonStyle(compact: true))
-                .accessibilityLabel("Open Mac trackpad")
-                .accessibilityHint("Opens a trackpad for the Mac with the Mac VoiceOver key.")
-
-                Button {
-                    setVoiceOver(true)
-                } label: {
-                    controlLabel("Turn on VoiceOver in the Mac")
-                }
-                .buttonStyle(VibeButtonStyle(compact: true))
-                .accessibilityLabel("Turn on VoiceOver in the Mac")
-                .accessibilityHint("Turns on VoiceOver inside the Mac through the Mac helper and pauses the automatic setup driver. No AI is used.")
-
-                Button {
-                    setVoiceOver(false)
-                } label: {
-                    controlLabel("Turn off VoiceOver in the Mac")
-                }
-                .buttonStyle(VibeButtonStyle(compact: true))
-                .accessibilityLabel("Turn off VoiceOver in the Mac")
-                .accessibilityHint("Turns off VoiceOver inside the Mac through the Mac helper. No AI is used.")
             }
-            Text(voiceOverLine)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(session.macVoiceOverOn ? Desk.accentLight : Desk.dim)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel(voiceOverLine)
+            shortcutsRail
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 6)
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
     }
 
-    private var voiceOverLine: String {
-        if let voiceOverNote { return voiceOverNote }
-        return session.macVoiceOverOn ? "Mac VoiceOver is on. The automatic setup driver is paused." : "Mac VoiceOver is off."
+    /// The common Mac shortcuts, next to the Mac text box, plus More shortcuts.
+    private var shortcutsRail: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(MacShortcut.common) { shortcut in
+                    Button {
+                        keys.send(key: shortcut.key, modifiers: shortcut.modifiers, keyLabel: shortcut.keyLabel)
+                    } label: {
+                        shortcutChip(shortcut.title)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(shortcut.spoken)
+                    .accessibilityHint("Sends \(shortcut.spoken) to the Mac.")
+                }
+                Button {
+                    keys.moreShortcuts = true
+                } label: {
+                    shortcutChip("More shortcuts…")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("More shortcuts")
+                .accessibilityHint("Opens a list where you pick modifiers and then any key to send to the Mac.")
+            }
+            .padding(.horizontal, 2)
+        }
+        .frame(height: 40)
     }
 
-    private func controlLabel(_ text: String) -> some View {
+    private func shortcutChip(_ text: String) -> some View {
         Text(text)
-            .lineLimit(2)
-            .minimumScaleFactor(0.7)
-            .multilineTextAlignment(.center)
-    }
-
-    private func setVoiceOver(_ on: Bool) {
-        voiceOverNote = on ? "Turning on VoiceOver in the Mac." : "Turning off VoiceOver in the Mac."
-        UIAccessibility.post(notification: .announcement, argument: voiceOverNote)
-        Task { @MainActor in
-            let line = await session.setMacVoiceOver(on)
-            voiceOverNote = line
-            UIAccessibility.post(notification: .announcement, argument: line)
-        }
-    }
-
-    private func openMacKeys() {
-        guard session.vmState == 1 else {
-            UIAccessibility.post(notification: .announcement, argument: "The Mac is not running.")
-            return
-        }
-        keys.setMacMode(true)
-        keys.requestFocus()
+            .font(.system(size: 15, weight: .semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(Desk.text)
+            .padding(.horizontal, 12)
+            .frame(minWidth: 56, minHeight: 40)
+            .background(Desk.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     /// Press Return: a real Return key press in the Mac with no text and without opening the
@@ -309,43 +272,10 @@ struct MacBoxView: View {
         keys.sendReturn()
     }
 
-    // MARK: Status note
-
-    /// The last short status line from the Mac, spoken and shown in plain words.
-    @ViewBuilder private var statusNote: some View {
-        if let note = session.bootNote, note != session.errorNote, session.vmState == 1 || session.vmState == 3 || session.vmState == 4 {
-            Text(note)
-                .font(.footnote)
-                .foregroundStyle(Desk.dim)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 6)
-                .accessibilityLabel(note)
-        }
-    }
-
-    // MARK: Mac text box
-
-    private var composer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            MacComposerField(text: $draft, onType: sendMacType, onReturn: sendMacReturn)
-                .frame(minHeight: 24)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(Desk.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Desk.hairline, lineWidth: 1))
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 10)
-        .background(Desk.tabBar.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) { Rectangle().fill(Desk.hairline).frame(height: 0.5) }
-        .sheet(isPresented: $showTrackpad) {
-            MacTrackpadPanel(session: session)
-                .presentationDetents([.large])
-        }
+    /// Leaves the trackpad direct touch area: moves VoiceOver focus to the Mac text box above.
+    private func leaveTrackpad() {
+        focusedField = .textField
+        UIAccessibility.post(notification: .announcement, argument: "Trackpad off. Focus is on the Mac text box.")
     }
 
     // MARK: Mac keyboard: Type and Return
@@ -384,8 +314,8 @@ struct MacBoxView: View {
     }
 }
 
-/// The whole Mac screen, live, at full size. Tapping the small square opens it. Close it with the
-/// Close button, a swipe down, or the VoiceOver escape gesture (two-finger scrub).
+/// The whole Mac screen, live, at full size. Tapping the wide Mac screen opens it. Close it with
+/// the Close button, a swipe down, or the VoiceOver escape gesture (two-finger scrub).
 private struct FullScreenMacView: View {
     @StateObject private var display = DisplayRouter()
     @Environment(\.dismiss) private var dismiss

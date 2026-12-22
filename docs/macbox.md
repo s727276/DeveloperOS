@@ -78,24 +78,35 @@ No IPA is made.
 ## First steps in MacBox
 
 The Mac tab is first.
-The status card reads the Mac state.
+The live Mac screen is a wide rectangle at the top, full width, just below the Dynamic Island.
+Double tap the Mac screen to open it full size.
+Swipe down or use the two-finger scrub to close the full size view.
+The status chip and the Mac buttons that fit the current state sit over the Mac screen.
+The red button row is gone. There are no red action buttons on the Mac tab.
 Turn On JIT comes first.
 Install macOS comes next.
 Start Mac comes next.
-Mac keys opens the Mac key row.
+Below the Mac screen is the Mac text box, with Press Return and the shortcuts next to it.
 Press Return presses the Return key in the Mac.
 It needs no text in the Mac text box.
 Use it on the first Setup Assistant screen, "Use English as the main language? Press the Return key".
 Press Return opens no iPhone keyboard.
-Mac trackpad opens the trackpad.
-Turn on VoiceOver in the Mac turns on Mac VoiceOver.
-Turn off VoiceOver in the Mac turns it off.
-The Mac text box has Type and Return.
+Tap the Mac text box to open the iPhone keyboard with the Mac key row.
+The Mac key row has Type, Return, the modifiers, the keys and the shortcuts.
 With an empty text box, Return presses the Return key in the Mac.
-The Return key in the Mac key row also presses the Return key when the text box is empty.
 The Return key goes down, stays down for 80 ms, then goes up.
-Double tap the small live Mac screen to open it full size.
-Swipe down to close the full screen view.
+The shortcuts below the text box send common Mac shortcuts to the Mac.
+More shortcuts opens the full key list.
+Below the text box and the shortcuts is the Mac trackpad, on the same Mac screen.
+The trackpad has its own background color. Settings, Trackpad color sets it and saves it.
+The trackpad is a VoiceOver direct touch area.
+Swipe to the Mac trackpad element. VoiceOver reads its label, hint and color name.
+Double tap to start direct touch.
+Then one finger moves the Mac pointer. Tap to click. Two-finger tap right-clicks.
+Two-finger drag scrolls. Double tap and move drags.
+To leave the trackpad, use the VoiceOver escape gesture: two-finger scrub.
+Focus goes back to the Mac text box. The tabs below stay reachable.
+The trackpad uses no separate screen.
 
 ## What MacBox does not have
 

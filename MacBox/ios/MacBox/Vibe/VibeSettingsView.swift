@@ -24,6 +24,7 @@ struct VibeSettingsView: View {
     @State private var setupNote: String?
     @State private var returnLineBreakOn = VibeSettings.returnSendsLineBreak
     @State private var returnKeyNote: String?
+    @State private var trackpadColorName = VibeSettings.trackpadColorName
     @State private var appleIDField = ""
     @State private var applePasswordField = ""
     @State private var appleCodeField = ""
@@ -52,6 +53,7 @@ struct VibeSettingsView: View {
                 setupSection
                 lidLockSection
                 macKeyboardSection
+                trackpadSection
                 keepAwakeSection
                 webRemoteSection
                 vaultSection
@@ -466,6 +468,27 @@ struct VibeSettingsView: View {
         .listRowBackground(Desk.card)
     }
 
+    // MARK: Trackpad color
+
+    private var trackpadSection: some View {
+        Section {
+            Picker("Trackpad color", selection: Binding(get: { trackpadColorName }, set: { setTrackpadColor($0) })) {
+                ForEach(VibeTrackpadColor.all) { item in
+                    Text(item.title).tag(item.title)
+                }
+            }
+            .accessibilityLabel("Trackpad color")
+            .accessibilityHint("The background color of the Mac trackpad on the Mac tab. Changes at once and is saved.")
+            Text("The Mac trackpad on the Mac tab uses \(trackpadColorName). VoiceOver reads the trackpad as Mac trackpad and speaks this color name, so it works without seeing the color.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            Text("Trackpad").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
+    }
+
     // MARK: Keep awake
 
     private var keepAwakeSection: some View {
@@ -688,6 +711,7 @@ struct VibeSettingsView: View {
         setupAccountNote = nil
         returnLineBreakOn = VibeSettings.returnSendsLineBreak
         returnKeyNote = nil
+        trackpadColorName = VibeSettings.trackpadColorName
         appleIDField = ""
         applePasswordField = ""
         appleCodeField = ""
@@ -702,6 +726,13 @@ struct VibeSettingsView: View {
             ? "Return sends a line break in the Mac. No new line added to your text."
             : "Return sends your text to the Mac with no line break."
         returnKeyNote = line
+        UIAccessibility.post(notification: .announcement, argument: line)
+    }
+
+    private func setTrackpadColor(_ name: String) {
+        trackpadColorName = VibeTrackpadColor.named(name).title
+        VibeSettings.trackpadColorName = trackpadColorName
+        let line = "Trackpad color set to \(trackpadColorName). The Mac tab trackpad now shows this color."
         UIAccessibility.post(notification: .announcement, argument: line)
     }
 

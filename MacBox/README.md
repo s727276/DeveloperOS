@@ -83,11 +83,11 @@ The script prepares everything and opens `~/DeveloperOS-build/MacBox/MacBox/ios/
 ## VoiceOver in the app
 
 - The app opens on the Mac tab.
-- The status card reads the Mac status, then the buttons that fit that state.
-- The small live Mac screen is one button. Double tap to open it full size. Swipe down or use the two-finger scrub to close it.
-- Mac keys opens the iPhone keyboard with the Mac key row.
-- Mac trackpad opens the trackpad panel with the Mac VoiceOver key.
-- The Mac text box has Type and Return.
+- The live Mac screen is a wide rectangle across the top. The status chip and the Mac buttons that fit the state sit over it. Double tap the screen to open it full size; swipe down or use the two-finger scrub to close it.
+- Below the Mac screen: the Mac text box, Press Return and the common shortcuts, plus More shortcuts.
+- Below that, on the same screen: the Mac trackpad, a VoiceOver direct touch area. Double tap the "Mac trackpad" element to start direct touch; use the two-finger scrub (VoiceOver escape gesture) to leave and focus the text box.
+- Settings, Trackpad color picks the trackpad background color. It is saved and applied at once.
+- Tap the Mac text box to open the iPhone keyboard with the Mac key row (Type, Return, modifiers, keys and shortcuts).
 - All buttons are plain buttons with spoken labels and hints.
 
 ## Read the build doc

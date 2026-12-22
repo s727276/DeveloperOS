@@ -60,6 +60,19 @@ enum VibeSettings {
     // Return key and Type key behavior (1.6.0). On by default.
     static let returnLineBreakKey = "vibe.keyboard.returnLineBreak"
 
+    // Trackpad color on the Mac tab. Teal by default, so the trackpad is clear against the page.
+    static let trackpadColorKey = "vibe.trackpad.color"
+    static let defaultTrackpadColorName = "Teal"
+
+    /// The saved trackpad color name. The name is spoken by VoiceOver; the color is a visual aid.
+    static var trackpadColorName: String {
+        get {
+            let value = UserDefaults.standard.string(forKey: trackpadColorKey) ?? ""
+            return VibeTrackpadColor.named(value).title
+        }
+        set { UserDefaults.standard.set(newValue, forKey: trackpadColorKey) }
+    }
+
     /// When on, the Return key types the text into the Mac, then presses Return once.
     /// When off, the Return key types the text with no Return in the Mac.
     static var returnSendsLineBreak: Bool {
@@ -154,6 +167,47 @@ enum VibeSettings {
         set { UserDefaults.standard.set(newValue, forKey: proximityLockKey) }
     }
 
+}
+
+/// The trackpad background colors on the Mac tab. The name is saved and spoken; the color is
+/// only a visual aid. Every color is dark enough for white text and clearly different from the
+/// page (Desk.page).
+enum VibeTrackpadColor: String, CaseIterable, Identifiable {
+    case teal, navy, purple, green, plum, graphite, orange, rose
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .teal: return "Teal"
+        case .navy: return "Navy"
+        case .purple: return "Purple"
+        case .green: return "Green"
+        case .plum: return "Plum"
+        case .graphite: return "Graphite"
+        case .orange: return "Burnt orange"
+        case .rose: return "Rose"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .teal: return Color(red: 14 / 255, green: 92 / 255, blue: 100 / 255)
+        case .navy: return Color(red: 28 / 255, green: 64 / 255, blue: 142 / 255)
+        case .purple: return Color(red: 86 / 255, green: 54 / 255, blue: 140 / 255)
+        case .green: return Color(red: 28 / 255, green: 108 / 255, blue: 70 / 255)
+        case .plum: return Color(red: 104 / 255, green: 40 / 255, blue: 96 / 255)
+        case .graphite: return Color(red: 64 / 255, green: 72 / 255, blue: 88 / 255)
+        case .orange: return Color(red: 150 / 255, green: 82 / 255, blue: 24 / 255)
+        case .rose: return Color(red: 140 / 255, green: 42 / 255, blue: 72 / 255)
+        }
+    }
+
+    static let all: [VibeTrackpadColor] = [.teal, .navy, .purple, .green, .plum, .graphite, .orange, .rose]
+
+    static func named(_ name: String) -> VibeTrackpadColor {
+        all.first { $0.title == name || $0.rawValue == name } ?? .teal
+    }
 }
 
 /// The Mac's language for the first start. A short fixed list keeps the values written to
