@@ -32,6 +32,8 @@ private struct FileBrowserView: View {
     @State private var loaded = false
     @State private var sources: [VaultSource] = []
     @State private var note: String?
+    @State private var installingName: String?
+    @State private var installNote: String?
 
     var body: some View {
         ZStack {
@@ -48,6 +50,13 @@ private struct FileBrowserView: View {
                         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
                     } else if loaded {
                         emptyState
+                    }
+                    if let installNote {
+                        Text(installNote)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Desk.good)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel(installNote)
                     }
                     if isRoot {
                         if let note {
@@ -88,7 +97,7 @@ private struct FileBrowserView: View {
             Text("Your files")
                 .font(.title2.weight(.bold))
                 .foregroundStyle(Desk.text)
-            Text("Finished projects, logs and unsigned IPA files from the Mac appear here. The app copies them one way from a private drop folder, so the agent can never edit or delete your existing files. This is the folder named Shared in the Files app, under On My iPhone, Developer OS.")
+            Text("Finished projects, logs and IPA files from the Mac appear here. On the Mac desktop, save a file in the folder Henge in your home folder. The Mac helper mounts the app's drop folder there. Developer OS copies each new file one way into this folder, so the Mac and the agent can never edit or delete files already here. This is the folder named Shared in the Files app, under On My iPhone, Developer OS.\nFor an IPA: tap Install with pairing file on the IPA row. The app reads the app name, installs the IPA on this iPhone with your saved pairing file, and speaks each step. It does not need the agent.")
                 .font(.body)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -102,7 +111,7 @@ private struct FileBrowserView: View {
             Text("No files yet")
                 .font(.title3.weight(.bold))
                 .foregroundStyle(Desk.text)
-            Text("When the agent saves a project or builds an unsigned IPA, it will show here.")
+            Text("When the agent saves a project, builds an IPA, or you copy a file into the folder Henge on the Mac desktop, it will show here.")
                 .font(.body)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -338,29 +347,96 @@ private struct FileBrowserView: View {
     // MARK: File rows
 
     @ViewBuilder private func row(_ item: ProjectItem) -> some View {
-        HStack(spacing: 12) {
-            if item.isDirectory {
-                NavigationLink {
-                    FileBrowserView(folder: item.url, title: item.name, isRoot: false)
-                } label: {
-                    rowLabel(item, chevron: true)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                if item.isDirectory {
+                    NavigationLink {
+                        FileBrowserView(folder: item.url, title: item.name, isRoot: false)
+                    } label: {
+                        rowLabel(item, chevron: true)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    rowLabel(item, chevron: false)
+                    Spacer(minLength: 0)
+                    ShareLink(item: item.url) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(Desk.accentLight)
+                            .frame(width: 48, height: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Share \(item.name)")
                 }
-                .buttonStyle(.plain)
-            } else {
-                rowLabel(item, chevron: false)
-                Spacer(minLength: 0)
-                ShareLink(item: item.url) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(Desk.accentLight)
-                        .frame(width: 48, height: 48)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Share \(item.name)")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            if !item.isDirectory && item.name.lowercased().hasSuffix(".ipa") {
+                Button(installingName == item.name ? "Installing\u{2026}" : "Install with pairing file") { installSharedIPA(item) }
+                    .buttonStyle(VibeButtonStyle(compact: true))
+                    .disabled(installingName != nil)
+                    .padding(.leading, 56)
+                    .padding(.bottom, 10)
+                    .accessibilityLabel("Install \(item.name) with pairing file")
+                    .accessibilityHint("Reads the app inside the IPA, opens the pairing session, and installs it on this iPhone. LocalDevVPN must be connected. No agent is used.")
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
+    }
+
+    /// Installs an IPA from the shared folder with the saved pairing file (2.6.0). No agent
+    /// turn and no chat message: the result is spoken and shown under the file list.
+    private func installSharedIPA(_ item: ProjectItem) {
+        guard installingName == nil else { return }
+        let decision = VibeInstallPolicy.decide(
+            ipaExists: FileManager.default.fileExists(atPath: item.url.path),
+            pairing: VibePairingFileStore.material
+        )
+        let material: VibePairingMaterial
+        switch decision {
+        case .pair(let saved):
+            material = saved
+        case .noPairing:
+            installNote = "No pairing file is saved. Import one in Settings, JIT, or from Red Store, then try again."
+            UIAccessibility.post(notification: .announcement, argument: installNote)
+            return
+        case .missingSignedIPA:
+            installNote = "The IPA file is missing. Copy it to the Shared folder again."
+            UIAccessibility.post(notification: .announcement, argument: installNote)
+            return
+        }
+        let info: VibeIPAInfo
+        do {
+            info = try VibeIPAInfo.read(from: item.url)
+        } catch {
+            installNote = "The IPA could not be read. \(error.localizedDescription)"
+            UIAccessibility.post(notification: .announcement, argument: installNote)
+            return
+        }
+        installingName = item.name
+        let startLine = "Installing \(info.name). Opening the pairing session."
+        installNote = startLine
+        UIAccessibility.post(notification: .announcement, argument: startLine)
+        Task { @MainActor in
+            defer { installingName = nil }
+            do {
+                try await VibePairingInstall.shared.install(
+                    ipa: item.url,
+                    bundleID: info.bundleID,
+                    pairing: material,
+                    onStage: { stage in
+                        let line = "\(stage.spoken)."
+                        installNote = line
+                        UIAccessibility.post(notification: .announcement, argument: line)
+                    }
+                )
+                installNote = "App installed. \(info.name) is on the Home Screen of this iPhone."
+            } catch let error as VibePairingInstallError {
+                installNote = error.plainMessage
+            } catch {
+                installNote = "The pairing session could not finish. \(error.localizedDescription)"
+            }
+            UIAccessibility.post(notification: .announcement, argument: installNote)
+        }
     }
 
     private func rowLabel(_ item: ProjectItem, chevron: Bool) -> some View {
