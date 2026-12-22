@@ -197,7 +197,7 @@ final class Installer: NSObject, ObservableObject {
             do {
                 try await d.run()
                 try? FileManager.default.removeItem(at: dest)
-                try? FileManager.default.moveItem(at: part, to: dest)
+                try FileManager.default.moveItem(at: part, to: dest)
                 return dest
             } catch {
                 if Task.isCancelled || attempt == 20 { throw error }
