@@ -57,8 +57,8 @@ struct HengeApp: App {
 }
 
 struct RootView: View {
-    // HomeView is not shown; its old cases are left out here.
-    enum Tab: Hashable { case mac, projects, settings }
+    // HomeView is not shown, but it still asks for this case, so keep it.
+    enum Tab: Hashable { case mac, projects, settings, install }
 
     @ObservedObject private var jit = JITCoordinator.shared
     @ObservedObject private var vibe = VibeSession.shared
