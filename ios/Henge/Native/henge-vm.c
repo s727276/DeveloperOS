@@ -44,6 +44,81 @@ static int identity_has_mac;
 
 static int account_compat;
 
+/* A command line for the next boot only (VibeProvision.swift: single-user account
+   setup on a fresh install). Taken once in boot_or_resume and cleared there, so a
+   later boot or resume never inherits it. */
+static char boot_args_next[1024];
+static int boot_args_next_ready;
+
+void henge_vm_set_boot_args(const char *args) {
+    boot_args_next[0] = 0;
+    boot_args_next_ready = 0;
+    if (!args || !*args || strlen(args) >= sizeof boot_args_next) return;
+    snprintf(boot_args_next, sizeof boot_args_next, "%s", args);
+    boot_args_next_ready = 1;
+}
+
+/* What the guest wrote to its serial port (the PL011 at VMAPPLE_UART), kept in a ring
+   for VibeProvision.swift. Never printed: the single-user session can echo a password.
+   Fed from the UART's output callback on the guest's vCPU thread; the ring is under
+   serial_lock. */
+#define SERIAL_RING (128 * 1024)
+static pthread_mutex_t serial_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned char serial_ring[SERIAL_RING];
+static size_t serial_start, serial_len;
+
+static void serial_output(void *opaque, uint8_t c) {
+    (void)opaque;
+    pthread_mutex_lock(&serial_lock);
+    if (serial_len == SERIAL_RING) { /* full: drop the oldest half */
+        serial_start = (serial_start + SERIAL_RING / 2) % SERIAL_RING;
+        serial_len -= SERIAL_RING / 2;
+    }
+    serial_ring[(serial_start + serial_len) % SERIAL_RING] = c;
+    serial_len++;
+    pthread_mutex_unlock(&serial_lock);
+}
+
+void henge_vm_serial_clear(void) {
+    pthread_mutex_lock(&serial_lock);
+    serial_start = serial_len = 0;
+    pthread_mutex_unlock(&serial_lock);
+}
+
+int henge_vm_serial_read(char *out, int cap) {
+    if (!out || cap <= 0) return 0;
+    int n = 0;
+    pthread_mutex_lock(&serial_lock);
+    while (n < cap && serial_len > 0) {
+        out[n++] = (char)serial_ring[serial_start];
+        serial_start = (serial_start + 1) % SERIAL_RING;
+        serial_len--;
+    }
+    pthread_mutex_unlock(&serial_lock);
+    return n;
+}
+
+/* Type into the guest's serial port: what the single-user shell reads as its keyboard.
+   The UART's receive FIFO is small, so a byte the guest has not taken yet is retried
+   briefly instead of being dropped. Returns len, or -1 if the Mac is not running. */
+int henge_vm_serial_write(const char *data, int len) {
+    if (!data || len <= 0) return 0;
+    if (!lock_running()) return -1;
+    HvPl011 *u = hv_vm_board()->uart;
+    if (!u) { pthread_rwlock_unlock(&api_lock); return -1; }
+    int result = len;
+    for (int i = 0; i < len; i++) {
+        int tries = 0;
+        while (!hv_pl011_receive(u, (uint8_t)data[i])) {
+            if (state != 1 || ++tries > 4000) { result = -1; break; }
+            usleep(500);
+        }
+        if (result < 0) break;
+    }
+    pthread_rwlock_unlock(&api_lock);
+    return result;
+}
+
 void henge_vm_set_account_compat(int on) {
     account_compat = on ? 1 : 0;
     if (account_compat) fprintf(stderr, "henge: Apple Account compatibility is on for the next boot\n");
@@ -228,8 +303,14 @@ static int boot_or_resume(const char *rom, const char *disk, const char *aux, ui
         snprintf(err, errlen, "Henge has no JIT region. Turn on JIT first.");
         return failed_start();
     }
+    char boot_args[1024];
+    int use_boot_args = boot_args_next_ready && boot_args_next[0];
+    if (use_boot_args) snprintf(boot_args, sizeof boot_args, "%s", boot_args_next);
+    boot_args_next[0] = 0; /* one boot only, whether or not the start below succeeds */
+    boot_args_next_ready = 0;
     HvVmConfig c = {.rom = rom, .disk = disk, .aux = aux, .ecid = ecid, .seed = seed, .ram_mb = ram_mb, .ncpus = cpus, .log = 1,
                     .account_compat = account_compat,
+                    .boot_args = use_boot_args ? boot_args : NULL,
                     .soc_name = identity_soc[0] ? identity_soc : NULL,
                     .product_name = identity_name[0] ? identity_name : NULL,
                     .model_id = identity_model[0] ? identity_model : NULL,
@@ -241,6 +322,12 @@ static int boot_or_resume(const char *rom, const char *disk, const char *aux, ui
     fprintf(stderr, "henge: booting with %d CPUs, %llu MB RAM, a %zu MB JIT region\n", cpus, (unsigned long long)ram_mb,
             jit->size >> 20);
     if (hv_vm_create(&c, err, errlen) != 0) return failed_start();
+    /* The serial port's bytes go to our ring instead of stdout (henge_vm_serial_read). */
+    henge_vm_serial_clear();
+    if (hv_vm_board()->uart) {
+        hv_vm_board()->uart->output = serial_output;
+        hv_vm_board()->uart->output_opaque = NULL;
+    }
     if (resume) {
         int restored = hv_snapshot_restore(resume, ident, err, errlen);
         /* Used once: from here the Mac runs on and its disk moves past what the file holds. */
