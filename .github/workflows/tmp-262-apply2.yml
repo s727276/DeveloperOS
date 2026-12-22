@@ -1,0 +1,34 @@
+name: tmp-262-apply2
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/tmp-262-apply2.yml'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Apply the 2.6.2 patch
+        run: |
+          python3 - <<'PY'
+          import pathlib, base64, gzip
+          broken = pathlib.Path('.github/workflows/tmp-262-patch.yml').read_text(encoding='utf-8')
+          b64 = broken.split("echo '", 1)[1].split("' | base64", 1)[0]
+          miss = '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'
+          src = gzip.decompress(base64.b64decode(b64 + miss)).decode('utf-8')
+          exec(compile(src, 'patch262.py', 'exec'), {'__name__': '__main__'})
+          PY
+      - name: Commit and push
+        run: |
+          git config user.name "Andrew"
+          git config user.email "s727276@users.noreply.github.com"
+          git add -A
+          git rm --quiet .github/workflows/tmp-262-patch.yml .github/workflows/tmp-262-fix.yml .github/workflows/tmp-262-apply2.yml
+          git commit -m "Version 2.6.2: Set up the Mac account and skip Setup Assistant from Settings"
+          git push
