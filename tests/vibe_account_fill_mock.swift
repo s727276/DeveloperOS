@@ -131,5 +131,28 @@ check(stopLine(macOff) == "The Mac is not running.", "Mac not running says so pl
 let noRead = VibeAccountFillPolicy.action(step: 0, snapshot: nil, account: account, macRunning: true)
 check(stopLine(noRead) == "I cannot read the Mac screen now. Nothing typed.", "unreadable screen says so plainly")
 
+// 8. Setup Assistant screen reader fallback (no helper).
+let screenForm = VibeAccountFillPolicy.screenSnapshot(kind: "account", fieldLabels: ["Full Name", "Account Name", "Password", "Verify"], step: 0)
+check(typed(VibeAccountFillPolicy.action(step: 0, snapshot: screenForm, account: account, macRunning: true))?.field == .fullName, "screen reader fallback types the name field at step one")
+let screenAccount = VibeAccountFillPolicy.screenSnapshot(kind: "account", fieldLabels: ["Full Name", "Account Name", "Password", "Verify"], step: 1)
+check(typed(VibeAccountFillPolicy.action(step: 1, snapshot: screenAccount, account: account, macRunning: true))?.field == .accountName, "screen reader fallback types the account name at step two")
+let screenPassword = VibeAccountFillPolicy.screenSnapshot(kind: "account", fieldLabels: ["Full Name", "Account Name", "Password", "Verify"], step: 2)
+check(typed(VibeAccountFillPolicy.action(step: 2, snapshot: screenPassword, account: account, macRunning: true))?.field == .password, "screen reader fallback types the password in the secure field at step three")
+let screenConfirm = VibeAccountFillPolicy.screenSnapshot(kind: "account", fieldLabels: ["Full Name", "Account Name", "Password", "Verify"], step: 3)
+check(typed(VibeAccountFillPolicy.action(step: 3, snapshot: screenConfirm, account: account, macRunning: true))?.field == .confirmPassword, "screen reader fallback types the confirm password at step four")
+let screenNoConfirm = VibeAccountFillPolicy.screenSnapshot(kind: "account", fieldLabels: ["Full Name", "Account Name", "Password"], step: 2)
+if let t = typed(VibeAccountFillPolicy.action(step: 2, snapshot: screenNoConfirm, account: account, macRunning: true)) {
+    check(t.field == .password && t.line == "Password filled. Mac account filled.", "screen reader fallback without confirm ends after the password")
+} else {
+    check(false, "screen reader fallback without confirm must type the password")
+}
+let screenOther = VibeAccountFillPolicy.screenSnapshot(kind: "language", fieldLabels: [], step: 0)
+let screenOtherAction = VibeAccountFillPolicy.action(step: 0, snapshot: screenOther, account: account, macRunning: true)
+check(stopLine(screenOtherAction) == "The Mac screen does not show the account fields. Nothing typed.", "other setup screen types nothing")
+let screenMissing = VibeAccountFillPolicy.screenSnapshot(kind: "account", fieldLabels: ["Full Name", "Password", "Verify"], step: 1)
+let screenMissingAction = VibeAccountFillPolicy.action(step: 1, snapshot: screenMissing, account: account, macRunning: true)
+check(stopLine(screenMissingAction)?.contains("Waiting for the account name field") == true, "missing account name field waits at step two")
+check(typed(screenMissingAction) == nil, "missing account name field must not type")
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILURE(S)")
 exit(failures == 0 ? 0 : 1)

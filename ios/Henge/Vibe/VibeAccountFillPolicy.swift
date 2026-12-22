@@ -94,6 +94,7 @@ enum VibeAccountFillPolicy {
     static let incompleteAccountLine = "The saved Mac account is not complete. Open Settings, Mac account, and save your full name, account name and password first."
     static let macNotRunningLine = "The Mac is not running."
     static let cannotReadLine = "I cannot read the Mac screen now. Nothing typed."
+    static let noFieldsLine = "The Mac screen does not show the account fields. Nothing typed."
     static let completeLine = "Mac account filled."
 
     /// Lowercased label with punctuation removed, the same cleaning the 2.2.0 focus check uses.
@@ -160,6 +161,32 @@ enum VibeAccountFillPolicy {
         }
     }
 
+    /// Builds a focus snapshot from the Setup Assistant screen reader (no Mac helper). The
+    /// reader gives the field labels, not the focus. So a field counts as focused only when
+    /// the account screen shows its label and it is the field for the current step. Any
+    /// other screen or no readable field gives a snapshot that types nothing.
+    static func screenSnapshot(kind: String, fieldLabels: [String], step: Int) -> VibeAccountFocusSnapshot {
+        guard kind == "account" else { return VibeAccountFocusSnapshot(app: "Setup Assistant") }
+        var controls: [VibeAccountFocusControl] = []
+        for label in fieldLabels {
+            let key = clean(label)
+            if isConfirmLabel(key) || key.contains("password") {
+                controls.append(VibeAccountFocusControl(role: "secure text field", label: label))
+            } else {
+                controls.append(VibeAccountFocusControl(role: "text field", label: label))
+            }
+        }
+        var snapshot = VibeAccountFocusSnapshot(app: "Setup Assistant", controls: controls)
+        let fields = sequence(confirmExists: snapshot.hasConfirmPasswordField)
+        let index = (step >= 0 && step < fields.count) ? step : 0
+        let expected = fields[index]
+        if let match = controls.first(where: { field(role: $0.role, label: $0.label) == expected }) {
+            snapshot.focusedRole = match.role
+            snapshot.focusedLabel = match.label
+        }
+        return snapshot
+    }
+
     /// Decides what one press does. Nothing is typed unless Setup Assistant is in front and the
     /// focused control is the next account field with the right role (plain or secure).
     static func action(step: Int, snapshot: VibeAccountFocusSnapshot?, account: VibeSavedAccount, macRunning: Bool) -> VibeAccountFillAction {
@@ -167,6 +194,7 @@ enum VibeAccountFillPolicy {
         guard macRunning else { return .stop(macNotRunningLine) }
         guard let snapshot else { return .stop(cannotReadLine) }
         guard isSetupAssistant(snapshot.app) else { return .stop(notFrontmostLine) }
+        if snapshot.focusedRole.isEmpty && snapshot.controls.isEmpty { return .stop(noFieldsLine) }
         let fields = sequence(confirmExists: snapshot.hasConfirmPasswordField)
         let index = (step >= 0 && step < fields.count) ? step : 0
         let expected = fields[index]

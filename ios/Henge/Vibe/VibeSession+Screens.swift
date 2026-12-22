@@ -609,8 +609,10 @@ extension VibeSession {
 
     /// Reads the Mac accessibility tree for the Settings Mac account fill button. It is read only:
     /// the existing `ax` job runs under its own id, so no agent turn starts and no chat message is added.
+    /// Returns nil when the Mac is not running or the helper is not ready; the fill then reads the
+    /// screen with the Setup Assistant screen reader instead.
     func readSetupAssistantFocus() async -> VibeScreen.AXAnswer? {
-        guard vmState == 1, agentReady else { return nil }
+        guard vmState == 1 else { return nil }
         return await requestAXTree()
     }
 

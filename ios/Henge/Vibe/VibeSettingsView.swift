@@ -494,7 +494,7 @@ struct VibeSettingsView: View {
 
     private var setupAccountSection: some View {
         Section {
-            Text("The account for the Mac that Developer OS installs. These details stay in this iPhone's keychain. The password is never shown in logs, replies, errors or the agent chat, and the agent does not take part in the automatic account setup.\nAt the first start of a new Mac, Developer OS creates this account and writes the macOS setup-done marker, so macOS opens at the desktop as this user. Setup Assistant is skipped. Language is English and region is United States unless you change them below. Apple ID sign-in, Siri, analytics, location, FileVault and Screen Time are skipped. If the Mac disk is already set up, nothing is changed. If setup does not finish, macOS shows Setup Assistant, and Fill Mac account in Setup Assistant still fills it from this button with no agent.")
+            Text("The account for the Mac that Developer OS installs. These details stay in this iPhone's keychain. The password is never shown in logs, replies, errors or the agent chat, and the agent does not take part in the automatic account setup.\nAt the first start of a new Mac, Developer OS creates this account and writes the macOS setup-done marker, so macOS opens at the desktop as this user. Setup Assistant is skipped. Language is English and region is United States unless you change them below. Apple ID sign-in, Siri, analytics, location, FileVault and Screen Time are skipped. If the Mac disk is already set up, nothing is changed. If setup does not finish, macOS shows Setup Assistant, and Fill Mac account in Setup Assistant still fills it from this button with no agent. The fill works before the Mac helper is ready: it reads the Mac screen with the Setup Assistant screen reader and types with the Mac keyboard.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -557,7 +557,7 @@ struct VibeSettingsView: View {
                 .buttonStyle(VibeButtonStyle(compact: true))
                 .listRowBackground(Color.clear)
                 .accessibilityLabel("Fill Mac account in Setup Assistant")
-                .accessibilityHint("Types your saved full name, account name and password into the Setup Assistant account screen on the Mac. Setup Assistant must be in front and each field must have focus. No agent is used and nothing is added to the chat.")
+                .accessibilityHint("Types your saved full name, account name and password into the Setup Assistant account screen on the Mac. It works before the Mac helper is ready: when the helper is off, the app reads the Mac screen with the Setup Assistant screen reader and types with the Mac keyboard only when the account screen shows the next field. No agent is used and nothing is added to the chat.")
             if let setupAccountNote {
                 Text(setupAccountNote)
                     .font(.footnote)
@@ -892,7 +892,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "2.6.0")
+            LabeledContent("Version", value: "2.6.1")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
@@ -902,6 +902,10 @@ struct VibeSettingsView: View {
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Version 2.5.0 gives the agent a brain on the iPhone: an uncensored Qwen2.5-Coder abliterated model that runs locally with llama.cpp. Settings, Local model shows the model name and size, not downloaded or ready, and has buttons to download the 7B model (the default, about 4.7 GB) or the stronger 14B model (about 9 GB) from Hugging Face, to import a GGUF file from Files, to delete the model to free space, to choose Metal GPU or CPU only, to turn on storage-heavy mode, and to run a short test that says the model answered. Download progress is shown and spoken. The model is loaded with memory mapping so unused parts stay on storage. Agent turns go to this local model only: there is no cloud model, no API key and no internet request for an agent turn. The agent stays idle until Andrew speaks, then gets the Mac screen state and chooses each action itself from free-form words, even while the Mac is still early in Setup Assistant. It clicks controls by name, asks which one when several match, types into named fields only after focus is checked, keeps what it saw on the Mac screen in its memory, and fills passwords and Apple ID only from the keychain. The password never appears in a reply, status line or log and is never typed into a plain field.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Version 2.6.1 fixes Fill Mac account in Setup Assistant on a Mac that stops at Setup Assistant with no Mac helper. The fill no longer waits for the helper. It reads the Mac screen with the same Setup Assistant screen reader the screen chat and web remote use, and it types with the Mac keyboard. It types only when the screen shows the account screen and the field for the current step: name, account name, then password and confirm password when it is shown. The password is never shown in a reply, status line or log. The pre-first-start account setup still runs for a Mac installed with a saved Mac account, and a skipped or failed run now shows its plain reason in the chat status.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)

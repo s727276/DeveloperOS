@@ -4,6 +4,34 @@ Henge collects the fixes from the community forks of [Leviidev/Henge](https://gi
 into one build, with a few additions, aimed above all at iPad (tested hardware: iPad Pro M4).
 Every change keeps its original author in the git history.
 
+## Developer OS 2.6.1 (24)
+
+- **Fill Mac account in Setup Assistant works without the Mac helper.** On a Mac that stops at Setup
+  Assistant there is no user, so the helper that runs inside macOS is not installed and
+  `session.agentReady` is false. `VibeAccountFill.run` no longer requires `agentReady` (it still
+  requires `vmState == 1`, and the Mac not busy). When the helper is ready it keeps the read-only
+  `ax` focus path. When the helper is not ready it reads the Mac screen with the existing Setup
+  Assistant reader (`MacPreview.capture` plus `VibeSetup.readScreen`, the same reader the screen
+  chat and web remote use) and types with `Keys.typeSlowly` and `Keys.press(Keys.tab)`, the VM
+  keyboard that needs no helper. `VibeSession.readSetupAssistantFocus()` no longer checks
+  `agentReady` itself (`requestAXTree` still does).
+- **Same safety checks without the helper.** `VibeAccountFillPolicy.screenSnapshot` turns the read
+  screen into a snapshot. It accepts only the Setup Assistant account screen: the name field, then
+  the account name, then the password in a secure field, then the confirm password when the screen
+  shows that field. It types nothing when the screen is another setup step, has no readable account
+  fields, or does not show the field for the current step ("Waiting for the ... field. Nothing
+  typed." or "The Mac screen does not show the account fields. Nothing typed."). The password never
+  appears in a status line, log or chat message.
+- **Pre-first-start account setup kept and reported.** `Installer.start` still sets
+  `VirtualMac.vibeSetupPending = true` for a fresh Mac installed while a Mac account is saved, and
+  `VibeSession.runHiddenMac` still runs `VibeProvision.run` before the first normal start. A
+  skipped or failed run posts its plain reason in the chat status; the Setup Assistant fill is now
+  a working fallback when the Mac reaches Setup Assistant.
+- **Version** 2.6.1, build 24 in `ios/Henge/Info.plist`; `tools/build_local.sh`,
+  `docs/build-on-your-mac.md` and the README name 2.6.1, so the IPA is
+  `DeveloperOS-2.6.1-unsigned.ipa`. `--xcode-only` still works. Nothing was built on a Mac here:
+  the Swift changes still need a typecheck and an IPA build on Andrew's Mac.
+
 ## Developer OS 2.6.0 (23)
 
 - **Skip Setup Assistant on a newly installed Mac.** Settings, Mac account keeps the saved
