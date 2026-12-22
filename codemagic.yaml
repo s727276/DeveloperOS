@@ -25,14 +25,91 @@ workflows:
           source: true
       cancel_previous_builds: true
     scripts:
+      - name: Make the tools ready (CMake, Rust, cargo)
+        script: |
+          set -eu
+
+          fail() {
+            echo "$1"
+            exit 1
+          }
+
+          # Homebrew may be in /opt/homebrew/bin or /usr/local/bin, which a non-login shell may not have on PATH.
+          if ! command -v brew >/dev/null 2>&1; then
+            for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+              if [ -x "$candidate" ]; then
+                eval "$("$candidate" shellenv)"
+                break
+              fi
+            done
+          fi
+
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+
+          # CMake: Homebrew when it is installed, otherwise the official prebuilt CMake package.
+          if command -v cmake >/dev/null 2>&1; then
+            echo "CMake: found."
+          elif command -v brew >/dev/null 2>&1; then
+            echo "Installing CMake with Homebrew."
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install cmake || fail "CMake could not be installed with Homebrew. The cloud build stopped."
+          else
+            echo "Installing CMake without Homebrew (official CMake package)."
+            case "$(uname -s)" in
+              Darwin) cmake_asset="cmake-3.31.6-macos-universal.tar.gz" ;;
+              Linux) cmake_asset="cmake-3.31.6-linux-x86_64.tar.gz" ;;
+              *) fail "CMake is missing and this system is not supported for the install. The cloud build stopped." ;;
+            esac
+            cmake_dir="$HOME/.local/opt/cmake"
+            rm -rf "$cmake_dir"
+            mkdir -p "$cmake_dir" "$HOME/.local/bin" || fail "The CMake folder could not be made. The cloud build stopped."
+            curl -fL --retry 3 -sS "https://github.com/Kitware/CMake/releases/download/v3.31.6/$cmake_asset" -o "$HOME/.local/opt/cmake.tar.gz" || fail "The CMake package could not be downloaded. The cloud build stopped."
+            tar -xzf "$HOME/.local/opt/cmake.tar.gz" -C "$cmake_dir" --strip-components 1 || fail "The CMake package could not be unpacked. The cloud build stopped."
+            rm -f "$HOME/.local/opt/cmake.tar.gz"
+            cmake_bin="$(find "$cmake_dir" -type f -path '*/bin/cmake' | head -n 1)"
+            [ -n "$cmake_bin" ] || fail "The CMake package did not contain cmake. The cloud build stopped."
+            [ -x "$cmake_bin" ] || fail "The CMake program in the package cannot run. The cloud build stopped."
+            ln -sf "$cmake_bin" "$HOME/.local/bin/cmake"
+            for tool in ctest cpack; do
+              if [ -x "$(dirname "$cmake_bin")/$tool" ]; then
+                ln -sf "$(dirname "$cmake_bin")/$tool" "$HOME/.local/bin/$tool"
+              fi
+            done
+          fi
+          command -v cmake >/dev/null 2>&1 || fail "CMake is still missing after the install. The cloud build stopped."
+          echo "CMake ready: $(cmake --version | head -n 1)."
+
+          # Rust: rustup when cargo is missing, then the iPhone target for the Husk pairing library.
+          if command -v cargo >/dev/null 2>&1; then
+            echo "Rust and cargo: found."
+          else
+            echo "Installing Rust and cargo with rustup."
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable || fail "Rust and cargo could not be installed with rustup. The cloud build stopped."
+          fi
+          if [ -f "$HOME/.cargo/env" ]; then
+            . "$HOME/.cargo/env"
+          fi
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+          command -v cargo >/dev/null 2>&1 || fail "cargo is still missing after the install. The cloud build stopped."
+          command -v rustup >/dev/null 2>&1 || fail "rustup is still missing after the install. The cloud build stopped."
+          echo "cargo ready: $(cargo --version)."
+          if rustup target list --installed 2>/dev/null | grep -qx "aarch64-apple-ios"; then
+            echo "Rust target for iPhone (aarch64-apple-ios): found."
+          else
+            echo "Adding the Rust target for iPhone (aarch64-apple-ios)."
+            rustup target add aarch64-apple-ios || fail "The Rust target aarch64-apple-ios could not be added. The cloud build stopped."
+          fi
+          echo "Rust target for iPhone: ready."
+
+          # Put cargo and the installed tools on PATH for the next step.
+          if [ -n "${CM_ENV:-}" ]; then
+            echo "PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH" >> "$CM_ENV"
+          fi
       - name: Build the unsigned IPA
         script: |
-          set -e
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-          fi
-          export PATH="$HOME/.cargo/bin:$PATH"
-          rustup target add aarch64-apple-ios
+          set -eu
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+          command -v cmake >/dev/null 2>&1 || { echo "CMake is missing. The cloud build stopped."; exit 1; }
+          command -v cargo >/dev/null 2>&1 || { echo "cargo is missing. The cloud build stopped."; exit 1; }
           bash tools/build_local.sh
     artifacts:
       - $HOME/Desktop/DeveloperOS*.ipa
