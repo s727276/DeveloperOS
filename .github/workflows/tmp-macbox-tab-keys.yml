@@ -14,8 +14,9 @@ jobs:
         with:
           fetch-depth: 0
       - name: Apply patch
-        env:
-          PATCH_B64: |
+        run: |
+          set -euo pipefail
+          base64 -d > /tmp/mbkeys.patch.xz <<'PATCH_B64'
           /Td6WFoAAATm1rRGAgAhARwAAAAQz1jM4GoqGjhdABboBAwi8hlieYZrVV1AFxJ5CVYJW9iv2UhDr2MQlsLi4vaDdYdonPzRDOsx
           /TgwlGTf0SDvQ47yvI+XqODU1EtqXofduUFANl9yGA2CTuufY6Ly03s48dYKk5WrHLRZbYhx+nLKmz+q0866y1o9Ce3dZzi+pmUY
           7aIiWBSmkGBJO4UUpkxQCB4lol+iSfVRCPxToHcN9xK2DtNBw0z8TPYyf2d7HomCC3jPaXLwh9c3Oq+F+RcQnIIm3Z88w9AwJyl/
@@ -107,9 +108,7 @@ jobs:
           2zgk2fhiU0OXdOIt0bpfKdV9NOMWHumOp7UWy9TxJx/winfDBrfTb2HHEohqYJ4Lag4UKGenfotpUeLR4KQkV/KRScqQooUeMtLQ
           OuKAopGYAycoD95iAlyBHsqZ7L+ywNG9REvfdSJWAFAbNxCIGxRU2JmbrSO8/pOXFXvxUJLUAe5uSuhAaB/nzsp6nVwAYh8ktYtk
           /s8AAdQ0q9QBAAumqhexxGf7AgAAAAAEWVo=
-        run: |
-          set -euo pipefail
-          printf '%s' "$PATCH_B64" | base64 -d > /tmp/mbkeys.patch.xz
+          PATCH_B64
           echo "3831efd9628702751d1b1a66f033eb83ed259fe73502014df6cbd61bbf0ed099  /tmp/mbkeys.patch.xz" | sha256sum -c -
           xz -dc /tmp/mbkeys.patch.xz > /tmp/mbkeys.patch
           git apply --check /tmp/mbkeys.patch
