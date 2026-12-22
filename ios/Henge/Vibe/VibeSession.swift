@@ -210,17 +210,32 @@ final class VibeSession: ObservableObject {
         // 2.6.0: a Mac installed with a saved account gets that account and .AppleSetupDone
         // before its first normal start, so Setup Assistant is skipped. No agent turn is used
         // and nothing is added to the agent's chat history; only short spoken status lines.
-        if mac.vibeSetupPending == true {
-            bootNote = "Setting up the Mac account before the first start. This can take several minutes."
-            add(.agent, .status, "Setting up your Mac account before the first start. This can take several minutes.")
+        // 2.6.2: a complete saved account at Start time is enough, even when the Mac was
+        // installed by an older version or before the account was saved. The result is saved
+        // in vibeSetupChecked so a failed run does not repeat on every Start; the Settings
+        // button Set up the Mac account and skip Setup Assistant can run it again at any time.
+        let needsAccountSetup = mac.vibeSetupPending == true ||
+            (mac.vibeSetupChecked != true && VibeSettings.hasSetupAccount)
+        if needsAccountSetup {
+            bootNote = "Setting up the Mac account before the Mac starts. This can take several minutes."
+            add(.agent, .status, "Setting up your Mac account before the Mac starts. This can take several minutes.")
             let outcome = await VibeProvision.run(mac: mac) { [weak self] line in
                 self?.bootNote = line
+                self?.add(.agent, .status, line)
             }
-            if Task.isCancelled || !wantsRunning { return } // the pending flag stays: retry on the next start
-            if outcome != .cancelled {
-                mac.vibeSetupPending = false
-                Machines.shared.update(mac)
+            if Task.isCancelled || !wantsRunning { return } // the flags stay: retry on the next start
+            if case .cancelled = outcome {
+                wantsRunning = false
+                return
             }
+            mac.vibeSetupPending = false
+            if case .skipped = outcome {
+                // No complete saved account: leave the Mac unchecked, so a later Start with a
+                // saved account still runs the setup.
+            } else {
+                mac.vibeSetupChecked = true
+            }
+            Machines.shared.update(mac)
             switch outcome {
             case .created:
                 bootNote = "Mac account ready. Starting the Mac at the desktop."
@@ -230,10 +245,9 @@ final class VibeSession: ObservableObject {
             case .skipped(let line):
                 add(.agent, .status, line)
             case .failed(let reason):
-                add(.agent, .status, "Mac account setup did not finish. macOS will show Setup Assistant. Use Fill Mac account in Settings. \(reason)")
+                add(.agent, .status, "Mac account setup did not finish. macOS will show Setup Assistant. Use Set up the Mac account and skip Setup Assistant or Fill Mac account in Setup Assistant in Settings. \(reason)")
             case .cancelled:
-                wantsRunning = false
-                return
+                break
             }
         }
         let ram = GuestMemory.prepare(mac)
@@ -759,6 +773,83 @@ final class VibeSession: ObservableObject {
             add(.agent, .status, "Stopping the Mac.")
         }
         finishBusy()
+    }
+
+    /// 2.6.2: Settings, Mac account, **Set up the Mac account and skip Setup Assistant**.
+    /// Runs the same single-user account setup as the first Start (VibeProvision.swift) on the
+    /// newest Mac, even when that Mac is already installed and sitting at Setup Assistant.
+    /// It stops the running Mac first, posts each step in the chat and starts the Mac normally
+    /// at the end, so a created account opens at the desktop. No agent turn is used, and the
+    /// password never appears in a chat message, a status line or a log.
+    func setUpMacAccountAndRestart() async -> String {
+        guard !VibeProvision.isRunning else { return "The Mac account setup is already running." }
+        let account = VibeSavedAccount(fullName: VibeSettings.setupFullName,
+                                       accountName: VibeSettings.setupAccountName,
+                                       password: VibeSettings.setupPassword)
+        if let problem = VibeAccountFillPolicy.accountProblem(account) { return problem }
+        guard var mac = Machines.shared.all.max(by: { ($0.lastUsed ?? $0.added) < ($1.lastUsed ?? $1.added) }) else {
+            return "There is no Mac yet. Install macOS first, then try again."
+        }
+        let before = henge_vm_state()
+        let wasRunning = before == 1 || before == 4
+        stopMac()
+        bootTask?.cancel()
+        bootTask = nil
+        for _ in 0..<150 {
+            let state = henge_vm_state()
+            if state == 0 || state == 2 { break }
+            if state == 1 || state == 4 {
+                stopMac()
+                bootTask?.cancel()
+                bootTask = nil
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard henge_vm_state() == 0 || henge_vm_state() == 2 else {
+            startMac()
+            return "The Mac did not stop, so the account setup did not start. Wait a moment, then try again."
+        }
+        // Let the cancelled boot task finish its cleanup before the setup takes over.
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        var steps: [String] = []
+        if wasRunning { steps.append("Stopped the Mac.") }
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        let outcome = await VibeProvision.run(mac: mac) { [weak self] line in
+            guard let self else { return }
+            self.bootNote = line
+            steps.append(line)
+            self.add(.agent, .status, line)
+        }
+        if case .cancelled = outcome {
+            startMac()
+            return "The Mac account setup was cancelled. The Mac is starting normally."
+        }
+        mac.vibeSetupPending = false
+        if case .skipped = outcome {
+            // No complete saved account: leave the Mac unchecked.
+        } else {
+            mac.vibeSetupChecked = true
+        }
+        mac.lastUsed = Date()
+        Machines.shared.update(mac)
+        let done = steps.joined(separator: " ")
+        let result: String
+        switch outcome {
+        case .created:
+            result = (done.isEmpty ? "" : done + " ") + "Mac account ready. The Mac restarts at the desktop as \(account.accountName), with no Setup Assistant."
+        case .alreadySetUp:
+            result = "This Mac is already set up, so the setup-done flag was not changed. The Mac is starting normally."
+        case .skipped(let line):
+            result = line
+        case .failed(let reason):
+            result = (done.isEmpty ? "" : done + " ") + "Setup stopped: \(reason) The Mac is starting normally. Use Fill Mac account in Setup Assistant if the flag cannot be written."
+        case .cancelled:
+            result = "The Mac account setup was cancelled. The Mac is starting normally."
+        }
+        add(.agent, .status, result)
+        startMac()
+        return result
     }
 
     func wakeAgent() {

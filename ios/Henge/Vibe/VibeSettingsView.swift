@@ -494,7 +494,7 @@ struct VibeSettingsView: View {
 
     private var setupAccountSection: some View {
         Section {
-            Text("The account for the Mac that Developer OS installs. These details stay in this iPhone's keychain. The password is never shown in logs, replies, errors or the agent chat, and the agent does not take part in the automatic account setup.\nAt the first start of a new Mac, Developer OS creates this account and writes the macOS setup-done marker, so macOS opens at the desktop as this user. Setup Assistant is skipped. Language is English and region is United States unless you change them below. Apple ID sign-in, Siri, analytics, location, FileVault and Screen Time are skipped. If the Mac disk is already set up, nothing is changed. If setup does not finish, macOS shows Setup Assistant, and Fill Mac account in Setup Assistant still fills it from this button with no agent. The fill works before the Mac helper is ready: it reads the Mac screen with the Setup Assistant screen reader and types with the Mac keyboard.")
+            Text("The account for the Mac that Developer OS installs. These details stay in this iPhone's keychain. The password is never shown in logs, replies, errors or the agent chat, and the agent does not take part in the automatic account setup.\nThe button Set up the Mac account and skip Setup Assistant stops the Mac if it is running, boots its disk once in single-user mode, creates this account, sets the password and automatic sign-in, writes the language and region, and writes the macOS setup-done flag (.AppleSetupDone), so the Mac restarts at the desktop as this user. Setup Assistant is skipped, and nothing is typed into Setup Assistant. It works on a new Mac at its first Start and on an already installed Mac sitting at Setup Assistant. Each step is reported in the chat and in the button's spoken result. A new Mac with a saved account also gets this setup at its first Start. Language is English and region is United States unless you change them below. Apple ID sign-in, Siri, analytics, location, FileVault and Screen Time are skipped. If the Mac disk is already set up, nothing is changed. If setup does not finish, macOS shows Setup Assistant, and Fill Mac account in Setup Assistant still fills it from this button with no agent. The fill works before the Mac helper is ready: it reads the Mac screen with the Setup Assistant screen reader and types with the Mac keyboard.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -553,6 +553,11 @@ struct VibeSettingsView: View {
                     .accessibilityLabel("Remove saved Mac account")
                     .accessibilityHint("Deletes the saved full name, account name and password from the keychain.")
             }
+            Button("Set up the Mac account and skip Setup Assistant") { setUpMacAccountNow() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .listRowBackground(Color.clear)
+                .accessibilityLabel("Set up the Mac account and skip Setup Assistant")
+                .accessibilityHint("Stops the Mac if it is running, creates your saved Mac account, writes the setup-done flag, and restarts the Mac at the desktop. It works on an installed Mac sitting at Setup Assistant. Nothing is typed into Setup Assistant, and the password stays in the keychain and inside macOS.")
             Button("Fill Mac account in Setup Assistant") { fillSetupAccount() }
                 .buttonStyle(VibeButtonStyle(compact: true))
                 .listRowBackground(Color.clear)
@@ -638,6 +643,16 @@ struct VibeSettingsView: View {
     private func fillSetupAccount() {
         Task { @MainActor in
             let line = await VibeAccountFill.run(session: session)
+            setupAccountNote = line
+            UIAccessibility.post(notification: .announcement, argument: line)
+        }
+    }
+
+    /// Runs the single-user account setup from Settings and restarts the Mac normally (2.6.2).
+    /// The returned line is short, never holds the password and is spoken by VoiceOver.
+    private func setUpMacAccountNow() {
+        Task { @MainActor in
+            let line = await session.setUpMacAccountAndRestart()
             setupAccountNote = line
             UIAccessibility.post(notification: .announcement, argument: line)
         }
@@ -892,7 +907,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "2.6.1")
+            LabeledContent("Version", value: "2.6.2")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
@@ -902,6 +917,10 @@ struct VibeSettingsView: View {
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Version 2.5.0 gives the agent a brain on the iPhone: an uncensored Qwen2.5-Coder abliterated model that runs locally with llama.cpp. Settings, Local model shows the model name and size, not downloaded or ready, and has buttons to download the 7B model (the default, about 4.7 GB) or the stronger 14B model (about 9 GB) from Hugging Face, to import a GGUF file from Files, to delete the model to free space, to choose Metal GPU or CPU only, to turn on storage-heavy mode, and to run a short test that says the model answered. Download progress is shown and spoken. The model is loaded with memory mapping so unused parts stay on storage. Agent turns go to this local model only: there is no cloud model, no API key and no internet request for an agent turn. The agent stays idle until Andrew speaks, then gets the Mac screen state and chooses each action itself from free-form words, even while the Mac is still early in Setup Assistant. It clicks controls by name, asks which one when several match, types into named fields only after focus is checked, keeps what it saw on the Mac screen in its memory, and fills passwords and Apple ID only from the keychain. The password never appears in a reply, status line or log and is never typed into a plain field.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Version 2.6.2 makes the single-user account setup the main way past Setup Assistant, with no typing into Setup Assistant. In Settings, Mac account, the new button Set up the Mac account and skip Setup Assistant stops the Mac if it is running, boots its disk once in single-user mode with the boot arguments -s -v serial=11, unlocks and mounts the Data volume, starts opendirectoryd, creates the saved account with its full name and account name, sets the saved password, writes the auto-login password file, sets language and region, and writes the .AppleSetupDone flag. It then restarts the Mac normally at the desktop. It works on a new Mac at its first start and on an already installed Mac sitting at Setup Assistant. Each step is reported in the chat and in the button's spoken result, with a plain reason when a step fails. The password stays in the keychain and inside macOS, and is never typed into Setup Assistant or written in a chat message, status line or log. The existing Fill Mac account in Setup Assistant button is kept unchanged as the fallback.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)

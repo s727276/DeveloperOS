@@ -1,4 +1,4 @@
-# Build Developer OS 2.6.1 on your own Mac
+# Build Developer OS 2.6.2 on your own Mac
 
 You can make the unsigned IPA on your Mac with one command. You do not need GitHub or a cloud build.
 
@@ -34,10 +34,10 @@ That is all. Once Xcode and Homebrew are on the Mac, you do not need to do anyth
 When it works, the last line says:
 
 ```
-IPA ready: /Users/<your-name>/Desktop/DeveloperOS-2.6.1-unsigned.ipa
+IPA ready: /Users/<your-name>/Desktop/DeveloperOS-2.6.2-unsigned.ipa
 ```
 
-The file `DeveloperOS-2.6.1-unsigned.ipa` is on your Desktop. Install it with your sideloader as before.
+The file `DeveloperOS-2.6.2-unsigned.ipa` is on your Desktop. Install it with your sideloader as before.
 
 When it fails, the script says `Build failed.`, prints the last error lines, and shows the path to the full log.
 

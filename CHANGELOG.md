@@ -4,6 +4,17 @@ Henge collects the fixes from the community forks of [Leviidev/Henge](https://gi
 into one build, with a few additions, aimed above all at iPad (tested hardware: iPad Pro M4).
 Every change keeps its original author in the git history.
 
+## Developer OS 2.6.2 (25)
+
+### Set up the Mac account and skip Setup Assistant
+
+- **New Settings button: Set up the Mac account and skip Setup Assistant** (Settings, Mac account). It stops the Mac if it is running, boots its disk once in single-user mode with `-s -v serial=11` (the same `VibeProvision` setup as the first Start), unlocks and mounts the Data volume, starts opendirectoryd, creates the saved user with the saved full name and account name, sets the saved password, writes the auto-login password file, sets language and region, and writes `/private/var/db/.AppleSetupDone`. It then restarts the Mac normally at the desktop. Nothing is typed into Setup Assistant; the password stays in the keychain and inside macOS, and is never written in a chat message, a status line or a log.
+- **Works on an installed Mac at Setup Assistant.** The single-user boot runs on a disk that is already installed, not only before the first start. The button stops a running or paused Mac first, and the setup changes nothing when `.AppleSetupDone` already exists or a user with UID 501 or higher exists.
+- **Why the setup missed before.** 2.6.0/2.6.1 ran `VibeProvision` only when `VirtualMac.vibeSetupPending` was true. `Installer.start` set that flag only for a fresh install done while a complete account was already saved, and `runHiddenMac` cleared it after one run. A Mac installed before 2.6.0, or installed before the account was saved, never ran it; after one failed or skipped run Start never tried again; and there was no way to run the setup on a Mac already at Setup Assistant. Now Start runs the setup when `vibeSetupPending == true` or when `vibeSetupChecked != true` and a complete account is saved. `vibeSetupChecked` records that a run finished, so a failed run does not repeat on every Start; a `.skipped` run (no saved account) leaves it unset.
+- **Each step is reported** in the chat and in the button's spoken result: stopping the Mac, starting the setup, waiting for the single-user prompt, creating the account, writing the setup-done flag (.AppleSetupDone), and restarting the Mac. A failed step gives a plain reason and points to Fill Mac account in Setup Assistant as the fallback.
+- **Fill Mac account in Setup Assistant is unchanged** and stays as a separate button.
+- Version 2.6.2, build 25. `tools/build_local.sh` makes `DeveloperOS-2.6.2-unsigned.ipa` on the Desktop. `codemagic.yaml` is unchanged.
+
 ## Developer OS 2.6.1 (24)
 
 - **Fill Mac account in Setup Assistant works without the Mac helper.** On a Mac that stops at Setup

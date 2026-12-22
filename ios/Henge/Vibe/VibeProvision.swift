@@ -1,9 +1,10 @@
 import Foundation
 import UIKit
 
-/// Creates the saved Mac account on a freshly installed macOS before its first normal
-/// start (2.6.0), so the Mac boots straight to the desktop as that person and Setup
-/// Assistant never shows.
+/// Creates the saved Mac account on an installed macOS in single-user mode (2.6.0), so the
+/// Mac boots straight to the desktop as that person and Setup Assistant never shows. It runs
+/// before the first normal start (VibeSession.runHiddenMac) and on request from Settings, Mac
+/// account, on an already installed Mac sitting at Setup Assistant (2.6.2).
 ///
 /// Why single-user mode: the app cannot write the installed APFS volume from the phone
 /// (Henge has no APFS driver, and the Data volume is encrypted with keys the Secure
@@ -32,10 +33,18 @@ enum VibeProvision {
     }
 
     static let bootArguments = "-s -v serial=11"
+    /// True while one account setup boot is running, so a second press does nothing at once.
+    private(set) static var isRunning = false
 
-    /// Runs the one-time account setup boot for a Mac whose `vibeSetupPending` is true.
-    /// `progress` receives short spoken lines for the boot status row.
+    /// Runs one account setup boot for a Mac whose disk still needs the saved account.
+    /// Stops the Mac first when it is running (for example at Setup Assistant).
+    /// `progress` receives short spoken lines for the status row and the chat.
     static func run(mac: VirtualMac, progress: @escaping @MainActor (String) -> Void) async -> Outcome {
+        guard !isRunning else {
+            return .failed("The Mac account setup is already running.")
+        }
+        isRunning = true
+        defer { isRunning = false }
         guard VibeSettings.hasSetupAccount else {
             return .skipped("No Mac account is saved, so the Mac starts with Setup Assistant.")
         }
@@ -52,7 +61,21 @@ enum VibeProvision {
             return .failed("The saved Mac password has a line break, which macOS does not accept here. Change it in Settings, Mac account.")
         }
 
-        progress("Setting up the Mac account before the first start. This can take several minutes.")
+        // 2.6.2: the Settings button can run this on a Mac that is already running (sitting at
+        // Setup Assistant). Stop it first so the single-user boot can start.
+        let stateNow = henge_vm_state()
+        if stateNow == 1 || stateNow == 3 || stateNow == 4 {
+            progress("Stopping the Mac.")
+            await stopMachine()
+            await waitUntilStopped(timeout: 30)
+            if henge_vm_state() != 0 && henge_vm_state() != 2 {
+                await stopMachine()
+                await waitUntilStopped(timeout: 15)
+            }
+            henge_vm_serial_clear()
+        }
+
+        progress("Starting the single-user account setup.")
         HengeLog.log("vibe", "account setup: single-user boot for \(mac.name)")
         let ram = GuestMemory.prepare(mac)
         guard ram >= 2048 else {
@@ -110,7 +133,6 @@ enum VibeProvision {
         }
 
         // Directory services, so dscl and dseditgroup work in single-user mode.
-        progress("Creating the Mac account.")
         let directory = "launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.opendirectoryd.plist; sleep 3; launchctl list | grep -q opendirectoryd"
         guard let started = await shell.run(directory, timeout: 120), started == 0 else {
             return await fail("The Mac user database did not start. Nothing was changed.")
@@ -127,7 +149,7 @@ enum VibeProvision {
         }
 
         // The account itself: UID 501, staff group 20, zsh, admin.
-        progress("Saving the Mac account and its settings.")
+        progress("Creating the Mac account.")
         let name = quote(fullName)
         let create = "/usr/bin/dscl . -create /Users/\(account)" +
             " && /usr/bin/dscl . -create /Users/\(account) UniqueID 501" +
@@ -211,11 +233,12 @@ enum VibeProvision {
 
         // The marker that tells macOS setup is done. Written last, so a failure before it
         // leaves Setup Assistant as the fallback.
+        progress("Writing the setup-done flag.")
         let done = "/usr/bin/touch /private/var/db/.AppleSetupDone && /bin/chmod 644 /private/var/db/.AppleSetupDone && /usr/sbin/chown root:wheel /private/var/db/.AppleSetupDone"
         guard let marked = await shell.run(done, timeout: 60), marked == 0 else {
-            return await fail("The macOS first-start marker could not be written. macOS will show Setup Assistant instead.")
+            return await fail("The setup-done flag (.AppleSetupDone) could not be written. macOS will show Setup Assistant instead.")
         }
-        progress("The Mac account is ready. Restarting the Mac.")
+        progress("Restarting the Mac.")
         HengeLog.log("vibe", "account setup: account created, restarting the Mac")
         await shell.send("sync; reboot\r")
         await waitUntilStopped(timeout: 150)
