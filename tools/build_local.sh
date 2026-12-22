@@ -11,6 +11,21 @@
 # Nothing is signed and no password, key, or Apple ID value is used or printed.
 set -uo pipefail
 
+# Rust is often installed in ~/.cargo/bin, which a new Terminal window may not have in PATH.
+# Add it here so the Husk pairing library build can find cargo.
+if [ -d "$HOME/.cargo/bin" ]; then
+    case ":$PATH:" in
+        *":$HOME/.cargo/bin:"*) ;;
+        *) export PATH="$HOME/.cargo/bin:$PATH" ;;
+    esac
+fi
+if ! command -v cargo >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1; then
+    CARGO_BIN="$(rustup which cargo 2>/dev/null || true)"
+    if [ -n "$CARGO_BIN" ] && [ -x "$CARGO_BIN" ]; then
+        export PATH="$(dirname "$CARGO_BIN"):$PATH"
+    fi
+fi
+
 XCODE_ONLY=false
 for arg in "$@"; do
     case "$arg" in
@@ -126,6 +141,9 @@ done
 step "Checking the Rust target for iPhone (aarch64-apple-ios)."
 if ! command -v rustup >/dev/null 2>&1; then
     stop_missing "Rust (rustup) is missing. Install Rust from https://rustup.rs, then run this command again."
+fi
+if ! command -v cargo >/dev/null 2>&1; then
+    stop_missing "Rust (cargo) is missing. Install Rust from https://rustup.rs, open a new Terminal window, then run this command again. If Rust is installed, add ~/.cargo/bin to your PATH."
 fi
 
 # MARK: Prepare the build folder.
