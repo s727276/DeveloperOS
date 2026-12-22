@@ -67,6 +67,17 @@ static int ntracked_adt;
 static uint8_t *grow_root;
 static uint64_t grow_span, grow_room;
 static double property_scan_at; /* find_by_property's throttle, reset for each new machine */
+/* One-boot boot-args override (hv_dt_fixup_set_boot_args): iBoot copies the NVRAM
+   boot-args into boot_args->CommandLine (offset 108, 1024 bytes) and XNU reads them
+   from there (PE_boot_args). Rewritten every poll while iBoot and the kernel start,
+   the same way the identity is, so a fresh install can take one single-user boot
+   without touching the NVRAM. One shot: a later start does not inherit it. */
+static char boot_args_next[1024];
+static int boot_args_next_ready;
+static char boot_args_want[1024];
+static int boot_args_active, boot_args_logged;
+static uint64_t boot_args_off;
+static double boot_args_scan_at;
 
 static double now(void) {
     struct timespec ts;
@@ -504,6 +515,52 @@ void hv_dt_fixup_set_identity(const HvPlatformId *id) {
     id_ready = 1;
 }
 
+void hv_dt_fixup_set_boot_args(const char *args) {
+    boot_args_next_ready = 0;
+    boot_args_next[0] = 0;
+    if (!args || !*args) return;
+    if (strlen(args) >= sizeof boot_args_want) return;
+    snprintf(boot_args_next, sizeof boot_args_next, "%s", args);
+    boot_args_next_ready = 1;
+}
+
+/* Put the one-boot command line into boot_args->CommandLine, the 1024-byte slot at
+   offset 108 (after deviceTreeP at +96 and deviceTreeLength at +104). boot_args sits
+   low in RAM, 16 KB aligned; once found its address is kept. Returns 1 if it wrote. */
+static int patch_boot_args(void) {
+    if (!boot_args_active || !ram) return 0;
+    if (!boot_args_off) {
+        double t = now();
+        if (t - boot_args_scan_at < 0.02) return 0;
+        boot_args_scan_at = t;
+        uint64_t limit = ram_size < (1ull << 30) ? ram_size : (1ull << 30);
+        for (uint64_t off = 0; off + 0x1000 <= limit; off += 0x4000) {
+            const uint64_t *q = (const uint64_t *)(ram + off);
+            const uint16_t *h = (const uint16_t *)(ram + off);
+            if (h[0] < 2 || h[0] > 3 || h[1] < 1 || h[1] > 3) continue; /* revision, version */
+            if (q[1] >> 40 != 0xfffffe || q[2] < ram_base || q[2] >= ram_base + ram_size || q[3] == 0 || q[3] > ram_size)
+                continue;
+            if (memchr(ram + off + 108, 0, 1024) == NULL) continue; /* a C string slot */
+            boot_args_off = off;
+            break;
+        }
+        if (!boot_args_off) return 0;
+    }
+    if (boot_args_off + 108 + 1024 > ram_size) return 0;
+    uint8_t *cmd = ram + boot_args_off + 108;
+    size_t n = strlen(boot_args_want) + 1;
+    if (n > 1024) return 0;
+    if (memcmp(cmd, boot_args_want, n) == 0 && cmd[n] == 0) return 0;
+    memset(cmd, 0, 1024);
+    memcpy(cmd, boot_args_want, n);
+    if (!boot_args_logged) {
+        boot_args_logged = 1;
+        fprintf(stderr, "hengevm: boot_args at RAM +%llx: command line set to \"%s\"\n",
+                (unsigned long long)boot_args_off, boot_args_want);
+    }
+    return 1;
+}
+
 int hv_dt_fixup_start(uint8_t *r, uint64_t size, uint64_t base, const char *product_name, const char *model_id) {
     hv_dt_fixup_join(); /* never re-point ram under a thread that still reads the old one */
     ram = r;
@@ -543,11 +600,23 @@ int hv_dt_fixup_start(uint8_t *r, uint64_t size, uint64_t base, const char *prod
             fprintf(stderr, "hengevm: device tree: \"%s\" is longer than the model slot; leaving it\n", model_id);
         else snprintf(want_model, sizeof want_model, "%s", model_id);
     }
-    active = want_name[0] || want_model[0] || have_identity;
+    boot_args_active = 0;
+    boot_args_want[0] = 0;
+    boot_args_off = 0;
+    boot_args_logged = 0;
+    boot_args_scan_at = -1e9; /* the first poll scans at once */
+    if (boot_args_next_ready) {
+        snprintf(boot_args_want, sizeof boot_args_want, "%s", boot_args_next);
+        boot_args_next[0] = 0;
+        boot_args_next_ready = 0;
+        boot_args_active = boot_args_want[0] != 0;
+    }
+    active = want_name[0] || want_model[0] || have_identity || boot_args_active;
     if (active) {
         started = now();
         fprintf(stderr, "hengevm: device tree: watching for the guest's tree (name \"%s\", model \"%s\")\n",
                 want_name[0] ? want_name : "-", want_model[0] ? want_model : "-");
+        if (boot_args_active) fprintf(stderr, "hengevm: boot_args: command line override for this boot: \"%s\"\n", boot_args_want);
     }
     return active;
 }
@@ -977,11 +1046,14 @@ static void scan_pass(void) {
 void hv_dt_fixup_poll(void) {
     if (!atomic_load(&active)) return;
     double t = now();
-    if (t - started > GIVE_UP) {
+    /* A pending command line keeps the watch alive past GIVE_UP until boot_args is found. */
+    if (t - started > GIVE_UP && !(boot_args_active && !boot_args_off)) {
         fprintf(stderr, "hengevm: device tree: giving up after %.0f s (%d rewritten)\n", GIVE_UP, total_changed);
         active = 0;
         return;
     }
+    /* The one-boot command line, re-applied every poll if iBoot puts its own back. */
+    patch_boot_args();
     /* The final tree, once boot_args has named it: re-patch at once, no throttle. */
     if (have_final) {
         int n = patch_final();
