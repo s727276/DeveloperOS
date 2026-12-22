@@ -17,8 +17,8 @@
 
 #include "henge-ios-jit.h"
 #include "henge-vm.h"
-#include "../../../tl/dmg/tl_dmg.h"
-#include "../../../tl/loader/tl_loader.h"
+#include "../../../../tl/dmg/tl_dmg.h"
+#include "../../../../tl/loader/tl_loader.h"
 
 HengeDualMapping *henge_ios_jit_get_mapping(void);
 extern _Atomic int henge_tl_ran; /* henge-vm.c: no Mac starts once this is set */
