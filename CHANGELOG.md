@@ -4,6 +4,45 @@ Henge collects the fixes from the community forks of [Leviidev/Henge](https://gi
 into one build, with a few additions, aimed above all at iPad (tested hardware: iPad Pro M4).
 Every change keeps its original author in the git history.
 
+## Developer OS 2.6.0 (23)
+
+- **Skip Setup Assistant on a newly installed Mac.** Settings, Mac account keeps the saved
+  full name, account name and password (keychain only) and adds Language (default English)
+  and Region (default United States). `Installer` marks a fresh Mac installed while an
+  account is saved (`VirtualMac.vibeSetupPending`). On its first Start, `VibeProvision.swift`
+  boots the disk once in single-user mode, drives the root shell on the serial port, creates
+  the account (UID 501, admin), sets the password, writes `/etc/kcpassword` and
+  `autoLoginUser` for automatic sign-in, sets language and region, turns off the extra
+  setup choices, writes `/private/var/db/.AppleSetupDone`, and restarts the Mac. If the disk
+  is already set up (.AppleSetupDone or a user with UID 501 or higher) nothing is changed.
+  On failure the VM is stopped and Setup Assistant remains, with Fill Mac account kept as
+  the fallback. No agent turn is used and the password never appears in a log, reply, error
+  or chat.
+- **Engine support.** `host/dt_fixup.c` has `hv_dt_fixup_set_boot_args`: a one-boot command
+  line written into `boot_args->CommandLine` (offset 108, 1024 bytes) while iBoot runs and
+  re-applied every poll if iBoot writes its own; it is not stored in NVRAM and a later boot
+  does not inherit it. `HvVmConfig.boot_args`, `henge_vm_set_boot_args`,
+  `henge_vm_serial_read/write/clear` expose it to the app. The PL011 output is captured in a
+  128 KB ring instead of stdout; input is fed with `hv_pl011_receive`. `-s -v serial=11`
+  gives the single-user root shell on the serial port (the recipe used by the community
+  vmapple images). Why single-user instead of an offline disk write: Henge has no APFS
+  driver and the fresh Data volume is protected by the Secure Enclave keystore, so only
+  macOS itself can write `.AppleSetupDone` and the user database.
+- **The Mac helper keeps the saved language and region.** `tools/vibe-agent.m` reads
+  `/Users/Shared/.henge-language` (written by VibeProvision) instead of always forcing
+  English (United States).
+- **Shared folder IPA install.** The Projects tab now has **Install with pairing file** on
+  IPA rows in `Documents/Shared` (the folder the Mac helper already feeds one way from
+  `~/Henge`). `VibeIPAInfo.swift` reads `Payload/*.app/Info.plist` from the IPA zip (stored or
+  deflated), and `VibePairingInstall` installs it with the saved pairing file. Settings and
+  Projects explain how the shared folder works, in plain VoiceOver text.
+- **Version** 2.6.0, build 23 in `ios/Henge/Info.plist`; `tools/build_local.sh`,
+  `docs/build-on-your-mac.md` and the README carry the 2.6.0 names. `--xcode-only` still
+  works and no GitHub Actions build was started.
+- **Not yet proven on a real Mac:** the Setup Assistant skip, automatic desktop sign-in and
+  the serial single-user session. The host C test `tests/test_dt_fixup.c` covers the
+  boot-args rewrite on Linux.
+
 ## Unreleased
 
 ### The screen is a Magic Trackpad 2
