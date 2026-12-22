@@ -1,0 +1,39 @@
+# Builds the unsigned Developer OS IPA on Codemagic (no Mac needed, nothing is signed).
+# Same steps as tools/build_local.sh, which is the same order as the GitHub workflow.
+# The finished file is an artifact: DeveloperOS-<version>-unsigned.ipa
+# Your sideloader (Red Store, SideStore, AltStore) re-signs it with your own Apple ID.
+workflows:
+  developer-os-ios:
+    name: Build Developer OS IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+      vars:
+        DEVELOPEROS_BUILD_DIR: $HOME/DeveloperOS-build
+    cache:
+      cache_paths:
+        - $HOME/DeveloperOS-build/Husk/third_party/build
+        - $HOME/DeveloperOS-build/Husk/build
+        - $HOME/DeveloperOS-build/llama.cpp/build-apple
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+      cancel_previous_builds: true
+    scripts:
+      - name: Build the unsigned IPA
+        script: |
+          set -e
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup target add aarch64-apple-ios
+          bash tools/build_local.sh
+    artifacts:
+      - $HOME/Desktop/DeveloperOS*.ipa
+      - $HOME/DeveloperOS-build/build.log
