@@ -21,41 +21,41 @@ jobs:
           echo "c62520e251992d4663712505acd3b3cde5c71b5fbf35889207cdfd0a911f59a7  /tmp/mb.patch.xz" | sha256sum -c -
           xz -dc /tmp/mb.patch.xz > /tmp/mb.patch
           python3 - <<'PYEOF'
-import pathlib, shutil
-root = pathlib.Path('.')
-pairs = [(root / 'ios/Henge', root / 'MacBox/ios/MacBox'), (root / 'ios/HengeJITHelper', root / 'MacBox/ios/MacBoxJITHelper')]
-for s, d in pairs:
-    if d.exists():
-        shutil.rmtree(d)
-    shutil.copytree(s, d)
-for s, d in pairs:
-    for p in d.rglob('*'):
-        if not p.is_file() or p.suffix.lower() in ('.png', '.icon', '.jpg', '.jpeg'):
-            continue
-        try:
-            text = p.read_text()
-        except UnicodeDecodeError:
-            continue
-        new = text.replace('DeveloperOSJITHelper', 'MacBoxJITHelper').replace('Developer OS', 'MacBox').replace('DeveloperOS', 'MacBox').replace('developeros', 'macbox')
-        if new != text:
-            p.write_text(new)
-deleted = ['MacBox/ios/MacBox/Vibe/VibeLocalModel.swift', 'MacBox/ios/MacBox/Vibe/VibeModels.swift', 'MacBox/ios/MacBox/Vibe/VibeLocalAgent.swift', 'MacBox/ios/MacBox/Vibe/VibeLocalModelCatalog.swift', 'MacBox/ios/MacBox/Vibe/VibeRedStore.swift', 'MacBox/ios/MacBox/Vibe/VibeOTAInstall.swift', 'MacBox/ios/MacBox/Vibe/VibeLocalBrain.swift', 'MacBox/ios/MacBox/Vibe/VibeLocalModelRunner.swift', 'MacBox/ios/MacBox/Vibe/VibeBuildLoop.swift', 'MacBox/ios/MacBox/Vibe/ChatView.swift', 'MacBox/ios/MacBox/Vibe/VibeBuildStatusView.swift', 'MacBox/ios/MacBox/Vibe/VibeSession+LocalAgent.swift', 'MacBox/ios/MacBox/Native/VibeLlama.h', 'MacBox/ios/MacBox/Native/VibeLlama.c']
-for rel in deleted:
-    q = root / rel
-    if q.exists():
-        q.unlink()
-shutil.copyfile(root / 'LICENSE', root / 'MacBox/LICENSE')
-readme = root / 'README.md'
-t = readme.read_text()
-anchor = '## What is in version 2.6.2'
-assert anchor in t
-if '## MacBox' not in t:
-    readme.write_text(t.replace(anchor, "## MacBox\n\nMacBox is a second app in this repository: an accessible virtual machine environment that runs macOS for blind users who can't afford a Mac. A fork of Henge (Leviidev), with the emulator and no AI. It lives in its own top-level folder, `MacBox/`, with its own Xcode project, bundle id `com.andrew.macbox`, version 1.0.0 build 1, and no chat, no agent and no local model.\n\nBuild it on a Mac with:\n\n```\ncd ~/DeveloperOS\ngit pull\nbash ~/DeveloperOS/tools/build_macbox.sh\n```\n\nThe IPA is written to `~/Desktop/MacBox-1.0.0-unsigned.ipa`. See [MacBox/README.md](MacBox/README.md) and [docs/macbox.md](docs/macbox.md). Developer OS below is unchanged.\n\n" + anchor, 1))
-ch = root / 'CHANGELOG.md'
-t = ch.read_text()
-if '## MacBox 1.0.0 (1)' not in t:
-    ch.write_text("## MacBox 1.0.0 (1)\n\n- **MacBox added as a second app.** MacBox is an accessible virtual machine environment that runs macOS for blind users who can't afford a Mac. It is a fork of Henge (Leviidev), with the emulator and no AI. It lives in `MacBox/` with its own Xcode project, scheme, bundle id `com.andrew.macbox` (JIT helper `com.andrew.macbox.JITHelper`), version 1.0.0 build 1, README and GPL-2.0-or-later license.\n- **AI removed from MacBox.** No chat screen, no agent, no local model manager or downloads, no llama.cpp or llama framework, no agent tools or AI settings. The Mac tab replaces the chat: status card, live Mac view, Start, Wake, Stop, Install, JIT, Mac keys, Mac trackpad and the Mac VoiceOver switch.\n- **Build MacBox.** `bash ~/DeveloperOS/tools/build_macbox.sh` makes `~/Desktop/MacBox-1.0.0-unsigned.ipa`. See `MacBox/README.md` and `docs/macbox.md`.\n- **Developer OS is unchanged.** Version stays 2.6.2, build 25. `codemagic.yaml` is unchanged.\n\n" + t)
-PYEOF
+          import pathlib, shutil
+          root = pathlib.Path('.')
+          pairs = [(root / 'ios/Henge', root / 'MacBox/ios/MacBox'), (root / 'ios/HengeJITHelper', root / 'MacBox/ios/MacBoxJITHelper')]
+          for s, d in pairs:
+              if d.exists():
+                  shutil.rmtree(d)
+              shutil.copytree(s, d)
+          for s, d in pairs:
+              for p in d.rglob('*'):
+                  if not p.is_file() or p.suffix.lower() in ('.png', '.icon', '.jpg', '.jpeg'):
+                      continue
+                  try:
+                      text = p.read_text()
+                  except UnicodeDecodeError:
+                      continue
+                  new = text.replace('DeveloperOSJITHelper', 'MacBoxJITHelper').replace('Developer OS', 'MacBox').replace('DeveloperOS', 'MacBox').replace('developeros', 'macbox')
+                  if new != text:
+                      p.write_text(new)
+          deleted = ['MacBox/ios/MacBox/Vibe/VibeLocalModel.swift', 'MacBox/ios/MacBox/Vibe/VibeModels.swift', 'MacBox/ios/MacBox/Vibe/VibeLocalAgent.swift', 'MacBox/ios/MacBox/Vibe/VibeLocalModelCatalog.swift', 'MacBox/ios/MacBox/Vibe/VibeRedStore.swift', 'MacBox/ios/MacBox/Vibe/VibeOTAInstall.swift', 'MacBox/ios/MacBox/Vibe/VibeLocalBrain.swift', 'MacBox/ios/MacBox/Vibe/VibeLocalModelRunner.swift', 'MacBox/ios/MacBox/Vibe/VibeBuildLoop.swift', 'MacBox/ios/MacBox/Vibe/ChatView.swift', 'MacBox/ios/MacBox/Vibe/VibeBuildStatusView.swift', 'MacBox/ios/MacBox/Vibe/VibeSession+LocalAgent.swift', 'MacBox/ios/MacBox/Native/VibeLlama.h', 'MacBox/ios/MacBox/Native/VibeLlama.c']
+          for rel in deleted:
+              q = root / rel
+              if q.exists():
+                  q.unlink()
+          shutil.copyfile(root / 'LICENSE', root / 'MacBox/LICENSE')
+          readme = root / 'README.md'
+          t = readme.read_text()
+          anchor = '## What is in version 2.6.2'
+          assert anchor in t
+          if '## MacBox' not in t:
+              readme.write_text(t.replace(anchor, "## MacBox\n\nMacBox is a second app in this repository: an accessible virtual machine environment that runs macOS for blind users who can't afford a Mac. A fork of Henge (Leviidev), with the emulator and no AI. It lives in its own top-level folder, `MacBox/`, with its own Xcode project, bundle id `com.andrew.macbox`, version 1.0.0 build 1, and no chat, no agent and no local model.\n\nBuild it on a Mac with:\n\n```\ncd ~/DeveloperOS\ngit pull\nbash ~/DeveloperOS/tools/build_macbox.sh\n```\n\nThe IPA is written to `~/Desktop/MacBox-1.0.0-unsigned.ipa`. See [MacBox/README.md](MacBox/README.md) and [docs/macbox.md](docs/macbox.md). Developer OS below is unchanged.\n\n" + anchor, 1))
+          ch = root / 'CHANGELOG.md'
+          t = ch.read_text()
+          if '## MacBox 1.0.0 (1)' not in t:
+              ch.write_text("## MacBox 1.0.0 (1)\n\n- **MacBox added as a second app.** MacBox is an accessible virtual machine environment that runs macOS for blind users who can't afford a Mac. It is a fork of Henge (Leviidev), with the emulator and no AI. It lives in `MacBox/` with its own Xcode project, scheme, bundle id `com.andrew.macbox` (JIT helper `com.andrew.macbox.JITHelper`), version 1.0.0 build 1, README and GPL-2.0-or-later license.\n- **AI removed from MacBox.** No chat screen, no agent, no local model manager or downloads, no llama.cpp or llama framework, no agent tools or AI settings. The Mac tab replaces the chat: status card, live Mac view, Start, Wake, Stop, Install, JIT, Mac keys, Mac trackpad and the Mac VoiceOver switch.\n- **Build MacBox.** `bash ~/DeveloperOS/tools/build_macbox.sh` makes `~/Desktop/MacBox-1.0.0-unsigned.ipa`. See `MacBox/README.md` and `docs/macbox.md`.\n- **Developer OS is unchanged.** Version stays 2.6.2, build 25. `codemagic.yaml` is unchanged.\n\n" + t)
+          PYEOF
           git apply --whitespace=nowarn /tmp/mb.patch
           chmod +x tools/build_macbox.sh MacBox/ios/scripts/package_ipa.sh
           rm -rf .github/tmp-mb .github/workflows/tmp-macbox-apply.yml
