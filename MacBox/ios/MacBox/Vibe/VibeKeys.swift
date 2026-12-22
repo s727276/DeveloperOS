@@ -126,6 +126,9 @@ final class MacKeyboardState: ObservableObject {
     @Published var macMode = true
     /// One-shot modifiers: a tap arms one, the next key or shortcut sends with it, then it clears.
     @Published var armed: Set<UInt16> = []
+    /// Latched modifiers on the Mac tab: a tap holds one down in the Mac until the next key is
+    /// sent or it is tapped again. They stay down for Mac screen trackpad gestures.
+    @Published var held: Set<UInt16> = []
     /// The Mac VoiceOver key: holds Control and Option together while on.
     @Published var voiceOverKeyDown = false
     @Published var moreShortcuts = false
@@ -171,22 +174,54 @@ final class MacKeyboardState: ObservableObject {
         }
     }
 
+    // MARK: Latched (held) modifiers on the Mac tab
+
+    private func joinedNames(_ set: Set<UInt16>) -> String {
+        VibeMacKey.ordered(set).map(VibeMacKey.modifierName).joined(separator: " and ")
+    }
+
+    /// A tap latches the modifier: the key goes down in the Mac and stays down while the user
+    /// touches the Mac screen trackpad or taps another key. A second tap releases it. A key
+    /// press releases it too, like sticky keys. The held state lives here, not in a view, so it
+    /// survives VoiceOver focus moving away from the button.
+    func toggleHeld(_ code: UInt16) {
+        guard running() else { return }
+        let name = VibeMacKey.modifierName(code)
+        if held.contains(code) {
+            held.remove(code)
+            if !(voiceOverKeyDown && (code == Keys.control || code == Keys.option)) {
+                henge_vm_key(code, 0)
+            }
+            let rest = held.isEmpty ? "No modifiers are held." : "\(joinedNames(held)) still held."
+            announce("\(name) released. \(rest)")
+        } else {
+            henge_vm_key(code, 1)
+            held.insert(code)
+            announce("\(joinedNames(held)) held down. Use the Mac screen trackpad or tap a key. Tap again to release.")
+        }
+    }
+
     // MARK: Sending keys
 
-    /// Sends one key, with its own modifiers plus any armed ones, then clears the armed ones.
+    /// Sends one key, with its own modifiers plus any armed or held ones, then clears the armed
+    /// and held ones. Held modifiers are already down in the Mac, so they are not pressed again.
     func send(key: UInt16, modifiers: [UInt16] = [], keyLabel: String, useArmed: Bool = true, announce spoken: Bool = true) {
         guard running() else { return }
+        let heldNow = held
         var set = Set(modifiers)
         if useArmed { set.formUnion(armed) }
+        set.formUnion(heldNow)
         let mods = VibeMacKey.ordered(set)
-        for m in mods { henge_vm_key(m, 1) }
+        for m in mods where !heldNow.contains(m) { henge_vm_key(m, 1) }
         henge_vm_key(key, 1)
         henge_vm_key(key, 0)
         for m in mods.reversed() { henge_vm_key(m, 0) }
         if useArmed { armed.removeAll() }
+        if !heldNow.isEmpty { held.removeAll() }
         if spoken {
             let full = (mods.map(VibeMacKey.modifierName) + [keyLabel]).joined(separator: " ")
-            announce("Sent \(full) to the Mac.")
+            let released = heldNow.isEmpty ? "" : " \(joinedNames(heldNow)) released."
+            announce("Sent \(full) to the Mac.\(released)")
         }
     }
 
@@ -202,13 +237,17 @@ final class MacKeyboardState: ObservableObject {
     /// needs no text and no modifier. Says "Sent Return to the Mac." when nothing is armed.
     func sendReturn(extraModifiers: [UInt16] = [], useArmed: Bool = true, announce spoken: Bool = true) {
         guard running() else { return }
+        let heldNow = held
         var set = Set(extraModifiers)
         if useArmed { set.formUnion(armed) }
+        set.formUnion(heldNow)
         let mods = VibeMacKey.ordered(set)
         if useArmed { armed.removeAll() }
+        if !heldNow.isEmpty { held.removeAll() }
         let full = (mods.map(VibeMacKey.modifierName) + ["Return"]).joined(separator: " ")
+        let released = heldNow.isEmpty ? "" : " \(joinedNames(heldNow)) released."
         MacKeyboardState.returnQueue.async {
-            for m in mods {
+            for m in mods where !heldNow.contains(m) {
                 henge_vm_key(m, 1)
                 usleep(20_000)
             }
@@ -222,23 +261,25 @@ final class MacKeyboardState: ObservableObject {
             }
             if spoken {
                 DispatchQueue.main.async {
-                    UIAccessibility.post(notification: .announcement, argument: "Sent \(full) to the Mac.")
+                    UIAccessibility.post(notification: .announcement, argument: "Sent \(full) to the Mac.\(released)")
                 }
             }
         }
     }
 
-    /// Types text from the iPhone keyboard into the Mac. An armed modifier applies to the first character.
+    /// Types text from the iPhone keyboard into the Mac. An armed or held modifier applies to the first character.
     func typeText(_ text: String) {
         guard running() else { return }
+        let heldNow = held
         var first = true
         for c in text {
-            if first, !armed.isEmpty {
-                let mods = VibeMacKey.ordered(armed)
-                for m in mods { henge_vm_key(m, 1) }
+            if first, !armed.isEmpty || !heldNow.isEmpty {
+                let mods = VibeMacKey.ordered(armed.union(heldNow))
+                for m in mods where !heldNow.contains(m) { henge_vm_key(m, 1) }
                 Keys.type(c)
                 for m in mods.reversed() { henge_vm_key(m, 0) }
                 armed.removeAll()
+                if !heldNow.isEmpty { held.removeAll() }
             } else {
                 Keys.type(c)
             }
@@ -254,29 +295,49 @@ final class MacKeyboardState: ObservableObject {
     /// none go missing. Text with a character the keyboard has no key for (emoji, accents) is
     /// inserted from the helper's clipboard with Command-V when the helper is running. When
     /// `pressReturnAfter` is true, it then presses Return in the Mac once, with nothing else.
-    /// An armed modifier applies to the first character (or to Return when the text is empty),
-    /// then clears. `completion` runs on the main thread when typing is done. Returns false
+    /// An armed or held modifier applies to the first character (or to Return when the text is
+    /// empty), then clears. Held modifiers are already down in the Mac and let go after the
+    /// first character. `completion` runs on the main thread when typing is done. Returns false
     /// when the Mac is not running.
     @MainActor
     @discardableResult
     func sendText(_ text: String, pressReturnAfter: Bool, completion: (() -> Void)? = nil) -> Bool {
         guard running() else { return false }
         let usesArmed = !text.isEmpty || pressReturnAfter
-        let mods = usesArmed ? VibeMacKey.ordered(armed) : []
-        if usesArmed && !mods.isEmpty { armed.removeAll() }
+        let heldNow = usesArmed ? held : []
+        let armedMods = usesArmed ? VibeMacKey.ordered(armed) : []
+        let mods = VibeMacKey.ordered(Set(armedMods).union(heldNow))
+        if usesArmed {
+            if !armedMods.isEmpty { armed.removeAll() }
+            if !heldNow.isEmpty { held.removeAll() }
+        }
         let body = text
         let previous = typingQueue
         typingQueue = Task { @MainActor in
             await previous?.value
             var pasted = false
+            var heldReleased = heldNow.isEmpty
             if !body.isEmpty {
                 if body.contains(where: { !Keys.canType($0) }) {
+                    // Let go of held modifiers before a clipboard paste, so the paste is a plain Cmd+V.
+                    for m in VibeMacKey.ordered(heldNow).reversed() {
+                        henge_vm_key(m, 0)
+                        try? await Task.sleep(nanoseconds: 12_000_000)
+                    }
+                    heldReleased = true
                     pasted = await Sharing.pasteExact(body)
                 }
                 if !pasted {
                     var first = true
                     for c in body {
-                        _ = await Keys.typePaced(c, extraModifiers: first ? mods : [])
+                        _ = await Keys.typePaced(c, extraModifiers: first ? armedMods : [])
+                        if first, !heldReleased {
+                            for m in VibeMacKey.ordered(heldNow).reversed() {
+                                henge_vm_key(m, 0)
+                                try? await Task.sleep(nanoseconds: 12_000_000)
+                            }
+                            heldReleased = true
+                        }
                         first = false
                     }
                 }
@@ -287,7 +348,8 @@ final class MacKeyboardState: ObservableObject {
                 } else if !body.isEmpty {
                     try? await Task.sleep(nanoseconds: 80_000_000)
                 }
-                let returnMods = body.isEmpty ? mods : []
+                let returnMods = body.isEmpty ? mods.filter { !heldNow.contains($0) } : []
+                let releaseMods = body.isEmpty ? mods : []
                 for m in returnMods {
                     henge_vm_key(m, 1)
                     try? await Task.sleep(nanoseconds: 12_000_000)
@@ -295,7 +357,7 @@ final class MacKeyboardState: ObservableObject {
                 henge_vm_key(Keys.returnKey, 1)
                 try? await Task.sleep(nanoseconds: 80_000_000)
                 henge_vm_key(Keys.returnKey, 0)
-                for m in returnMods.reversed() {
+                for m in releaseMods.reversed() {
                     henge_vm_key(m, 0)
                     try? await Task.sleep(nanoseconds: 12_000_000)
                 }
@@ -308,12 +370,14 @@ final class MacKeyboardState: ObservableObject {
     /// The iPhone keyboard's Delete key while Mac mode is on.
     func typeBackspace() {
         guard running() else { return }
-        let mods = VibeMacKey.ordered(armed)
-        for m in mods { henge_vm_key(m, 1) }
+        let heldNow = held
+        let mods = VibeMacKey.ordered(armed.union(heldNow))
+        for m in mods where !heldNow.contains(m) { henge_vm_key(m, 1) }
         henge_vm_key(Keys.backspace, 1)
         henge_vm_key(Keys.backspace, 0)
         for m in mods.reversed() { henge_vm_key(m, 0) }
-        if !mods.isEmpty { armed.removeAll() }
+        if !armed.isEmpty { armed.removeAll() }
+        if !heldNow.isEmpty { held.removeAll() }
     }
 
     /// The iPhone keyboard's Return key while Mac mode is on: a real, paced Return key press.
@@ -328,8 +392,8 @@ final class MacKeyboardState: ObservableObject {
             releaseVoiceOverKey(silent: false)
         } else {
             guard running() else { return }
-            henge_vm_key(Keys.control, 1)
-            henge_vm_key(Keys.option, 1)
+            if !held.contains(Keys.control) { henge_vm_key(Keys.control, 1) }
+            if !held.contains(Keys.option) { henge_vm_key(Keys.option, 1) }
             voiceOverKeyDown = true
             announce("Mac VoiceOver key, on. Control and Option are held down in the Mac.")
         }
@@ -337,8 +401,8 @@ final class MacKeyboardState: ObservableObject {
 
     func releaseVoiceOverKey(silent: Bool) {
         guard voiceOverKeyDown else { return }
-        henge_vm_key(Keys.option, 0)
-        henge_vm_key(Keys.control, 0)
+        if !held.contains(Keys.option) { henge_vm_key(Keys.option, 0) }
+        if !held.contains(Keys.control) { henge_vm_key(Keys.control, 0) }
         voiceOverKeyDown = false
         if !silent { announce("Mac VoiceOver key, off. Control and Option are released.") }
     }
@@ -350,6 +414,8 @@ final class MacKeyboardState: ObservableObject {
             henge_vm_key(Keys.control, 0)
             voiceOverKeyDown = false
         }
+        for m in VibeMacKey.ordered(held).reversed() { henge_vm_key(m, 0) }
+        if !held.isEmpty { held.removeAll() }
         if !armed.isEmpty { armed.removeAll() }
     }
 }

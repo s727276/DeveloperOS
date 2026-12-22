@@ -24,7 +24,7 @@ struct MacScreenTrackpadSurface: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Mac screen trackpad")
             .accessibilityValue("Trackpad color \(colorTitle)")
-            .accessibilityHint("The Mac screen is the trackpad. Double tap to start. One finger moves the Mac pointer. Tap to click. Two-finger tap right-clicks. Two-finger drag scrolls. Double tap and move to drag. To switch to VoiceOver exploring the Mac controls, choose Explore Mac elements in the rotor actions. To leave the screen, use the VoiceOver escape gesture, two-finger scrub, or choose Go to Mac text box. Focus goes to the Mac text box.")
+            .accessibilityHint("The Mac screen is the trackpad. Double tap to start. One finger moves the Mac pointer. Tap to click. Two-finger tap right-clicks. Two-finger drag scrolls. Double tap and move to drag. Modifiers held on the Mac tab stay down while you touch the screen, so Control and Option with a gesture work as Mac VoiceOver commands. To switch to VoiceOver exploring the Mac controls, choose Explore Mac elements in the rotor actions. To leave the screen, use the VoiceOver escape gesture, two-finger scrub, or choose Go to Mac text box. Focus goes to the Mac text box.")
             .accessibilityDirectTouch(options: [.silentOnTouch, .requiresActivation])
             .accessibilityAction(.escape) { onLeave() }
             .accessibilityAction(named: Text("Explore Mac elements")) { onExplore() }

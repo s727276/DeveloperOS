@@ -98,6 +98,18 @@ With an empty text box, Return presses the Return key in the Mac.
 The Return key goes down, stays down for 80 ms, then goes up.
 The shortcuts below the text box send common Mac shortcuts to the Mac.
 More shortcuts opens the full key list.
+Below Press Return are three rows of Mac keys directly on the Mac tab.
+Modifiers: Command, Control, Option and Shift.
+Function keys: F1 to F12.
+Mac keys: Esc, Tab, Return, Delete, Forward Delete, the four arrows and Space.
+Tap a modifier to hold it down in the Mac.
+The button shows that it is held, and VoiceOver says "held" and speaks the change.
+Tap the held modifier again to release it.
+Held modifiers stay down while you touch the Mac screen trackpad.
+So Control and Option with a trackpad gesture work as Mac VoiceOver commands.
+Held modifiers also go with the next key, then release, like sticky keys.
+There is no Fn key: the Mac virtual keyboard has no Fn key.
+The Mac key row above the iPhone keyboard still has the same keys and shortcuts.
 There is no separate trackpad below the shortcuts. The Mac screen is the trackpad.
 Settings, Trackpad color sets the screen surface color around the live Mac picture and saves it.
 

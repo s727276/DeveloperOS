@@ -36,7 +36,10 @@ struct MacBoxView: View {
                 Desk.page.ignoresSafeArea()
                 VStack(spacing: 0) {
                     macDisplay
-                    composer
+                    ScrollView(.vertical, showsIndicators: false) {
+                        composer
+                    }
+                    .scrollDismissesKeyboard(.interactively)
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -326,6 +329,7 @@ struct MacBoxView: View {
                 .accessibilityHint("Presses the Return key in the Mac")
             }
             shortcutsRail
+            keyPad
         }
         .padding(.horizontal, 12)
         .padding(.top, 8)
@@ -368,6 +372,139 @@ struct MacBoxView: View {
             .foregroundStyle(Desk.text)
             .padding(.horizontal, 12)
             .frame(minWidth: 56, minHeight: 40)
+            .background(Desk.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    // MARK: Modifier, function and common Mac keys on the Mac tab
+
+    /// One key button on the Mac tab: its short title, plain VoiceOver name and Mac key code.
+    private struct PageKey: Identifiable {
+        let id: String
+        let title: String
+        let name: String
+        let code: UInt16
+    }
+
+    private static let pageModifiers: [PageKey] = [
+        PageKey(id: "command", title: "Command", name: "Command", code: Keys.command),
+        PageKey(id: "control", title: "Control", name: "Control", code: Keys.control),
+        PageKey(id: "option", title: "Option", name: "Option", code: Keys.option),
+        PageKey(id: "shift", title: "Shift", name: "Shift", code: Keys.shift)
+    ]
+
+    private static let pageFunctionKeys: [PageKey] = [
+        PageKey(id: "f1", title: "F1", name: "F1", code: Keys.f1),
+        PageKey(id: "f2", title: "F2", name: "F2", code: Keys.f2),
+        PageKey(id: "f3", title: "F3", name: "F3", code: Keys.f3),
+        PageKey(id: "f4", title: "F4", name: "F4", code: Keys.f4),
+        PageKey(id: "f5", title: "F5", name: "F5", code: Keys.f5),
+        PageKey(id: "f6", title: "F6", name: "F6", code: Keys.f6),
+        PageKey(id: "f7", title: "F7", name: "F7", code: Keys.f7),
+        PageKey(id: "f8", title: "F8", name: "F8", code: Keys.f8),
+        PageKey(id: "f9", title: "F9", name: "F9", code: Keys.f9),
+        PageKey(id: "f10", title: "F10", name: "F10", code: Keys.f10),
+        PageKey(id: "f11", title: "F11", name: "F11", code: Keys.f11),
+        PageKey(id: "f12", title: "F12", name: "F12", code: Keys.f12)
+    ]
+
+    private static let pageCommonKeys: [PageKey] = [
+        PageKey(id: "escape", title: "Esc", name: "Escape", code: Keys.escape),
+        PageKey(id: "tab", title: "Tab", name: "Tab", code: Keys.tab),
+        PageKey(id: "return", title: "Return", name: "Return", code: Keys.returnKey),
+        PageKey(id: "delete", title: "Delete", name: "Delete", code: Keys.backspace),
+        PageKey(id: "forward-delete", title: "Fwd Del", name: "Forward Delete", code: Keys.deleteForward),
+        PageKey(id: "left", title: "←", name: "Left Arrow", code: Keys.left),
+        PageKey(id: "up", title: "↑", name: "Up Arrow", code: Keys.up),
+        PageKey(id: "down", title: "↓", name: "Down Arrow", code: Keys.down),
+        PageKey(id: "right", title: "→", name: "Right Arrow", code: Keys.right),
+        PageKey(id: "space", title: "Space", name: "Space", code: Keys.space)
+    ]
+
+    /// The keys sit directly on the Mac tab, below Press Return: modifiers that stay held,
+    /// F1 to F12, and the common Mac keys. No extra button is needed to reach them.
+    private var keyPad: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            keyRowTitle("Modifiers")
+            HStack(spacing: 6) {
+                ForEach(Self.pageModifiers) { item in
+                    pageModifierButton(item)
+                }
+            }
+            keyRowTitle("Function keys")
+            pageKeyRow(Self.pageFunctionKeys, kind: "function key")
+            keyRowTitle("Mac keys")
+            pageKeyRow(Self.pageCommonKeys, kind: "Mac key")
+        }
+    }
+
+    private func keyRowTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Desk.dim)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func pageKeyRow(_ items: [PageKey], kind: String) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(items) { item in
+                    pageKeyButton(item, kind: kind)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .frame(height: 46)
+    }
+
+    /// A modifier key on the Mac tab. A tap latches it: the key stays down in the Mac while the
+    /// user uses the Mac screen trackpad or taps another key. A second tap releases it. It is
+    /// released after the next key, like sticky keys.
+    private func pageModifierButton(_ item: PageKey) -> some View {
+        let on = keys.held.contains(item.code)
+        return Button {
+            keys.toggleHeld(item.code)
+        } label: {
+            Text(item.name)
+                .font(.system(size: 16, weight: .bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .foregroundStyle(on ? Color.white : Desk.text)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 48)
+                .background(on ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(on ? Desk.accentLight : Desk.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(item.name), modifier")
+        .accessibilityValue(on ? "held" : "not held")
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityHint("Double tap to hold or release this modifier. A held modifier stays down for the Mac screen trackpad and the next key, then releases.")
+    }
+
+    private func pageKeyButton(_ item: PageKey, kind: String) -> some View {
+        Button {
+            if item.code == Keys.returnKey {
+                keys.sendReturn()
+            } else {
+                keys.send(key: item.code, keyLabel: item.name)
+            }
+        } label: {
+            pageKeyChip(item.title)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(item.name), \(kind)")
+        .accessibilityHint("Sends \(item.name) to the Mac. Held modifiers go with it, then release.")
+    }
+
+    private func pageKeyChip(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 15, weight: .semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(Desk.text)
+            .padding(.horizontal, 12)
+            .frame(minWidth: 56, minHeight: 46)
             .background(Desk.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
@@ -491,7 +628,7 @@ struct MacBoxView: View {
     }
 }
 
-/// The whole Mac screen, live, at full size. Tapping the wide Mac screen opens it. Close it with
+/// The whole Mac screen, live, at full size. The Full screen button opens it. Close it with
 /// the Close button, a swipe down, or the VoiceOver escape gesture (two-finger scrub).
 private struct FullScreenMacView: View {
     @StateObject private var display = DisplayRouter()
