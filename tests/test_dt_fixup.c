@@ -701,7 +701,44 @@ static void test_scan_thread_lifetime(void) {
     free(ram2);
 }
 
+/* A one-boot command line: boot_args found by its header, CommandLine at offset 108
+   rewritten and re-applied, and never inherited by the next start. */
+static void test_boot_args(void) {
+    const uint64_t base = 0x80000000ull, size = 2 << 20, off = 0x8000;
+    uint8_t *ram = calloc(1, size);
+    CHECK(ram != NULL);
+    if (!ram) return;
+    uint64_t *q = (uint64_t *)(ram + off);
+    q[0] = 0x0000000000010002ull; /* revision 2 at bits 0..15, version 1 at bits 16..31 */
+    q[1] = 0xfffffe0007000000ull; /* virtual base */
+    q[2] = base;                  /* physBase */
+    q[3] = size;                  /* memSize */
+    strcpy((char *)(ram + off + 108), "-v");
+    hv_dt_fixup_set_boot_args("-s -v serial=11");
+    CHECK(hv_dt_fixup_start(ram, size, base, NULL, NULL) == 1); /* boot args alone keep it active */
+    hv_dt_fixup_poll();
+    CHECK(strcmp((char *)(ram + off + 108), "-s -v serial=11") == 0);
+    for (int i = 15; i < 1024; i++) CHECK(ram[off + 108 + i] == 0); /* NUL-padded to the slot */
+    /* iBoot puts its own line back: the next poll rewrites it. */
+    strcpy((char *)(ram + off + 108), "");
+    hv_dt_fixup_poll();
+    CHECK(strcmp((char *)(ram + off + 108), "-s -v serial=11") == 0);
+    /* A later boot does not inherit the override. */
+    strcpy((char *)(ram + off + 108), "-v");
+    CHECK(hv_dt_fixup_start(ram, size, base, NULL, NULL) == 0);
+    hv_dt_fixup_poll();
+    CHECK(strcmp((char *)(ram + off + 108), "-v") == 0);
+    /* Too long for the slot: ignored. */
+    char big[1100];
+    memset(big, 'a', sizeof big - 1);
+    big[sizeof big - 1] = 0;
+    hv_dt_fixup_set_boot_args(big);
+    CHECK(hv_dt_fixup_start(ram, size, base, NULL, NULL) == 0);
+    free(ram);
+}
+
 int main(void) {
+    test_boot_args();
     test_identity_props();
     test_identity_short_serial();
     test_identity_by_serial_anchor();
