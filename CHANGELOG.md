@@ -1,3 +1,10 @@
+## MacBox 1.0.0 (1)
+
+- **MacBox added as a second app.** MacBox is an accessible virtual machine environment that runs macOS for blind users who can't afford a Mac. It is a fork of Henge (Leviidev), with the emulator and no AI. It lives in `MacBox/` with its own Xcode project, scheme, bundle id `com.andrew.macbox` (JIT helper `com.andrew.macbox.JITHelper`), version 1.0.0 build 1, README and GPL-2.0-or-later license.
+- **AI removed from MacBox.** No chat screen, no agent, no local model manager or downloads, no llama.cpp or llama framework, no agent tools or AI settings. The Mac tab replaces the chat: status card, live Mac view, Start, Wake, Stop, Install, JIT, Mac keys, Mac trackpad and the Mac VoiceOver switch.
+- **Build MacBox.** `bash ~/DeveloperOS/tools/build_macbox.sh` makes `~/Desktop/MacBox-1.0.0-unsigned.ipa`. See `MacBox/README.md` and `docs/macbox.md`.
+- **Developer OS is unchanged.** Version stays 2.6.2, build 25. `codemagic.yaml` is unchanged.
+
 # Changelog
 
 Henge collects the fixes from the community forks of [Leviidev/Henge](https://github.com/Leviidev/Henge)

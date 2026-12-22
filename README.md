@@ -8,6 +8,20 @@ You type or dictate a prompt. An agent running inside a hidden macOS virtual Mac
 
 Henge's emulator engine, JIT setup (StikDebug, StikJIT, built-in helper and the other Henge methods) and macOS install flow are kept. Developer OS replaces the user-facing screens with a chat, a file browser and voice-friendly settings.
 
+## MacBox
+
+MacBox is a second app in this repository: an accessible virtual machine environment that runs macOS for blind users who can't afford a Mac. A fork of Henge (Leviidev), with the emulator and no AI. It lives in its own top-level folder, `MacBox/`, with its own Xcode project, bundle id `com.andrew.macbox`, version 1.0.0 build 1, and no chat, no agent and no local model.
+
+Build it on a Mac with:
+
+```
+cd ~/DeveloperOS
+git pull
+bash ~/DeveloperOS/tools/build_macbox.sh
+```
+
+The IPA is written to `~/Desktop/MacBox-1.0.0-unsigned.ipa`. See [MacBox/README.md](MacBox/README.md) and [docs/macbox.md](docs/macbox.md). Developer OS below is unchanged.
+
 ## What is in version 2.6.2
 
 - **Set up the Mac account and skip Setup Assistant from Settings.** Settings, Mac account has a new button, **Set up the Mac account and skip Setup Assistant**. It stops the Mac if it is running, then runs the same single-user account setup as the first Start (`VibeProvision.swift`): boot arguments `-s -v serial=11`, unlock and mount the Data volume, start `opendirectoryd`, create the saved user with the saved full name and account name, set the saved password, write the auto-login password file (`/etc/kcpassword` and `autoLoginUser`), set language and region, and write `/private/var/db/.AppleSetupDone`. It then restarts the Mac normally at the desktop. It works on an installed Mac that is already sitting at Setup Assistant, not only before the first start. Each step is posted in the chat and in the button's spoken result, and a failed step reports its plain reason. Nothing is typed into Setup Assistant; the password stays in the keychain and inside macOS and never appears in a chat message, a status line or a log. **Fill Mac account in Setup Assistant** stays as a separate button, unchanged, as the fallback.
