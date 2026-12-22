@@ -87,6 +87,19 @@ void henge_vm_set_identity(const char *soc_name, const char *product_name, const
    reporting itself as a virtual machine, which Apple's account services refuse. 1 is
    only reached after the person accepts AccountCompatibility's warning. */
 void henge_vm_set_account_compat(int on);
+/* A command line for ONE boot only, written into the guest's boot_args while iBoot runs:
+   "-s -v serial=11" starts a fresh install in single-user mode with its root shell on the
+   serial port (VibeProvision.swift). Used once by the next henge_vm_boot, then forgotten;
+   NULL or empty clears it. Not for installer boots. */
+void henge_vm_set_boot_args(const char *args);
+/* The guest's serial port, captured into a ring instead of written to stdout: what the
+   single-user shell prints. henge_vm_serial_read takes up to cap bytes (returns how many);
+   henge_vm_serial_write types into the guest (returns len, or -1 when the Mac is not
+   running); henge_vm_serial_clear empties the ring. Captured text may hold a password a
+   shell echoed: never print or log it. */
+void henge_vm_serial_clear(void);
+int henge_vm_serial_read(char *out, int cap);
+int henge_vm_serial_write(const char *data, int len);
 /* The whole identity, for the next boot (VirtualMac.swift): chip, product name, model
    identifier, board id, serial, en0 MAC ("aa:bb:cc:dd:ee:ff") and board serial. NULL or empty
    leaves that part to the engine, which derives it from the ECID. */
