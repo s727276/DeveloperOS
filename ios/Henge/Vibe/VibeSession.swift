@@ -61,7 +61,7 @@ final class VibeSession: ObservableObject {
     private var setupWaitingSince = Date()
     private var setupWaitingPosted = false
     private var stalledSetupNotified = false
-    private struct PendingPrompt {
+    struct PendingPrompt {
         let prompt: String
         let plan: AppleModelPlanner.Plan?
         /// Set by a direct VoiceOver command: true to turn it on, false to turn it off.
