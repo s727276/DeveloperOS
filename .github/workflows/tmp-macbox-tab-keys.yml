@@ -1,0 +1,123 @@
+name: Temp MacBox tab keys patch
+on:
+  push:
+    paths:
+      - .github/workflows/tmp-macbox-tab-keys.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch
+        env:
+          PATCH_B64: |
+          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
+          /s8AAdQ0q9QBAAumqhexxGf7AgAAAAAEWVo=
+        run: |
+          set -euo pipefail
+          printf '%s' "$PATCH_B64" | base64 -d > /tmp/mbkeys.patch.xz
+          echo "3831efd9628702751d1b1a66f033eb83ed259fe73502014df6cbd61bbf0ed099  /tmp/mbkeys.patch.xz" | sha256sum -c -
+          xz -dc /tmp/mbkeys.patch.xz > /tmp/mbkeys.patch
+          git apply --check /tmp/mbkeys.patch
+          git apply /tmp/mbkeys.patch
+          git config user.name "Freebuff"
+          git config user.email "freebuff@users.noreply.github.com"
+          git add CHANGELOG.md MacBox/ios/MacBox/Vibe/MacBoxView.swift MacBox/ios/MacBox/Vibe/MacTrackpadView.swift MacBox/ios/MacBox/Vibe/VibeKeys.swift docs/macbox.md
+          git commit -m "MacBox: Mac tab key rows with held modifiers, function keys and common keys"
+          git rm .github/workflows/tmp-macbox-tab-keys.yml
+          git commit -m "Temp workflow: remove the MacBox tab keys patch workflow"
+          git push
