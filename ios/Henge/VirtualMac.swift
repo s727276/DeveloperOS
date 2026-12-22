@@ -146,6 +146,11 @@ struct VirtualMac: Identifiable, Codable, Hashable {
     /// With reportHostIdentity: also report the device's model identifier (hw.model).
     /// Experimental — it may bring the device's icon, and may confuse macOS.
     var reportHostModelID: Bool?
+    /// 2.6.0: this disk was installed while a Mac account was saved, and its first start
+    /// still has to create that account and write .AppleSetupDone (VibeProvision.swift).
+    /// Set only by Installer for a fresh install; nil on older or imported Macs, which are
+    /// never touched. Cleared once the setup ran or failed (Setup Assistant is the fallback).
+    var vibeSetupPending: Bool?
 
     var hardwareProductName: String?
     var hardwareModelID: String?

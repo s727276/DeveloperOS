@@ -71,6 +71,10 @@ enum VibeSettings {
     static let setupFullNameAccount = "setup-full-name"
     static let setupAccountNameAccount = "setup-account-name"
     static let setupPasswordAccount = "setup-password"
+    static let setupLanguageKey = "vibe.setup.language"
+    static let setupRegionKey = "vibe.setup.region"
+    static let defaultSetupLanguage = "English"
+    static let defaultSetupRegion = "United States"
     static let proximityLockKey = "vibe.proximityLock"
     static let defaultEndpoint = "https://api.openai.com/v1"
     static let defaultModel = "gpt-5-mini"
@@ -166,6 +170,24 @@ enum VibeSettings {
     static var hasSetupPassword: Bool { !setupPassword.isEmpty }
     static var hasSetupAccount: Bool { !setupFullName.isEmpty && !setupAccountName.isEmpty && !setupPassword.isEmpty }
 
+    /// The Mac's language and region for its first start (2.6.0). Chosen in Settings, Mac
+    /// account. Not secrets, so they live in this app's settings, not the keychain.
+    static var setupLanguage: String {
+        get {
+            let value = UserDefaults.standard.string(forKey: setupLanguageKey) ?? ""
+            return VibeMacLanguage.all.contains { $0.title == value } ? value : defaultSetupLanguage
+        }
+        set { UserDefaults.standard.set(newValue, forKey: setupLanguageKey) }
+    }
+
+    static var setupRegion: String {
+        get {
+            let value = UserDefaults.standard.string(forKey: setupRegionKey) ?? ""
+            return VibeMacRegion.all.contains { $0.title == value } ? value : defaultSetupRegion
+        }
+        set { UserDefaults.standard.set(newValue, forKey: setupRegionKey) }
+    }
+
     static func saveSetupAccount(fullName: String, accountName: String, password: String) {
         let name = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
         let account = accountName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -199,6 +221,51 @@ enum VibeSettings {
             UserDefaults.standard.set(cleanSearch.isEmpty ? defaultSearchEndpoint : cleanSearch, forKey: searchEndpointKey)
         }
         VibeKeychain.save(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), account: apiKeyAccount)
+    }
+}
+
+/// The Mac's language for the first start. A short fixed list keeps the values written to
+/// macOS valid; the title is also what Settings shows and speaks.
+struct VibeMacLanguage: Identifiable, Equatable {
+    let id: String      // the code written to AppleLanguages, for example "en"
+    let title: String
+
+    static let all: [VibeMacLanguage] = [
+        VibeMacLanguage(id: "en", title: "English"),
+        VibeMacLanguage(id: "es", title: "Spanish"),
+        VibeMacLanguage(id: "fr", title: "French"),
+        VibeMacLanguage(id: "de", title: "German"),
+        VibeMacLanguage(id: "it", title: "Italian"),
+        VibeMacLanguage(id: "pt", title: "Portuguese"),
+        VibeMacLanguage(id: "nl", title: "Dutch"),
+        VibeMacLanguage(id: "ja", title: "Japanese"),
+        VibeMacLanguage(id: "zh", title: "Chinese, Simplified")
+    ]
+
+    static func named(_ title: String) -> VibeMacLanguage {
+        all.first { $0.title == title } ?? all[0]
+    }
+}
+
+/// The Mac's region for the first start. The id is the country part of the locale
+/// ("US" gives en_US with English), and the title is what Settings shows and speaks.
+struct VibeMacRegion: Identifiable, Equatable {
+    let id: String
+    let title: String
+
+    static let all: [VibeMacRegion] = [
+        VibeMacRegion(id: "US", title: "United States"),
+        VibeMacRegion(id: "GB", title: "United Kingdom"),
+        VibeMacRegion(id: "AU", title: "Australia"),
+        VibeMacRegion(id: "CA", title: "Canada"),
+        VibeMacRegion(id: "IE", title: "Ireland"),
+        VibeMacRegion(id: "IN", title: "India"),
+        VibeMacRegion(id: "NZ", title: "New Zealand"),
+        VibeMacRegion(id: "SG", title: "Singapore")
+    ]
+
+    static func named(_ title: String) -> VibeMacRegion {
+        all.first { $0.title == title } ?? all[0]
     }
 }
 
