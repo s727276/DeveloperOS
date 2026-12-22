@@ -43,6 +43,8 @@ struct VibeSettingsView: View {
     @State private var setupAccountNameField = ""
     @State private var setupPasswordField = ""
     @State private var setupAccountNote: String?
+    @State private var setupLanguage = VibeSettings.setupLanguage
+    @State private var setupRegion = VibeSettings.setupRegion
     @State private var proximityLockOn = VibeSettings.proximityLockOn
 
     private var macPasswordSaved: Bool { VibeSettings.hasMacPassword }
@@ -60,6 +62,7 @@ struct VibeSettingsView: View {
                 macSection
                 appleIDSection
                 setupAccountSection
+                sharedFolderSection
                 VibeBuildStatusView(session: session, loop: session.buildLoop)
                 setupSection
                 lidLockSection
@@ -491,7 +494,7 @@ struct VibeSettingsView: View {
 
     private var setupAccountSection: some View {
         Section {
-            Text("For the Mac account screen in Setup Assistant. The agent asks for these details here instead of in the chat. They stay in this iPhone's keychain, and the agent fills the fields without seeing the password. Fill Mac account in Setup Assistant fills them from this button with no agent.")
+            Text("The account for the Mac that Developer OS installs. These details stay in this iPhone's keychain. The password is never shown in logs, replies, errors or the agent chat, and the agent does not take part in the automatic account setup.\nAt the first start of a new Mac, Developer OS creates this account and writes the macOS setup-done marker, so macOS opens at the desktop as this user. Setup Assistant is skipped. Language is English and region is United States unless you change them below. Apple ID sign-in, Siri, analytics, location, FileVault and Screen Time are skipped. If the Mac disk is already set up, nothing is changed. If setup does not finish, macOS shows Setup Assistant, and Fill Mac account in Setup Assistant still fills it from this button with no agent.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -513,19 +516,37 @@ struct VibeSettingsView: View {
                 .autocorrectionDisabled()
                 .font(.body)
                 .accessibilityLabel("Mac account password")
-                .accessibilityHint(setupPasswordSaved ? "A password is saved. Type a new one only to replace it." : "Used to create the Mac computer account in Setup Assistant. Stored in the keychain and typed into the Mac without being shown in chat.")
+                .accessibilityHint(setupPasswordSaved ? "A password is saved. Type a new one only to replace it." : "Used to create the Mac computer account at the first start. Stored in the keychain and never shown in logs, replies, errors or the agent chat.")
             LabeledContent("Full name", value: setupFullNameSaved ? "Saved in keychain" : "Not set")
                 .accessibilityLabel("Mac account full name status: \(setupFullNameSaved ? "saved in keychain" : "not set")")
             LabeledContent("Account name", value: setupAccountNameSaved ? "Saved in keychain" : "Not set")
                 .accessibilityLabel("Mac account name status: \(setupAccountNameSaved ? "saved in keychain" : "not set")")
             LabeledContent("Account password", value: setupPasswordSaved ? "Saved in keychain" : "Not set")
                 .accessibilityLabel("Mac account password status: \(setupPasswordSaved ? "saved in keychain" : "not set")")
+            Picker("Language", selection: Binding(get: { setupLanguage }, set: { setSetupLanguage($0) })) {
+                ForEach(VibeMacLanguage.all) { language in
+                    Text(language.title).tag(language.title)
+                }
+            }
+            .accessibilityLabel("Mac language")
+            .accessibilityHint("The language for the Mac at its first start. English by default.")
+            Picker("Region", selection: Binding(get: { setupRegion }, set: { setSetupRegion($0) })) {
+                ForEach(VibeMacRegion.all) { region in
+                    Text(region.title).tag(region.title)
+                }
+            }
+            .accessibilityLabel("Mac region")
+            .accessibilityHint("The region for the Mac at its first start. United States by default.")
+            Text("Mac language \(setupLanguage). Region \(setupRegion). These two choices are saved on this iPhone, used when Developer OS creates the Mac account, and kept by the Mac helper after that.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
             Button("Save Mac account") { saveSetupAccount() }
                 .buttonStyle(VibeButtonStyle(compact: true))
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
                 .accessibilityLabel("Save Mac account")
-                .accessibilityHint("Saves your full name, account name and password in the keychain. The password is also used as the Mac password.")
+                .accessibilityHint("Saves your full name, account name and password in the keychain. The password is also used as the Mac password and for automatic sign-in at the desktop.")
             if setupFullNameSaved || setupAccountNameSaved || setupPasswordSaved {
                 Button("Remove saved Mac account", role: .destructive) { removeSetupAccount() }
                     .font(.body.weight(.semibold))
@@ -546,6 +567,35 @@ struct VibeSettingsView: View {
             }
         } header: {
             Text("Mac account").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
+    }
+
+    private func setSetupLanguage(_ value: String) {
+        setupLanguage = value
+        VibeSettings.setupLanguage = value
+        let line = "Mac language set to \(value)."
+        setupAccountNote = line
+        UIAccessibility.post(notification: .announcement, argument: line)
+    }
+
+    private func setSetupRegion(_ value: String) {
+        setupRegion = value
+        VibeSettings.setupRegion = value
+        let line = "Mac region set to \(value)."
+        setupAccountNote = line
+        UIAccessibility.post(notification: .announcement, argument: line)
+    }
+
+    /// How files get from the Mac desktop to this app (2.6.0). Plain text for VoiceOver.
+    private var sharedFolderSection: some View {
+        Section {
+            Text("The Mac desktop can save files to the Shared folder of this app. The Mac helper mounts the app's drop folder as the folder Henge in the home folder of the Mac. In a Mac terminal or in a save dialog, save the file in ~/Henge. For example: cp MyApp.ipa ~/Henge/MyApp.ipa.\nDeveloper OS copies each new file one way into Documents/Shared. That is the folder Shared in the Files app, under On My iPhone, Developer OS. Files already there are never overwritten or deleted, and the Mac cannot read or change them.\nTo install an IPA from the shared folder: open the Projects tab, find the IPA, and tap Install with pairing file. This uses your saved pairing file, the same way the build install does. It does not need the agent.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            Text("Shared folder with the Mac").font(.headline).foregroundStyle(Desk.text)
         }
         .listRowBackground(Desk.card)
     }
@@ -842,7 +892,7 @@ struct VibeSettingsView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("Version", value: "2.5.0")
+            LabeledContent("Version", value: "2.6.0")
             Text("Developer OS — A real macOS environment for AI agents for vibe coding.")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Desk.text)
@@ -852,6 +902,10 @@ struct VibeSettingsView: View {
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Version 2.5.0 gives the agent a brain on the iPhone: an uncensored Qwen2.5-Coder abliterated model that runs locally with llama.cpp. Settings, Local model shows the model name and size, not downloaded or ready, and has buttons to download the 7B model (the default, about 4.7 GB) or the stronger 14B model (about 9 GB) from Hugging Face, to import a GGUF file from Files, to delete the model to free space, to choose Metal GPU or CPU only, to turn on storage-heavy mode, and to run a short test that says the model answered. Download progress is shown and spoken. The model is loaded with memory mapping so unused parts stay on storage. Agent turns go to this local model only: there is no cloud model, no API key and no internet request for an agent turn. The agent stays idle until Andrew speaks, then gets the Mac screen state and chooses each action itself from free-form words, even while the Mac is still early in Setup Assistant. It clicks controls by name, asks which one when several match, types into named fields only after focus is checked, keeps what it saw on the Mac screen in its memory, and fills passwords and Apple ID only from the keychain. The password never appears in a reply, status line or log and is never typed into a plain field.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Version 2.6.0 skips Setup Assistant on the Mac that Developer OS installs. Save your full name, account name and password in Settings, Mac account, and pick a language and region (English and United States by default). When a new Mac starts for the first time, the app boots its disk once in single-user mode, creates the account, sets the password and automatic sign-in, writes the language and region, turns off the extra setup choices, and writes the .AppleSetupDone marker. The Mac then restarts to the desktop as that user. No agent turn is used, and the password never appears in a status line, log, error or chat. If the disk is already set up, nothing is changed. If setup fails, macOS shows Setup Assistant and Fill Mac account is still there. Version 2.6.0 also adds a Shared folder with the Mac: save an IPA or a project in the folder Henge on the Mac desktop, and the app copies it into Documents/Shared, the Shared folder in Files. Open Projects and tap Install with pairing file to install an IPA from there.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -907,6 +961,9 @@ struct VibeSettingsView: View {
         webNote = nil
         setupAutoOn = VibeSettings.setupAuto
         setupNote = nil
+        setupLanguage = VibeSettings.setupLanguage
+        setupRegion = VibeSettings.setupRegion
+        setupAccountNote = nil
         agentOn = VibeSettings.agentOn
         agentNote = nil
         returnLineBreakOn = VibeSettings.returnSendsLineBreak
