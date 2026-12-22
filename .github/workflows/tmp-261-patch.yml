@@ -1,0 +1,303 @@
+name: Temp 2.6.1 patch
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/tmp-261-patch.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Apply the 2.6.1 patch
+        run: |
+          python3 - <<'PY'
+          import pathlib
+
+          def patch(path, pairs):
+              p = pathlib.Path(path)
+              t = p.read_text(encoding="utf-8")
+              for old, new in pairs:
+                  assert t.count(old) == 1, (path, old[:60])
+                  t = t.replace(old, new, 1)
+              p.write_text(t, encoding="utf-8")
+
+          pathlib.Path("ios/Henge/Vibe/VibeAccountFill.swift").write_text(r'''import Foundation
+          import UIKit
+
+          /// Fills the Setup Assistant Mac account screen from the saved keychain account. The app reads
+          /// the saved full name, account name and password and types them through the existing app-to-Mac
+          /// keyboard path, the same way it types the Mac password and the saved Apple ID. No agent turn
+          /// starts, no chat message is added and the agent stays idle. The password never appears in a
+          /// status line or a log.
+          ///
+          /// With the Mac helper ready, the app reads the frontmost app and the focused control through
+          /// the read-only `ax` job. Before the helper is ready (a fresh Mac at Setup Assistant), the app
+          /// reads the Mac screen with the Setup Assistant screen reader (VibeSetup.readScreen). Then it
+          /// types only when the screen shows the account screen and the field for the current step.
+          @MainActor
+          enum VibeAccountFill {
+              /// How many fields are already filled on this Setup Assistant screen.
+              private static var step = 0
+              private static var running = false
+
+              /// Starts again from the name field. Called when the saved Mac account changes.
+              static func reset() {
+                  step = 0
+              }
+
+              /// Runs one press of **Fill Mac account in Setup Assistant** and returns the short spoken
+              /// line for VoiceOver and the status row.
+              static func run(session: VibeSession) async -> String {
+                  guard !running else { return "The Mac account fill is already running." }
+                  running = true
+                  defer { running = false }
+
+                  let account = VibeSavedAccount(fullName: VibeSettings.setupFullName,
+                                                 accountName: VibeSettings.setupAccountName,
+                                                 password: VibeSettings.setupPassword)
+                  if let problem = VibeAccountFillPolicy.accountProblem(account) {
+                      step = 0
+                      return problem
+                  }
+                  guard session.vmState == 1 else { return VibeAccountFillPolicy.macNotRunningLine }
+                  guard !session.busy, session.activeJobId == nil else {
+                      return "The Mac is busy with another task. Wait for it to finish, then try again."
+                  }
+
+                  var latest = ""
+                  for _ in 0..<4 {
+                      let snapshot = await readSnapshot(session: session)
+                      let action = VibeAccountFillPolicy.action(step: step, snapshot: snapshot, account: account, macRunning: session.vmState == 1)
+                      switch action {
+                      case .stop(let line):
+                          if latest.isEmpty { return line }
+                          // After a filled field the line already says which field it waits for.
+                          return line.hasPrefix("Waiting for the ") ? latest + " Nothing typed." : latest + " " + line
+                      case .type(let field, let text, let line, let nextStep):
+                          await Keys.typeSlowly(text)
+                          try? await Task.sleep(nanoseconds: 250_000_000)
+                          step = nextStep
+                          latest = line
+                          let fields = VibeAccountFillPolicy.sequence(confirmExists: snapshot?.hasConfirmPasswordField ?? false)
+                          guard let index = fields.firstIndex(of: field), index + 1 < fields.count else {
+                              return line
+                          }
+                          // Move focus to the next field, then check focus again before any typing.
+                          Keys.press(Keys.tab)
+                          try? await Task.sleep(nanoseconds: 450_000_000)
+                      }
+                  }
+                  return latest
+              }
+
+              /// Reads the account screen. With the helper ready it reads the frontmost app and the
+              /// focused control through the existing 2.2.0 `ax` job. Without the helper, or when the
+              /// tree cannot be read, it reads the Mac screen with the Setup Assistant screen reader.
+              private static func readSnapshot(session: VibeSession) async -> VibeAccountFocusSnapshot? {
+                  if session.agentReady, let answer = await session.readSetupAssistantFocus(), let view = answer.view {
+                      let controls = (view.lines + view.options).map { VibeAccountFocusControl(role: $0.role, label: $0.label) }
+                      return VibeAccountFocusSnapshot(app: answer.appName, focusedRole: view.focusedRole, focusedLabel: view.focusedLabel, controls: controls)
+                  }
+                  return await readScreenSnapshot(session: session)
+              }
+
+              /// Reads the Mac screen without the helper (framebuffer capture plus VibeSetup.readScreen,
+              /// the same reader the screen chat and web remote use) and turns it into a focus snapshot.
+              /// Only the Setup Assistant account screen with the next field label can be typed into.
+              private static func readScreenSnapshot(session: VibeSession) async -> VibeAccountFocusSnapshot? {
+                  let width = session.setupDisplayWidth
+                  let height = session.setupDisplayHeight
+                  guard width > 0, height > 0 else { return nil }
+                  let screen = await Task.detached(priority: .utility) {
+                      VibeSetup.readScreen(displayWidth: width, displayHeight: height)
+                  }.value
+                  guard let screen else { return nil }
+                  return VibeAccountFillPolicy.screenSnapshot(kind: screen.kind.rawValue,
+                                                              fieldLabels: screen.fields.map(\.label),
+                                                              step: step)
+              }
+          }
+          ''', encoding="utf-8")
+
+          patch("ios/Henge/Vibe/VibeAccountFillPolicy.swift", [
+              ('    static let cannotReadLine = "I cannot read the Mac screen now. Nothing typed."\n',
+               '    static let cannotReadLine = "I cannot read the Mac screen now. Nothing typed."\n'
+               '    static let noFieldsLine = "The Mac screen does not show the account fields. Nothing typed."\n'),
+              ('    /// Decides what one press does.',
+               '    /// Builds a focus snapshot from the Setup Assistant screen reader (no Mac helper). The\n'
+               '    /// reader gives the field labels, not the focus. So a field counts as focused only when\n'
+               '    /// the account screen shows its label and it is the field for the current step. Any\n'
+               '    /// other screen or no readable field gives a snapshot that types nothing.\n'
+               '    static func screenSnapshot(kind: String, fieldLabels: [String], step: Int) -> VibeAccountFocusSnapshot {\n'
+               '        guard kind == "account" else { return VibeAccountFocusSnapshot(app: "Setup Assistant") }\n'
+               '        var controls: [VibeAccountFocusControl] = []\n'
+               '        for label in fieldLabels {\n'
+               '            let key = clean(label)\n'
+               '            if isConfirmLabel(key) || key.contains("password") {\n'
+               '                controls.append(VibeAccountFocusControl(role: "secure text field", label: label))\n'
+               '            } else {\n'
+               '                controls.append(VibeAccountFocusControl(role: "text field", label: label))\n'
+               '            }\n'
+               '        }\n'
+               '        var snapshot = VibeAccountFocusSnapshot(app: "Setup Assistant", controls: controls)\n'
+               '        let fields = sequence(confirmExists: snapshot.hasConfirmPasswordField)\n'
+               '        let index = (step >= 0 && step < fields.count) ? step : 0\n'
+               '        let expected = fields[index]\n'
+               '        if let match = controls.first(where: { field(role: $0.role, label: $0.label) == expected }) {\n'
+               '            snapshot.focusedRole = match.role\n'
+               '            snapshot.focusedLabel = match.label\n'
+               '        }\n'
+               '        return snapshot\n'
+               '    }\n\n'
+               '    /// Decides what one press does.'),
+              ('        guard isSetupAssistant(snapshot.app) else { return .stop(notFrontmostLine) }\n',
+               '        guard isSetupAssistant(snapshot.app) else { return .stop(notFrontmostLine) }\n'
+               '        if snapshot.focusedRole.isEmpty && snapshot.controls.isEmpty { return .stop(noFieldsLine) }\n'),
+          ])
+
+          patch("ios/Henge/Vibe/VibeSession+Screens.swift", [
+              ('    func readSetupAssistantFocus() async -> VibeScreen.AXAnswer? {\n        guard vmState == 1, agentReady else { return nil }',
+               '    /// Returns nil when the Mac is not running or the helper is not ready; the fill then reads the\n'
+               '    /// screen with the Setup Assistant screen reader instead.\n'
+               '    func readSetupAssistantFocus() async -> VibeScreen.AXAnswer? {\n        guard vmState == 1 else { return nil }'),
+          ])
+
+          patch("ios/Henge/Vibe/VibeSettingsView.swift", [
+              ('still fills it from this button with no agent.")',
+               'still fills it from this button with no agent. The fill works before the Mac helper is ready: it reads the Mac screen with the Setup Assistant screen reader and types with the Mac keyboard.")'),
+              ('Setup Assistant must be in front and each field must have focus. No agent is used and nothing is added to the chat.',
+               'It works before the Mac helper is ready: when the helper is off, the app reads the Mac screen with the Setup Assistant screen reader and types with the Mac keyboard only when the account screen shows the next field. No agent is used and nothing is added to the chat.'),
+              ('LabeledContent("Version", value: "2.6.0")',
+               'LabeledContent("Version", value: "2.6.1")'),
+              ('            Text("Version 2.6.0 skips Setup Assistant on the Mac that Developer OS installs.',
+               '            Text("Version 2.6.1 fixes Fill Mac account in Setup Assistant on a Mac that stops at Setup Assistant with no Mac helper. The fill no longer waits for the helper. It reads the Mac screen with the same Setup Assistant screen reader the screen chat and web remote use, and it types with the Mac keyboard. It types only when the screen shows the account screen and the field for the current step: name, account name, then password and confirm password when it is shown. The password is never shown in a reply, status line or log. The pre-first-start account setup still runs for a Mac installed with a saved Mac account, and a skipped or failed run now shows its plain reason in the chat status.")\n'
+               '                .font(.footnote)\n'
+               '                .foregroundStyle(Desk.dim)\n'
+               '                .fixedSize(horizontal: false, vertical: true)\n'
+               '            Text("Version 2.6.0 skips Setup Assistant on the Mac that Developer OS installs.'),
+          ])
+
+          patch("ios/Henge/Info.plist", [
+              ('<string>2.6.0</string>', '<string>2.6.1</string>'),
+              ('<string>23</string>', '<string>24</string>'),
+          ])
+
+          patch("tools/build_local.sh", [
+              ('# Build the unsigned Developer OS 2.6.0 IPA on your own Mac with one command.',
+               '# Build the unsigned Developer OS 2.6.1 IPA on your own Mac with one command.'),
+              ('# At the end the IPA is on the Desktop as DeveloperOS-2.6.0-unsigned.ipa.',
+               '# At the end the IPA is on the Desktop as DeveloperOS-2.6.1-unsigned.ipa.'),
+              ('IPA_NAME="DeveloperOS-2.6.0-unsigned.ipa"',
+               'IPA_NAME="DeveloperOS-2.6.1-unsigned.ipa"'),
+          ])
+
+          patch("docs/build-on-your-mac.md", [
+              ('# Build Developer OS 2.6.0 on your own Mac', '# Build Developer OS 2.6.1 on your own Mac'),
+              ('IPA ready: /Users/<your-name>/Desktop/DeveloperOS-2.6.0-unsigned.ipa',
+               'IPA ready: /Users/<your-name>/Desktop/DeveloperOS-2.6.1-unsigned.ipa'),
+              ('The file `DeveloperOS-2.6.0-unsigned.ipa` is on your Desktop. Install it with your sideloader as before.',
+               'The file `DeveloperOS-2.6.1-unsigned.ipa` is on your Desktop. Install it with your sideloader as before.'),
+          ])
+
+          patch("README.md", [
+              ('## What is in version 2.6.0\n',
+               '## What is in version 2.6.1\n\n'
+               '- **Fill Mac account in Setup Assistant without the Mac helper (2.6.1)** — On a fresh Mac that sits at Setup Assistant there is no Mac user yet, so the helper that runs inside macOS is not installed. **Fill Mac account in Setup Assistant** in Settings, Mac account no longer waits for the helper. It reads the Mac screen with the existing Setup Assistant reader (`VibeSetup.readScreen`, the same reader the screen chat and web remote use) and types with the Mac keyboard, which needs no helper. It types only when the read screen shows the account screen and the field for the current step: full name, then account name, then password in a secure field, then confirm password when the screen shows it. If the helper is ready, it keeps the read-only accessibility focus path. The password never appears in a status line, log, reply or chat.\n'
+               '- **Version 2.6.1** — `Info.plist` 2.6.1 build 24. `tools/build_local.sh` makes `DeveloperOS-2.6.1-unsigned.ipa` on the Desktop. A fresh Mac installed with a saved Mac account still gets the pre-first-start account setup in `VibeProvision`, and a skipped or failed run posts its plain reason in the chat status.\n\n'
+               '## What is in version 2.6.0\n'),
+          ])
+
+          patch("CHANGELOG.md", [
+              ('## Developer OS 2.6.0 (23)\n',
+               '## Developer OS 2.6.1 (24)\n\n'
+               '- **Fill Mac account in Setup Assistant works without the Mac helper.** On a Mac that stops at Setup\n'
+               '  Assistant there is no user, so the helper that runs inside macOS is not installed and\n'
+               '  `session.agentReady` is false. `VibeAccountFill.run` no longer requires `agentReady` (it still\n'
+               '  requires `vmState == 1`, and the Mac not busy). When the helper is ready it keeps the read-only\n'
+               '  `ax` focus path. When the helper is not ready it reads the Mac screen with the existing Setup\n'
+               '  Assistant reader (`MacPreview.capture` plus `VibeSetup.readScreen`, the same reader the screen\n'
+               '  chat and web remote use) and types with `Keys.typeSlowly` and `Keys.press(Keys.tab)`, the VM\n'
+               '  keyboard that needs no helper. `VibeSession.readSetupAssistantFocus()` no longer checks\n'
+               '  `agentReady` itself (`requestAXTree` still does).\n'
+               '- **Same safety checks without the helper.** `VibeAccountFillPolicy.screenSnapshot` turns the read\n'
+               '  screen into a snapshot. It accepts only the Setup Assistant account screen: the name field, then\n'
+               '  the account name, then the password in a secure field, then the confirm password when the screen\n'
+               '  shows that field. It types nothing when the screen is another setup step, has no readable account\n'
+               '  fields, or does not show the field for the current step ("Waiting for the ... field. Nothing\n'
+               '  typed." or "The Mac screen does not show the account fields. Nothing typed."). The password never\n'
+               '  appears in a status line, log or chat message.\n'
+               '- **Pre-first-start account setup kept and reported.** `Installer.start` still sets\n'
+               '  `VirtualMac.vibeSetupPending = true` for a fresh Mac installed while a Mac account is saved, and\n'
+               '  `VibeSession.runHiddenMac` still runs `VibeProvision.run` before the first normal start. A\n'
+               '  skipped or failed run posts its plain reason in the chat status; the Setup Assistant fill is now\n'
+               '  a working fallback when the Mac reaches Setup Assistant.\n'
+               '- **Version** 2.6.1, build 24 in `ios/Henge/Info.plist`; `tools/build_local.sh`,\n'
+               '  `docs/build-on-your-mac.md` and the README name 2.6.1, so the IPA is\n'
+               '  `DeveloperOS-2.6.1-unsigned.ipa`. `--xcode-only` still works. Nothing was built on a Mac here:\n'
+               '  the Swift changes still need a typecheck and an IPA build on Andrew\'s Mac.\n\n'
+               '## Developer OS 2.6.0 (23)\n'),
+          ])
+
+          patch("docs/vibe.md", [
+              ('## Version 2.6.0\n\nSkip Setup Assistant on a newly installed Mac, plus a shared-folder IPA install.',
+               '## Version 2.6.1\n\n'
+               'Fix Fill Mac account in Setup Assistant on a Mac that stops at Setup Assistant with no Mac helper.\n\n'
+               '- **Cause** — `VibeAccountFill.run` stopped when `session.agentReady` was false. `agentReady` turns true only when the Henge helper inside macOS answers the heartbeat; the helper is installed by typing Terminal commands on a logged-in desktop. A fresh Mac at Setup Assistant has no user and no helper, so the button could never fill the form and the automatic pre-first-start setup in `VibeProvision` had either failed or been skipped.\n'
+               '- **Fill without the helper (`VibeAccountFill.swift`)** — The `session.agentReady` guard is removed from the fill path; the `vmState == 1` check and the busy check stay. With the helper ready, `readSnapshot` still uses the read-only `ax` focus path (`readSetupAssistantFocus`). Without the helper, or when the `ax` answer has no view, it reads the Mac screen with `MacPreview.capture` plus `VibeSetup.readScreen` (the same reader the screen chat and web remote use) in a detached utility task, and types with `Keys.typeSlowly` and `Keys.press(Keys.tab)` through the VM keyboard. `VibeSession.readSetupAssistantFocus()` now guards only `vmState == 1`; `requestAXTree` still returns nil when `agentReady` is false.\n'
+               '- **Screen snapshot and safety (`VibeAccountFillPolicy.screenSnapshot`)** — Turns the read screen into a `VibeAccountFocusSnapshot`: `app` is Setup Assistant, each field label becomes a `text field` or (password, verify/confirm/re-enter/again) a `secure text field`, and the field for the current step counts as focused only when the account screen shows its label. Any other Setup Assistant step, or an account screen with no readable fields, gives a snapshot that types nothing (`The Mac screen does not show the account fields. Nothing typed.`). Missing next field gives `Waiting for the <field> field. Nothing typed.`. The password is typed only into a secure field and never appears in a status line, log or chat.\n'
+               '- **Pre-first-start setup and reporting** — `Installer.start` still sets `VirtualMac.vibeSetupPending = true` for a fresh install while `VibeSettings.hasSetupAccount` is true, `Machines.add` saves it, and `VibeSession.runHiddenMac` runs `VibeProvision.run` before the first normal start. `.skipped`, `.failed` and `.alreadySetUp` each post a plain chat status line (the failure line includes the reason, never the password); `.cancelled` leaves the flag set and retries next start.\n'
+               '- **Version and docs** — `Info.plist` 2.6.1 build 24, `tools/build_local.sh` and `docs/build-on-your-mac.md` name 2.6.1 (`DeveloperOS-2.6.1-unsigned.ipa`), README has the 2.6.1 section, and `tests/vibe_account_fill_mock.swift` adds checks for the screen-reader snapshot. No Mac, Xcode or Swift compiler was available here: the Swift source still needs the CI typecheck or a local build on Andrew\'s Mac.\n\n'
+               '## Version 2.6.0\n\nSkip Setup Assistant on a newly installed Mac, plus a shared-folder IPA install.'),
+          ])
+
+          patch("docs/vibe-setup.md", [
+              ('Since 2.6.0 a fresh Mac installed with a saved Mac account skips Setup Assistant entirely (see docs/vibe.md, Version 2.6.0).',
+               'Since 2.6.0 a fresh Mac installed with a saved Mac account skips Setup Assistant entirely (see docs/vibe.md, Version 2.6.0). Since 2.6.1 the fill button also works without the Mac helper: it reads the Mac screen with VibeSetup.readScreen and types with the Mac keyboard (see docs/vibe.md, Version 2.6.1).'),
+          ])
+
+          patch("tests/vibe_account_fill_mock.swift", [
+              ('print(failures == 0 ? "ALL PASSED" : "\\(failures) FAILURE(S)")',
+               '// 8. Setup Assistant screen reader fallback (no helper).\n'
+               'let screenForm = VibeAccountFillPolicy.screenSnapshot(kind: "account", fieldLabels: ["Full Name", "Account Name", "Password", "Verify"], step: 0)\n'
+               'check(typed(VibeAccountFillPolicy.action(step: 0, snapshot: screenForm, account: account, macRunning: true))?.field == .fullName, "screen reader fallback types the name field at step one")\n'
+               'let screenAccount = VibeAccountFillPolicy.screenSnapshot(kind: "account", fieldLabels: ["Full Name", "Account Name", "Password", "Verify"], step: 1)\n'
+               'check(typed(VibeAccountFillPolicy.action(step: 1, snapshot: screenAccount, account: account, macRunning: true))?.field == .accountName, "screen reader fallback types the account name at step two")\n'
+               'let screenPassword = VibeAccountFillPolicy.screenSnapshot(kind: "account", fieldLabels: ["Full Name", "Account Name", "Password", "Verify"], step: 2)\n'
+               'check(typed(VibeAccountFillPolicy.action(step: 2, snapshot: screenPassword, account: account, macRunning: true))?.field == .password, "screen reader fallback types the password in the secure field at step three")\n'
+               'let screenConfirm = VibeAccountFillPolicy.screenSnapshot(kind: "account", fieldLabels: ["Full Name", "Account Name", "Password", "Verify"], step: 3)\n'
+               'check(typed(VibeAccountFillPolicy.action(step: 3, snapshot: screenConfirm, account: account, macRunning: true))?.field == .confirmPassword, "screen reader fallback types the confirm password at step four")\n'
+               'let screenNoConfirm = VibeAccountFillPolicy.screenSnapshot(kind: "account", fieldLabels: ["Full Name", "Account Name", "Password"], step: 2)\n'
+               'if let t = typed(VibeAccountFillPolicy.action(step: 2, snapshot: screenNoConfirm, account: account, macRunning: true)) {\n'
+               '    check(t.field == .password && t.line == "Password filled. Mac account filled.", "screen reader fallback without confirm ends after the password")\n'
+               '} else {\n'
+               '    check(false, "screen reader fallback without confirm must type the password")\n'
+               '}\n'
+               'let screenOther = VibeAccountFillPolicy.screenSnapshot(kind: "language", fieldLabels: [], step: 0)\n'
+               'let screenOtherAction = VibeAccountFillPolicy.action(step: 0, snapshot: screenOther, account: account, macRunning: true)\n'
+               'check(stopLine(screenOtherAction) == "The Mac screen does not show the account fields. Nothing typed.", "other setup screen types nothing")\n'
+               'let screenMissing = VibeAccountFillPolicy.screenSnapshot(kind: "account", fieldLabels: ["Full Name", "Password", "Verify"], step: 1)\n'
+               'let screenMissingAction = VibeAccountFillPolicy.action(step: 1, snapshot: screenMissing, account: account, macRunning: true)\n'
+               'check(stopLine(screenMissingAction)?.contains("Waiting for the account name field") == true, "missing account name field waits at step two")\n'
+               'check(typed(screenMissingAction) == nil, "missing account name field must not type")\n\n'
+               'print(failures == 0 ? "ALL PASSED" : "\\(failures) FAILURE(S)")'),
+          ])
+
+          print("patched 12 files")
+          PY
+      - name: Commit and push
+        run: |
+          git config user.name "Andrew"
+          git config user.email "s727276@users.noreply.github.com"
+          git add -A
+          git rm --quiet .github/workflows/tmp-261-patch.yml
+          git commit -m "Version 2.6.1: Fill Mac account in Setup Assistant without the Mac helper"
+          git push
