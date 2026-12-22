@@ -1,11 +1,11 @@
 #!/bin/bash
-# Build the unsigned Developer OS 2.5.0 IPA on your own Mac with one command.
+# Build the unsigned Developer OS 2.6.0 IPA on your own Mac with one command.
 # Usage: bash ~/DeveloperOS/tools/build_local.sh
 #        bash ~/DeveloperOS/tools/build_local.sh --xcode-only
 #
 # The script copies the project into ~/DeveloperOS-build and does all the build work there.
 # It prints a short plain line before each step, and speaks through VoiceOver in Terminal.
-# At the end the IPA is on the Desktop as DeveloperOS-2.5.0-unsigned.ipa.
+# At the end the IPA is on the Desktop as DeveloperOS-2.6.0-unsigned.ipa.
 # With --xcode-only, the script stops after it prepares everything and makes the Xcode
 # project, then opens the project in Xcode. Xcode builds and runs the app. No IPA is made.
 # Nothing is signed and no password, key, or Apple ID value is used or printed.
@@ -39,7 +39,7 @@ HENGE="$WORK/Henge"
 HUSK="$WORK/Husk"
 LLAMA="$WORK/llama.cpp"
 LOG="$WORK/build.log"
-IPA_NAME="DeveloperOS-2.5.0-unsigned.ipa"
+IPA_NAME="DeveloperOS-2.6.0-unsigned.ipa"
 IPA="$HOME/Desktop/$IPA_NAME"
 PROJECT="$HENGE/ios/DeveloperOS.xcodeproj"
 
