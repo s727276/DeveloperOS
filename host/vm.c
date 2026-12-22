@@ -319,6 +319,7 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
     if (getenv("HV_ACCOUNT_COMPAT")) account_compat = !c->installer; /* bring-up and tests */
     if (account_compat) hv_legacy_vmm_configure(&m);
     hv_dt_fixup_set_identity(c->installer ? NULL : &id);
+    hv_dt_fixup_set_boot_args(c->installer ? NULL : c->boot_args);
     dt_fixup_on = !c->installer && hv_dt_fixup_start(board.ram, board.ram_size, VMAPPLE_MEM,
                                                      c->product_name && *c->product_name ? c->product_name : id.product_name,
                                                      c->model_id && *c->model_id ? c->model_id : id.model);
