@@ -1,0 +1,46 @@
+(result, b) }
+         }
+         return fromMont(result)
+     }
+@@ -287,9 +303,11 @@
+         return limbs
+     }
+     static func pbkdf2(_ password: String, salt: Data, iterations: Int, length: Int = 32) -> Data {
++        guard !password.isEmpty, !salt.isEmpty, iterations > 0, length > 0 else { return Data() }
+         var out = [UInt8](repeating: 0, count: length)
+         let pw = Array(password.utf8).map { Int8(bitPattern: $0) }
+         let s = [UInt8](salt)
++        guard !pw.isEmpty, !s.isEmpty else { return Data() }
+         let status = s.withUnsafeBufferPointer { sp in
+             pw.withUnsafeBufferPointer { pp in
+                 CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), pp.baseAddress, pw.count,
+@@ -314,6 +332,12 @@
+ 
+     /// Second GrandSlam request: M1 from the server's salt s, iterations i and B.
+     static func complete(appleID: String, password: String, a: [UInt32], A: Data, salt: Data, iterations: Int, B: Data, scheme: String) throws -> (M1: Data, K: Data) {
++        guard !password.isEmpty, !salt.isEmpty, !B.isEmpty else {
++            throw DeveloperServicesError.message("Apple sent an answer MacBox could not read. Try again.")
++        }
++        guard iterations > 0, iterations <= 5_000_000 else {
++            throw DeveloperServicesError.message("Apple sent an unsupported sign-in round count (\(iterations)).")
++        }
+         let nBytes = Data(modulusHex.hexToBytes())
+         var g = [UInt32](repeating: 0, count: Mod2048.n)
+         g[0] = 2
+@@ -321,6 +345,9 @@
+         let k = Mod2048.limbs(from: sha(nBytes + pad(gBytes)))
+         let BLimbs = Mod2048.limbs(from: B)
+         let pbk = pbkdf2(password, salt: salt, iterations: iterations)
++        guard !pbk.isEmpty else {
++            throw DeveloperServicesError.message("MacBox could not make the sign-in key on this iPhone. Try again.")
++        }
+         var passwordKey = pbk
+         if scheme.lowercased().contains("s2k_fo") {
+             passwordKey = Data(pbk.map { String(format: "%02x", $0) }.joined().utf8)
+@@ -428,8 +455,15 @@
+         return nil
+     }
+ 
++    private static func makeURL(_ string: String) throws -> URL {
++        guard let url = URL(string: string) else {
++            throw DeveloperServicesEr
