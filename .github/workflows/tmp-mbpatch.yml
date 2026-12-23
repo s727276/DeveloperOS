@@ -17,7 +17,7 @@ jobs:
       - name: Apply patch
         run: |
           set -euo pipefail
-          cat .github/tmp-mbparts/part0 .github/tmp-mbparts/part1 .github/tmp-mbparts/part2 | sed 's/^B64://' | tr -d '\n' | base64 -d | xz -dc > /tmp/mb3.patch
+          cat .github/tmp-mbparts/part0 .github/tmp-mbparts/part1 .github/tmp-mbparts/part2 | tr -d '\n' | sed 's/B64://g' | base64 -d | xz -dc > /tmp/mb3.patch
           patch -p1 --no-backup-if-mismatch < /tmp/mb3.patch
           git config user.name "Freebuff"
           git config user.email "freebuff@users.noreply.github.com"
