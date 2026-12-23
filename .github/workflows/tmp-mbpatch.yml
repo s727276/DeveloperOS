@@ -1,3 +1,4 @@
+# retry 2
 name: MacBox onboarding patch
 on:
   push:
