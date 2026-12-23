@@ -234,6 +234,7 @@ struct MacBoxView: View {
             if let stage = session.bootStageText { parts.append(stage) }
         }
         if let error = session.errorNote { parts.append("Problem. \(error)") }
+        if let stop = session.stopInfo, stop != session.errorNote { parts.append(stop) }
         if let note = session.bootNote, note != session.errorNote, session.vmState == 1 || session.vmState == 3 || session.vmState == 4 {
             parts.append(note)
         }
@@ -259,12 +260,19 @@ struct MacBoxView: View {
         } else if !session.hasMachine {
             overlayButton("Install macOS", hint: "Opens the macOS installer. This is a large download.") { showInstall = true }
         } else if !session.agentReady {
-            HStack(spacing: 8) {
-                if session.vmState == 0 || session.vmState == 2 {
-                    overlayButton("Start Mac", hint: "Starts the hidden Mac.") { session.startMac() }
-                } else {
-                    overlayButton("Set up Mac helper", hint: "Opens Terminal in the Mac and types the helper setup command. Use it once after you finish Setup Assistant or reach the desktop.") { session.setUpMacHelper() }
-                    overlayButton("Stop Mac", hint: "Stops the hidden Mac.") { session.stopMac() }
+            VStack(alignment: .leading, spacing: 8) {
+                if session.vmState == 2, let note = session.stopInfo {
+                    overlayPill(note)
+                } else if session.safeModeOn, session.vmState == 1 || session.vmState == 3 || session.vmState == 4 {
+                    overlayPill("Safe mode")
+                }
+                HStack(spacing: 8) {
+                    if session.vmState == 0 || session.vmState == 2 {
+                        overlayButton("Start Mac", hint: session.safeModeOn ? "Starts the hidden Mac in safe mode: 2 CPUs, a smaller screen, 4 GB of memory and lighter graphics." : "Starts the hidden Mac.") { session.startMac() }
+                    } else {
+                        overlayButton("Set up Mac helper", hint: "Opens Terminal in the Mac and types the helper setup command. Use it once after you finish Setup Assistant or reach the desktop.") { session.setUpMacHelper() }
+                        overlayButton("Stop Mac", hint: "Stops the hidden Mac.") { session.stopMac() }
+                    }
                 }
             }
         }
