@@ -43,6 +43,16 @@ enum HengeLog {
     private static var started = false
     private static let writeLock = NSLock()
     private static let startTime = Date()
+    /// Guards the repeat filter, the rate table and the dropped-line count. Never held across a write.
+    private static let stateLock = NSLock()
+    /// Lines thrown away because the writer was busy: logging must never make a frame or VoiceOver wait.
+    private static var droppedLines = 0
+    private static var lastLineKey: String?
+    private static var lastLineAt = Date.distantPast
+    private static var logEveryAt: [String: Date] = [:]
+    private static let footprintLock = NSLock()
+    private static var lastFootprintAt = Date.distantPast
+    private static var footprintWhileStarting = false
 
     /// Recent lines, for the in-app viewer. Bounded so a long session cannot grow
     /// without limit.
@@ -287,6 +297,13 @@ enum HengeLog {
     /// - Parameter fromStream: true when the line came out of the captured pipe,
     ///   meaning the C side already sent it to os_log itself.
     private static func emit(_ line: String, fromStream: Bool) {
+        // Never make the caller wait: a frame or GPU thread that finds the writer busy drops the line
+        // (and it is counted), so a log write can never stall drawing or make VoiceOver sluggish.
+        guard writeLock.try() else {
+            stateLock.lock(); droppedLines += 1; stateLock.unlock()
+            return
+        }
+        defer { writeLock.unlock() }
         ringLock.lock()
         ring.append(line)
         if ring.count > ringLimit { ring.removeFirst(ring.count - ringLimit) }
@@ -310,7 +327,6 @@ enum HengeLog {
         // lines that explain why it died -- and those are the whole point of this
         // file. write(2) to a file lands in the page cache and is cheap.
         guard logFD >= 0, let data = (line + "\n").data(using: .utf8) else { return }
-        writeLock.lock()
         data.withUnsafeBytes { raw in
             var off = 0
             while off < raw.count {
@@ -319,13 +335,42 @@ enum HengeLog {
                 off += n
             }
         }
-        writeLock.unlock()
     }
 
     /// Log from Swift. Lands in the same stream as QEMU's own output.
+    /// Cheap and safe to call in a loop: a line that repeats the one before it within 2 s is dropped, and when
+    /// the writer is busy the line is dropped instead of blocking the caller.
     static func log(_ category: String, _ message: String) {
-        let t = Date().timeIntervalSince(startTime) * 1000
+        let now = Date()
+        let key = category + "\u{1}" + message
+        stateLock.lock()
+        if key == lastLineKey, now.timeIntervalSince(lastLineAt) < 2 {
+            stateLock.unlock()
+            return
+        }
+        lastLineKey = key
+        lastLineAt = now
+        stateLock.unlock()
+        let t = now.timeIntervalSince(startTime) * 1000
         emit(String(format: "[%9.2fms][%@] %@", t, category, message), fromStream: false)
+    }
+
+    /// Rate-limited log: at most one line every `seconds` for the same `key`. The message is built only when it
+    /// will be written. Use it for anything that runs often, instead of logging every time and filtering later.
+    static func logEvery(_ category: String, _ key: String, every seconds: Double, _ message: @autoclosure () -> String) {
+        let now = Date()
+        stateLock.lock()
+        let due = logEveryAt[key].map { now.timeIntervalSince($0) >= seconds } ?? true
+        if due { logEveryAt[key] = now }
+        stateLock.unlock()
+        guard due else { return }
+        log(category, message())
+    }
+
+    /// How many lines the busy-writer guard has dropped since launch.
+    static var droppedCount: Int {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return droppedLines
     }
 
     // MARK: - Context
@@ -385,8 +430,23 @@ enum HengeLog {
         return false
     }
 
-    /// Snapshot of process memory, the figure jetsam kills on.
+    /// Footprint lines are for a Mac that is starting: they show a memory kill coming. They are written at most
+    /// once every 60 s, and not at all while the Mac is only running or stopped.
+    static func setFootprintLogging(_ on: Bool) {
+        footprintLock.lock()
+        footprintWhileStarting = on
+        if on { lastFootprintAt = Date.distantPast } // the first line of a start is always written
+        footprintLock.unlock()
+    }
+
+    /// Snapshot of process memory, the figure jetsam kills on. Cheap when it will not be written.
     static func logFootprint(_ tag: String) {
+        let now = Date()
+        footprintLock.lock()
+        let due = footprintWhileStarting && now.timeIntervalSince(lastFootprintAt) >= 60
+        if due { lastFootprintAt = now }
+        footprintLock.unlock()
+        guard due else { return }
         henge_ios_jit_log_footprint(tag)
     }
 }

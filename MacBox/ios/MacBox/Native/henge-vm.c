@@ -168,6 +168,8 @@ static void on_exit(int reason) {
     stopped_blocks = hv_vm_machine()->stats.blocks;
     stopped_tx = hv_net_tx_frames;
     stopped_rx = hv_net_rx_frames;
+    /* One summary line for the drawing work of this Mac, before the GPU device goes. */
+    if (hv_vm_board() && hv_vm_board()->pvg) hv_pvg_lite_log_summary(hv_vm_board()->pvg, "stop");
     /* The restore stack owns separate USB workers for the installer session.
        Normal guest sessions release everything before another boot is allowed. */
     if (!installer_session) hv_vm_destroy();
@@ -322,6 +324,8 @@ static int boot_or_resume(const char *rom, const char *disk, const char *aux, ui
     fprintf(stderr, "henge: booting with %d CPUs, %llu MB RAM, a %zu MB JIT region\n", cpus, (unsigned long long)ram_mb,
             jit->size >> 20);
     if (hv_vm_create(&c, err, errlen) != 0) return failed_start();
+    /* The boot summary: passes, skipped, memory before jetsam. The stop line gives the totals. */
+    if (hv_vm_board() && hv_vm_board()->pvg) hv_pvg_lite_log_summary(hv_vm_board()->pvg, "boot");
     /* The serial port's bytes go to our ring instead of stdout (henge_vm_serial_read). */
     henge_vm_serial_clear();
     if (hv_vm_board()->uart) {

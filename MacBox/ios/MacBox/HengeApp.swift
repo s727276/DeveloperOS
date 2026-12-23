@@ -14,7 +14,6 @@ struct HengeApp: App {
         HengeLog.start()
         HengeLog.log("boot", "address space: \(henge_largest_reservation_gb()) GB can be reserved in one piece")
         EngineTuning.apply()
-        HengeLog.logFootprint("app-launch")
         JITBootstrap.noteLaunchState()
         Entitlements.logState("app")
         // HengeVibe's chrome: a red tab bar, a near-black navy navigation bar, and light text everywhere.

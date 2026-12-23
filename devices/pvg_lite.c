@@ -816,6 +816,10 @@ void hv_pvg_lite_destroy(HvPvgLite *p) {
     free(p);
 }
 
+void hv_pvg_lite_log_summary(HvPvgLite *p, const char *when) {
+    if (p && p->metal) hv_pvg_metal_log_summary(p->metal, when);
+}
+
 /* Instant resume. What the device keeps outside guest memory; its Metal side is not in it: that is made again from
    guest memory as the guest uses it, once hv_pvg_lite_quiesce has put back what only the GPU held. */
 typedef struct PvgState {

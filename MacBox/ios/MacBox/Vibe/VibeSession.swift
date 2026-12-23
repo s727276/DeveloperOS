@@ -183,6 +183,7 @@ final class VibeSession: ObservableObject {
         bootStartedAt = Date()
         beginBootProgress()
         HengeLog.log("vibe", "boot: engine ready, display \(mac.screen.width)x\(mac.screen.height), guest RAM \(ram) MB")
+        HengeLog.setFootprintLogging(true) // one footprint line a minute, only while the Mac is starting
         HengeLog.logFootprint("boot-before")
         var buffer = [CChar](repeating: 0, count: 256)
         HengeLog.log("vibe", "boot: henge_vm_boot begin")
@@ -196,6 +197,7 @@ final class VibeSession: ObservableObject {
             clearBootProgress()
             wantsRunning = false
             agentReady = false
+            HengeLog.setFootprintLogging(false)
             note("The Mac did not start. \(why)")
             return
         }
@@ -203,7 +205,6 @@ final class VibeSession: ObservableObject {
         used.lastUsed = Date()
         Machines.shared.update(used)
         HengeLog.log("vibe", "boot: Mac started, waiting for macOS and the helper")
-        HengeLog.logFootprint("boot-started")
         bootNote = "Waiting for the Mac to finish starting."
         while !Task.isCancelled {
             vmState = henge_vm_state()
@@ -220,13 +221,13 @@ final class VibeSession: ObservableObject {
                 if ready {
                     bootNote = nil
                     errorNote = nil
-                    HengeLog.logFootprint("boot-helper-ready")
+                    HengeLog.setFootprintLogging(false) // the Mac has started: no more footprint lines
                     resetForNewBoot()
                 }
             }
             updateBootProgress()
             bootLogTick += 1
-            if bootLogTick % 20 == 0 { HengeLog.logFootprint("boot") } // about every 10 s, so a memory kill shows it coming
+            HengeLog.logFootprint("boot") // written at most once every 60 s, and only while the Mac is starting
             if vmState == 2 {
                 agentReady = false
                 bootNote = nil
@@ -251,6 +252,7 @@ final class VibeSession: ObservableObject {
             }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
+        HengeLog.setFootprintLogging(false)
         HengeLog.log("vibe", "boot: loop ended, cancelled \(Task.isCancelled)")
     }
 

@@ -198,7 +198,8 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     unsigned shots;
     dispatch_source_t shot_timer;
 }
-- (void)complain:(NSString *)what;
+    - (void)complain:(NSString *)what;
+    - (void)logSummary:(const char *)when;
 - (HvObject *)object:(uint32_t)ref task:(uint32_t)task;
 - (void)drawCursor;
 - (BOOL)hasDisplayLayer;
@@ -274,6 +275,31 @@ static BOOL linear_texture_fits(id<MTLDevice> device, MTLTextureDescriptor *t, u
 
 static double now_seconds(void) {
     return (double)clock_gettime_nsec_np(CLOCK_MONOTONIC) * 1e-9;
+}
+
+/* Log gate for the drawing path: the same reason is written at most once every 10 seconds. A skipped or tight
+   frame must never make the GPU thread wait on a log write. No allocation and no lock: a small table keyed by
+   the address of a string literal. */
+static struct { _Atomic(const char *) key; _Atomic uint64_t last_ns; } g_log_gate[8];
+static int pvg_log_due(const char *key)
+{
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    for (int i = 0; i < 8; i++) {
+        const char *k = atomic_load(&g_log_gate[i].key);
+        if (k == NULL) {
+            if (__sync_bool_compare_and_swap(&g_log_gate[i].key, NULL, key)) {
+                atomic_store(&g_log_gate[i].last_ns, now);
+                return 1;
+            }
+            k = atomic_load(&g_log_gate[i].key);
+        }
+        if (k == key) {
+            if (now - atomic_load(&g_log_gate[i].last_ns) < 10ull * 1000000000ull) return 0;
+            atomic_store(&g_log_gate[i].last_ns, now);
+            return 1;
+        }
+    }
+    return 1;
 }
 
 /* Low memory pass skipping: on until the app says otherwise (the default fits an install without the increased
@@ -457,9 +483,23 @@ static MTLTextureDescriptor *descriptor_v2(const uint8_t *d) {
 @implementation HvReplay
 
 - (void)complain:(NSString *)what {
+    /* A "pass skipped" line is gated by its caller (pvg_log_due), at most once every 10 s for the same reason.
+       It is not kept in the set: the numbers in it change from frame to frame, so the set would grow without end. */
+    if ([what hasPrefix:@"pass skipped"]) { fprintf(stderr, "hengevm: pvg-metal: %s\n", what.UTF8String); return; }
     if ([complaints containsObject:what]) return;
     [complaints addObject:what];
     fprintf(stderr, "hengevm: pvg-metal: %s\n", what.UTF8String);
+}
+
+/* One summary line for the whole boot or stop: what was drawn, what was skipped, and the memory left before jetsam.
+   Nothing in the drawing path writes a line per frame or per pass. */
+- (void)logSummary:(const char *)when {
+    uint64_t avail = host_memory_available();
+    fprintf(stderr, "hengevm: pvg-metal: summary at %s: %llu passes, %llu skipped (large %llu, low memory %llu), "
+            "%llu execs, %llu draws, %llu failed; memory available before jetsam %llu MB\n",
+            (when && *when) ? when : "now", (unsigned long long)passes, (unsigned long long)(skipped_large + skipped_lowmem),
+            (unsigned long long)skipped_large, (unsigned long long)skipped_lowmem, (unsigned long long)execs,
+            (unsigned long long)draws, (unsigned long long)failed, (unsigned long long)(avail >> 20));
 }
 
 /* A kernel that does nothing. Metal's deserializer aborts the whole app when a compute pipeline's function is nil, which
@@ -1414,7 +1454,8 @@ typedef struct {
     uint64_t rtw = d.renderTargetWidth, rth = d.renderTargetHeight, rt_layers = d.renderTargetArrayLength;
     if ((rtw && rtw > 8192) || (rth && rth > 8192) || rt_layers > 1024 || (rtw && rth && rtw * rth > 4096ull * 4096ull)) {
         skipped_large++;
-        [self complain:[NSString stringWithFormat:@"pass skipped: render target %llux%llu, %llu layers is out of range", rtw, rth, rt_layers]];
+        if (pvg_log_due("pass skipped: render target out of range"))
+            [self complain:[NSString stringWithFormat:@"pass skipped: render target %llux%llu, %llu layers is out of range", rtw, rth, rt_layers]];
         return nil;
     }
     uint64_t need = 0;
@@ -1442,14 +1483,16 @@ typedef struct {
     }
     if (out_of_range) {
         skipped_large++;
-        [self complain:[NSString stringWithFormat:@"pass skipped: attachment size %llux%llu, level %u or slice %u is out of range",
-                        (unsigned long)d.colorAttachments[0].texture.width, (unsigned long)d.colorAttachments[0].texture.height,
-                        (unsigned)d.colorAttachments[0].level, (unsigned)d.colorAttachments[0].slice]];
+        if (pvg_log_due("pass skipped: attachment out of range"))
+            [self complain:[NSString stringWithFormat:@"pass skipped: attachment size %llux%llu, level %u or slice %u is out of range",
+                            (unsigned long)d.colorAttachments[0].texture.width, (unsigned long)d.colorAttachments[0].texture.height,
+                            (unsigned)d.colorAttachments[0].level, (unsigned)d.colorAttachments[0].slice]];
         return nil;
     }
     if (need > (512ull << 20)) {
         skipped_large++;
-        [self complain:[NSString stringWithFormat:@"pass skipped: its attachments need %llu MB, over the 512 MB limit", need >> 20]];
+        if (pvg_log_due("pass skipped: over 512 MB"))
+            [self complain:[NSString stringWithFormat:@"pass skipped: its attachments need %llu MB, over the 512 MB limit", need >> 20]];
         return nil;
     }
     uint64_t avail = host_memory_available();
@@ -1457,16 +1500,9 @@ typedef struct {
         BOOL tight = avail < (256ull << 20) || need + (96ull << 20) > avail;
         if (tight && atomic_load(&low_memory_skip)) {
             skipped_lowmem++;
-            [self complain:[NSString stringWithFormat:@"pass skipped: %llu MB asked, only %llu MB available before jetsam", need >> 20, avail >> 20]];
+            if (pvg_log_due("pass skipped: low memory"))
+                [self complain:[NSString stringWithFormat:@"pass skipped: %llu MB asked, only %llu MB available before jetsam", need >> 20, avail >> 20]];
             return nil;
-        }
-        if (tight) { /* increased memory limit in force: draw the pass, and say how tight memory was at most every 10 s */
-            static double told_at;
-            double now = now_seconds();
-            if (now - told_at > 10) {
-                told_at = now;
-                fprintf(stderr, "hengevm: pvg-metal: pass drawn: %llu MB asked, %llu MB available (low memory skip off)\n", need >> 20, avail >> 20);
-            }
         }
     }
     if (tracing) {
@@ -2302,13 +2338,7 @@ typedef struct {
     [self commit:cb channel:ch stamp:stamp complete:YES];
     double t2 = now_seconds();
     encode_time += t1 - t_begin, gpu_wait_time += t2 - t1;
-    if (++execs % 2000 == 0) {
-        static double t0;
-        if (!t0) t0 = now_seconds();
-        fprintf(stderr, "hengevm: pvg-metal: %llu execs, %llu draws, %llu failed, %llu synced, %llu remaps, %.0f s; encoding %.2f s, waiting for the GPU %.2f s\n", (unsigned long long)execs, (unsigned long long)draws, (unsigned long long)failed, (unsigned long long)synced, (unsigned long long)remaps, now_seconds() - t0, encode_time, gpu_wait_time);
-        fprintf(stderr, "hengevm: pvg-metal: %llu passes, %llu skipped (large %llu, low memory %llu)\n", (unsigned long long)passes, (unsigned long long)(skipped_large + skipped_lowmem), (unsigned long long)skipped_large, (unsigned long long)skipped_lowmem);
-        encode_time = gpu_wait_time = 0;
-    }
+    execs++; /* counted only: the one summary line at stop gives the totals, nothing is written in a frame */
     return YES;
 }
 
@@ -3032,6 +3062,15 @@ int hv_pvg_metal_frame(HvPvgMetal *m, const uint8_t **pixels, uint32_t *w, uint3
 @interface HvReplay (Resume)
 - (void)page:(HvObject *)o toGuest:(BOOL)down task:(uint32_t)task blit:(id<MTLBlitCommandEncoder> *)blit commandBuffer:(id<MTLCommandBuffer>)cb;
 @end
+
+/* One summary line for the boot or the stop of a Mac: passes, skipped and the memory left before jetsam.
+   Called from the boot and stop paths only, never from a frame. The counters are read where they stand: no wait,
+   so a summary can never hold up the GPU thread or a stop. */
+void hv_pvg_metal_log_summary(HvPvgMetal *m, const char *when) {
+    if (!m) return;
+    HvReplay *r = (__bridge HvReplay *)m;
+    [r logSummary:when];
+}
 
 /* Instant resume: the CPUs are stopped. Finish what the guest handed over, then copy what only the GPU holds (it drew
    into private memory and the guest has not asked for it back) into guest memory, where a replay made after a restore

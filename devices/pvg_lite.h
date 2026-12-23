@@ -72,5 +72,8 @@ void hv_pvg_metal_set_display_state(HvPvgMetal *m, const void *in, size_t len);
    on iOS (the safe default for installs without the increased memory limit entitlement), 0 = draw every valid
    pass (the entitlement is in force). Invalid or absurd passes are always skipped. */
 void hv_pvg_metal_set_low_memory_skip(int on);
+/* One summary line for the boot or the stop: passes, skipped (large, low memory), execs and memory left before jetsam. */
+void hv_pvg_metal_log_summary(HvPvgMetal *m, const char *when);
+void hv_pvg_lite_log_summary(HvPvgLite *p, const char *when);
 
 #endif
