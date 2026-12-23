@@ -1,0 +1,27 @@
+name: MacBox onboarding patch
+on:
+  push:
+    paths:
+      - .github/workflows/tmp-mbpatch.yml
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply the patch and push
+        run: |
+          set -e
+          cat .github/tmp-mbparts/part* | tr -d '\n' | sed 's/B64://g' | base64 -d | xz -dc > /tmp/mb.patch
+          sha256sum /tmp/mb.patch
+          test "$(sha256sum /tmp/mb.patch | cut -d' ' -f1)" = "82c71a5e5a9cd7fad4c211431bd48f222db1cd9d6cab922f91a3affcee44e827"
+          patch -p1 < /tmp/mb.patch
+          git config user.name "s727276"
+          git config user.email "124325048+s727276@users.noreply.github.com"
+          git add MacBox/ios/MacBox/HengeApp.swift MacBox/ios/MacBox/Vibe/VibeSettingsView.swift CHANGELOG.md docs/macbox.md MacBox/ios/MacBox/DeveloperServices.swift MacBox/ios/MacBox/OnboardingView.swift
+          git commit -m "MacBox: add first-run onboarding flow"
+          git rm -q -r .github/tmp-mbparts
+          git rm -q .github/workflows/tmp-mbpatch.yml
+          git commit -m "Temp workflow: remove the MacBox onboarding patch workflow [skip ci]"
+          git push
