@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Minimal entitlements for MacBoxJITHelper. The main MacBox app keeps the
+     increased-memory-limit entitlement in MacBox/Henge.personal.entitlements.
+     The helper must not ask for it: its provisioning profile does not include it. -->
+<dict>
+	<key>get-task-allow</key>
+	<true/>
+</dict>
+</plist>

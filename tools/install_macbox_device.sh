@@ -16,6 +16,8 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 IOS="$ROOT/MacBox/ios"
 PROJECT="$IOS/MacBox.xcodeproj"
 LOG="${MACBOX_DEVICE_LOG:-$ROOT/build/install-device.log}"
+# Entitlements for the main MacBox app target only. The JIT helper uses its own
+# minimal file (MacBoxJITHelper/MacBoxJITHelper.entitlements) set in project.yml.
 ENTITLEMENTS="MacBox/Henge.personal.entitlements"
 
 TEAM="${MACBOX_TEAM_ID:-}"
@@ -223,65 +225,237 @@ if xcrun --find devicectl >/dev/null 2>&1; then
     DEVICECTL_OK=true
 fi
 
-find_wired_iphones() {
+find_usb_iphones() {
+    # Prints one line for each iPhone seen on USB: UDID<TAB>Name<TAB>state.
+    # state is ready, locked, unpaired, or offline.
     local tmp="$ROOT/build/.macbox-devices.json" out=""
     mkdir -p "$ROOT/build" 2>/dev/null || true
     if [ "$DEVICECTL_OK" = true ]; then
         if xcrun devicectl list devices --json-output "$tmp" >/dev/null 2>&1; then
-            out="$(python3 -I -c 'import json,sys
+            out="$(python3 -I - "$tmp" <<'PY' 2>/dev/null || true
+import json, os, subprocess, sys
+
+path = sys.argv[1]
+lock_path = path + ".lock.json"
+
+def field(d, *names):
+    for n in names:
+        v = d.get(n)
+        if v is not None and str(v) != "":
+            return str(v)
+    return ""
+
 try:
-    d = json.load(open(sys.argv[1]))
+    doc = json.load(open(path))
 except Exception:
     sys.exit(0)
-for dev in ((d.get("result") or {}).get("devices") or []):
+
+def lock_state(udid):
+    # True = locked, False = unlocked, None = could not tell.
+    try:
+        os.remove(lock_path)
+    except OSError:
+        pass
+    out = ""
+    try:
+        r = subprocess.run(
+            ["xcrun", "devicectl", "device", "info", "lockState", "--device", udid,
+             "-q", "--json-output", lock_path],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20, text=True)
+        out = r.stdout or ""
+    except Exception:
+        pass
+    try:
+        ldoc = json.load(open(lock_path))
+        res = ldoc.get("result") or {}
+        if isinstance(res.get("passcodeRequired"), bool):
+            return res["passcodeRequired"]
+        ls = res.get("lockState")
+        if isinstance(ls, dict):
+            if isinstance(ls.get("passcodeRequired"), bool):
+                return ls["passcodeRequired"]
+            s = str(ls.get("lockState") or "").lower()
+            if "unlocked" in s:
+                return False
+            if "locked" in s:
+                return True
+        elif isinstance(ls, str):
+            s = ls.lower()
+            if "unlocked" in s:
+                return False
+            if "locked" in s:
+                return True
+    except Exception:
+        pass
+    low = out.lower()
+    if any(w in low for w in ("passcode", "unlock", "locked")):
+        return True
+    return None
+
+for dev in ((doc.get("result") or {}).get("devices") or []):
     hw = dev.get("hardwareProperties") or {}
-    conn = dev.get("connectionProperties") or {}
     dp = dev.get("deviceProperties") or {}
-    udid = str(hw.get("udid") or dev.get("identifier") or "")
-    name = str(dp.get("name") or hw.get("marketingName") or "iPhone")
-    platform = str(hw.get("platform") or "").lower()
-    dtype = str(hw.get("deviceType") or "").lower()
-    transport = str(conn.get("transportType") or "").lower()
-    is_ios = platform in ("ios", "iphoneos") or "iphone" in (dtype + " " + name).lower()
-    is_wired = ("wired" in transport) or ("usb" in transport)
-    if udid and is_ios and "iphone" in (dtype + " " + name).lower() and is_wired:
-        print("%s\t%s" % (udid, name))
-' "$tmp" 2>/dev/null || true)"
-            rm -f "$tmp" 2>/dev/null || true
-            if [ -n "$out" ]; then
-                printf '%s\n' "$out"
-                return 0
-            fi
-            # devicectl worked and found no wired iPhone. Do not wait for xctrace.
+    conn = dev.get("connectionProperties") or {}
+    udid = field(hw, "udid") or field(dev, "identifier")
+    name = field(dp, "name", "marketingName") or field(hw, "marketingName") or "iPhone"
+    platform = (field(hw, "platform", "deviceType") or field(dp, "platformIdentifier")).lower()
+    dtype = field(hw, "deviceType").lower()
+    ptype = field(hw, "productType").lower()
+    reality = field(hw, "reality").lower()
+    transport = field(conn, "transportType").lower()
+    text = " ".join([dtype, ptype, platform, name]).lower()
+    if not udid or "sameMachine" in transport or "simulator" in (reality + " " + transport):
+        continue
+    if "ipad" in text or not ("iphone" in text or "ios" in platform.split()):
+        continue
+    if "wired" not in transport and "usb" not in transport:
+        continue
+    pairing = field(conn, "pairingState").lower()
+    tunnel = field(conn, "tunnelState").lower()
+    if pairing != "paired":
+        print("%s\t%s\tunpaired" % (udid, name))
+        continue
+    lock = lock_state(udid)
+    if lock is True:
+        print("%s\t%s\tlocked" % (udid, name))
+    elif lock is False:
+        print("%s\t%s\tready" % (udid, name))
+    elif tunnel in ("connected", "available"):
+        print("%s\t%s\tready" % (udid, name))
+    # Otherwise the phone is not reachable now (it was unplugged). Skip it.
+PY
+)"
+            rm -f "$tmp" "$tmp.lock.json" 2>/dev/null || true
+            printf '%s\n' "$out" | sed '/^$/d'
             return 0
         fi
     fi
-    xcrun xctrace list devices 2>/dev/null \
-        | grep -E 'iPhone.*\([0-9A-Fa-f-]{20,}\)[[:space:]]*$' \
-        | sed -E 's/^(.+) \(([0-9A-Fa-f-]{20,})\)[[:space:]]*$/\2\t\1/' || true
+    if ! xcrun --find xctrace >/dev/null 2>&1; then
+        return 0
+    fi
+    xcrun xctrace list devices 2>/dev/null | python3 -I -c '
+import re, sys
+section = ""
+for raw in sys.stdin:
+    line = raw.strip()
+    if line.startswith("==") and line.endswith("=="):
+        section = line.lower()
+        continue
+    if "simulator" in section:
+        continue
+    m = re.match(r"^(.+) \(([0-9.]+)\) \(([0-9A-Fa-f-]{20,})\)$", line)
+    if not m:
+        continue
+    name, _ver, udid = m.groups()
+    if "iphone" not in (name + " " + line).lower() or "ipad" in name.lower():
+        continue
+    state = "offline" if "offline" in section else "ready"
+    print("%s\t%s\t%s" % (udid, name.strip(), state))
+' 2>/dev/null || true
 }
 
+IPHONES="$(find_usb_iphones)"
+IPHONE_COUNT=0
+READY=""
+HAS_UNPAIRED=false
+HAS_LOCKED=false
+while IFS="$(printf '\t')" read -r u nm st; do
+    [ -n "$u" ] || continue
+    IPHONE_COUNT=$((IPHONE_COUNT + 1))
+    case "$st" in
+        ready)
+            say "Connected iPhone: ${nm:-iPhone} ($u). Ready."
+            READY="${READY}${u}"$'\t'"${nm:-iPhone}"$'\n'
+            ;;
+        locked)
+            HAS_LOCKED=true
+            say "Connected iPhone: ${nm:-iPhone} ($u). Locked."
+            ;;
+        unpaired)
+            HAS_UNPAIRED=true
+            say "Connected iPhone: ${nm:-iPhone} ($u). Not trusted on this Mac yet."
+            ;;
+        *)
+            say "iPhone found: ${nm:-iPhone} ($u). Offline or not ready."
+            ;;
+    esac
+done <<EOF
+$IPHONES
+EOF
+
+READY_COUNT="$(printf '%s\n' "$READY" | sed '/^$/d' | wc -l | tr -d ' ')"
+
 if [ -n "$DEVICE" ]; then
-    say "Using iPhone: $DEVICE"
+    DEVICE_STATE=""
+    DEVICE_NAME=""
+    while IFS="$(printf '\t')" read -r u nm st; do
+        if [ "$u" = "$DEVICE" ]; then
+            DEVICE_STATE="$st"
+            DEVICE_NAME="$nm"
+        fi
+    done <<EOF
+$IPHONES
+EOF
+    case "$DEVICE_STATE" in
+        ready)
+            say "Using iPhone: ${DEVICE_NAME:-iPhone} ($DEVICE)."
+            ;;
+        locked)
+            say "The iPhone $DEVICE is connected by USB, but it is locked."
+            say "Unlock the iPhone and try again."
+            exit 1
+            ;;
+        unpaired)
+            say "The iPhone $DEVICE is connected by USB, but this Mac is not paired with it."
+            say "Unlock the iPhone and tap Trust on it, then try again."
+            exit 1
+            ;;
+        '')
+            if [ "$IPHONE_COUNT" -eq 0 ]; then
+                say "No iPhone is connected by USB. Connect the cable, unlock the phone and tap Trust on it."
+            else
+                say "The iPhone $DEVICE is not connected by USB."
+                say "Connect the cable, unlock the phone and tap Trust on it, then try again."
+            fi
+            exit 1
+            ;;
+        *)
+            say "The iPhone $DEVICE is connected by USB, but it is not ready."
+            say "Unlock the iPhone and tap Trust on it, then try again."
+            exit 1
+            ;;
+    esac
 else
-    IPHONES="$(find_wired_iphones)"
-    IPHONE_COUNT="$(printf '%s\n' "$IPHONES" | sed '/^$/d' | wc -l | tr -d ' ')"
     if [ "$IPHONE_COUNT" -eq 0 ]; then
-        say "No iPhone is connected by USB. Connect the iPhone with a USB cable, unlock it, and try again."
+        say "No iPhone is connected by USB. Connect the cable, unlock the phone and tap Trust on it."
         exit 1
-    elif [ "$IPHONE_COUNT" -eq 1 ]; then
-        DEVICE="$(printf '%s\n' "$IPHONES" | sed -n '1p' | cut -f1)"
-        IPHONE_NAME="$(printf '%s\n' "$IPHONES" | sed -n '1p' | cut -f2)"
-        say "Using iPhone: ${IPHONE_NAME:-iPhone} ($DEVICE)"
+    fi
+    if [ "$READY_COUNT" -eq 0 ]; then
+        if [ "$HAS_UNPAIRED" = true ]; then
+            say "The iPhone is connected by USB, but this Mac is not paired with it."
+            say "Unlock the iPhone and tap Trust on it, then try again."
+        elif [ "$HAS_LOCKED" = true ]; then
+            say "The iPhone is connected by USB, but it is locked."
+            say "Unlock the iPhone and try again."
+        else
+            say "The iPhone is connected by USB, but it is not ready."
+            say "Unlock the iPhone and tap Trust on it, then try again."
+        fi
+        exit 1
+    fi
+    if [ "$READY_COUNT" -eq 1 ]; then
+        DEVICE="$(printf '%s\n' "$READY" | sed -n '1p' | cut -f1)"
+        IPHONE_NAME="$(printf '%s\n' "$READY" | sed -n '1p' | cut -f2)"
+        say "Using iPhone: ${IPHONE_NAME:-iPhone} ($DEVICE)."
     else
-        say "More than one iPhone is connected."
+        say "More than one iPhone is connected by USB and ready."
         n=1
         while IFS="$(printf '\t')" read -r u nm; do
             [ -n "$u" ] || continue
             say "$n. ${nm:-iPhone} ($u)"
             n=$((n + 1))
         done <<EOF
-$IPHONES
+$READY
 EOF
         if [ -t 0 ]; then
             say "Type the number for your iPhone and press Return."
@@ -294,8 +468,9 @@ EOF
                 say "That number is not in the list. Run the command again and type a number."
                 exit 1
             fi
-            DEVICE="$(printf '%s\n' "$IPHONES" | sed -n "${choice}p" | cut -f1)"
-            say "Using iPhone: $DEVICE"
+            DEVICE="$(printf '%s\n' "$READY" | sed -n "${choice}p" | cut -f1)"
+            IPHONE_NAME="$(printf '%s\n' "$READY" | sed -n "${choice}p" | cut -f2)"
+            say "Using iPhone: ${IPHONE_NAME:-iPhone} ($DEVICE)."
         else
             say "Run the command again with --device UDID to choose one iPhone."
             exit 1
@@ -344,7 +519,6 @@ if ! ( cd "$IOS" && xcodebuild \
         DEVELOPMENT_TEAM="$TEAM" \
         CODE_SIGN_STYLE=Automatic \
         HENGE_ENTITLEMENTS="$ENTITLEMENTS" \
-        CODE_SIGN_ENTITLEMENTS="$ENTITLEMENTS" \
         build ) >>"$LOG" 2>&1; then
     diagnose_failure
     exit 1

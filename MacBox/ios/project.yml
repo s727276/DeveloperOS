@@ -194,11 +194,15 @@ targets:
       - path: MacBoxJITHelper
         excludes:
           - "Info.plist"
+          - "MacBoxJITHelper.entitlements"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(MACBOX_BUNDLE_IDENTIFIER).JITHelper
         PRODUCT_NAME: MacBoxJITHelper
         INFOPLIST_FILE: MacBoxJITHelper/Info.plist
+        # The helper has its own minimal entitlements. It must not use the app's file:
+        # its provisioning profile does not include the increased memory limit entitlement.
+        CODE_SIGN_ENTITLEMENTS: MacBoxJITHelper/MacBoxJITHelper.entitlements
         GENERATE_INFOPLIST_FILE: NO
         APPLICATION_EXTENSION_API_ONLY: YES
         CODE_SIGN_STYLE: Automatic
