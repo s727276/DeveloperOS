@@ -510,6 +510,13 @@ long henge_share_agent_seen(void) { return hv_share_agent_seen(); }
 void henge_vm_set_display(uint32_t width, uint32_t height) { hv_pvg_lite_set_mode(width, height); }
 void henge_vm_set_display_mm(uint32_t width_mm, uint32_t height_mm) { hv_pvg_lite_set_size_mm(width_mm, height_mm); }
 
+/* GPU replay low memory pass skipping (pvg_metal.m), set before a boot: 1 for an install without the increased
+   memory limit entitlement, 0 for one with it. */
+void henge_vm_set_low_memory_skip(int on) {
+    hv_pvg_metal_set_low_memory_skip(on);
+    fprintf(stderr, "hengevm: pvg: low memory skip %s (increased memory limit %s)\n", on ? "on" : "off", on ? "no" : "yes");
+}
+
 void henge_vm_key(uint16_t code, int down) {
     if (!lock_running()) return;
     hv_vm_key(code, down);

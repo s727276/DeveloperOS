@@ -12,20 +12,25 @@ enum GuestMemory {
         let free = (try? mac.directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage ?? 0
         let room = free > 0 ? UInt64(max(free - (2 << 30), 0)) >> 20 : UInt64.max
+        // Tell the GPU replay how to treat low memory before this Mac starts, and log the mode.
+        Entitlements.applyLowMemorySkipMode()
+        let increased = Entitlements.increasedMemory
         // The address space held for Mac apps since JIT came on would otherwise leave only ~2.5 GB in one piece.
         henge_ios_release_high_hold()
         let reach = henge_largest_mapping_mb()
-        // MacBox: leave 1.5 GB for iOS and the GPU driver. With 6 GB for the Mac, the Metal driver ran out of
-        // memory at boot and aborted in IOGPUCommandBufferStorageAllocResourceAtIndex. Never shrink the Mac
-        // below 3 GB for this reason alone, and keep the old size when the device has room (0 = no answer).
+        // MacBox: without the increased memory limit, leave 1.5 GB for iOS and the GPU driver. With 6 GB for the
+        // Mac, the Metal driver ran out of memory at boot and aborted in IOGPUCommandBufferStorageAllocResourceAtIndex.
+        // Never shrink the Mac below 3 GB for this reason alone. With the entitlement the cap is off: the Mac gets
+        // the memory you chose, up to the existing safe limit (free storage and address space).
         let availMB = UInt64(henge_ios_available_memory()) >> 20
         var cap = UInt64.max
-        if availMB > 0 {
+        if availMB > 0 && !increased {
             let safe = availMB > 1536 ? (availMB - 1536) / 512 * 512 : 0
             cap = max(safe, min(UInt64(mac.ramMB), 3072, availMB / 512 * 512))
         }
         let ram = min(UInt64(mac.ramMB), room, reach > 512 ? reach - 512 : 0, cap) / 512 * 512
-        HengeLog.log("session", "guest RAM \(ram) MB (asked \(mac.ramMB), disk room \(room), largest mapping \(reach), available \(availMB) MB, cap \(cap))")
+        let capText = cap == UInt64.max ? "none" : "\(cap) MB"
+        HengeLog.log("session", "guest RAM \(ram) MB (asked \(mac.ramMB), disk room \(room), largest mapping \(reach), available \(availMB) MB, cap \(capText), increased memory limit \(increased ? "yes" : "no"))")
         return ram
     }
 }

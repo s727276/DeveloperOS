@@ -34,6 +34,8 @@ struct VibeSettingsView: View {
     @State private var setupLanguage = VibeSettings.setupLanguage
     @State private var setupRegion = VibeSettings.setupRegion
     @State private var proximityLockOn = VibeSettings.proximityLockOn
+    @State private var entitlementNote: String?
+    @State private var entitlementCheck = 0
 
     private var macPasswordSaved: Bool { VibeSettings.hasMacPassword }
     private var appleIDSaved: Bool { VibeSettings.hasAppleID }
@@ -55,6 +57,7 @@ struct VibeSettingsView: View {
                 webRemoteSection
                 vaultSection
                 jitSection
+                diagnosticsSection
                 aboutSection
                 creditsSection
             }
@@ -616,6 +619,64 @@ struct VibeSettingsView: View {
         .listRowBackground(Desk.card)
     }
 
+    // MARK: Diagnostics
+
+    /// Reads again on each use; bumping `entitlementCheck` makes the section redraw.
+    private var diagnosis: Entitlements.Snapshot {
+        _ = entitlementCheck
+        return Entitlements.snapshot()
+    }
+
+    private var diagnosticsSection: some View {
+        Section {
+            Text("Entitlement checker. It shows what iOS gave this install, not what the app asked for.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            LabeledContent("Increased memory limit", value: diagnosis.increasedMemory ? "Yes" : "No")
+                .accessibilityLabel("Increased memory limit: \(diagnosis.increasedMemory ? "Yes" : "No")")
+            LabeledContent("Extended virtual addressing", value: diagnosis.extendedAddressing ? "On" : "Off")
+                .accessibilityLabel("Extended virtual addressing: \(diagnosis.extendedAddressing ? "On" : "Off")")
+            LabeledContent("Memory limit at launch", value: diagnosis.memoryLimitText)
+                .accessibilityLabel("Memory limit at launch: \(diagnosis.memoryLimitText)")
+            LabeledContent("JIT", value: session.jitReady ? "On" : (jit.starting ? "Starting" : "Off"))
+                .accessibilityLabel("JIT: \(session.jitReady ? "On" : (jit.starting ? "Starting" : "Off"))")
+            LabeledContent("Skipped frames when memory is low", value: diagnosis.lowMemorySkip ? "On" : "Off")
+                .accessibilityLabel("Skipped frames when memory is low: \(diagnosis.lowMemorySkip ? "On" : "Off")")
+            Text(Entitlements.explanation)
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(Entitlements.explanation)
+            Button("Check entitlements again") { checkEntitlements() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                .accessibilityLabel("Check entitlements again")
+                .accessibilityHint("Reads the entitlements of this install again, shows them and writes the result to the log.")
+            if let entitlementNote {
+                Text(entitlementNote)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.good)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(entitlementNote)
+            }
+        } header: {
+            Text("Diagnostics").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
+    }
+
+    private func checkEntitlements() {
+        entitlementCheck += 1
+        Entitlements.logState("entitlement-check")
+        let s = diagnosis
+        let jitText = session.jitReady ? "On" : (jit.starting ? "Starting" : "Off")
+        let line = "Increased memory limit: \(s.increasedMemory ? "Yes" : "No"). Extended virtual addressing: \(s.extendedAddressing ? "On" : "Off"). Memory limit at launch: \(s.memoryLimitText). JIT: \(jitText). Skipped frames when memory is low: \(s.lowMemorySkip ? "On" : "Off")."
+        entitlementNote = line
+        UIAccessibility.post(notification: .announcement, argument: line)
+    }
+
     // MARK: About
 
     private var aboutSection: some View {
@@ -671,6 +732,8 @@ struct VibeSettingsView: View {
         appleCodeField = ""
         appleNote = nil
         proximityLockOn = VibeSettings.proximityLockOn
+        entitlementNote = nil
+        entitlementCheck += 1
     }
 
     private func setReturnLineBreak(_ on: Bool) {

@@ -276,6 +276,14 @@ static double now_seconds(void) {
     return (double)clock_gettime_nsec_np(CLOCK_MONOTONIC) * 1e-9;
 }
 
+/* Low memory pass skipping: on until the app says otherwise (the default fits an install without the increased
+   memory limit entitlement). 0 when that entitlement is in force: valid passes are drawn even when memory is tight. */
+static _Atomic int low_memory_skip = 1;
+
+void hv_pvg_metal_set_low_memory_skip(int on) {
+    atomic_store(&low_memory_skip, on ? 1 : 0);
+}
+
 /* How the half-float display surface is shown. WindowServer writes DISPLAY-ENCODED values there (extended sRGB: the guest's gray 128 is
    0.502, measured with the colour probe), so mode 0 passes them through. Mode 1 treats them as LINEAR light and applies the sRGB encode,
    which is what this code did before (and was only right for a linear display profile such as ACES CG Linear: with every other profile
@@ -1445,10 +1453,21 @@ typedef struct {
         return nil;
     }
     uint64_t avail = host_memory_available();
-    if (avail && (avail < (256ull << 20) || need + (96ull << 20) > avail)) {
-        skipped_lowmem++;
-        [self complain:[NSString stringWithFormat:@"pass skipped: %llu MB asked, only %llu MB available before jetsam", need >> 20, avail >> 20]];
-        return nil;
+    if (avail) {
+        BOOL tight = avail < (256ull << 20) || need + (96ull << 20) > avail;
+        if (tight && atomic_load(&low_memory_skip)) {
+            skipped_lowmem++;
+            [self complain:[NSString stringWithFormat:@"pass skipped: %llu MB asked, only %llu MB available before jetsam", need >> 20, avail >> 20]];
+            return nil;
+        }
+        if (tight) { /* increased memory limit in force: draw the pass, and say how tight memory was at most every 10 s */
+            static double told_at;
+            double now = now_seconds();
+            if (now - told_at > 10) {
+                told_at = now;
+                fprintf(stderr, "hengevm: pvg-metal: pass drawn: %llu MB asked, %llu MB available (low memory skip off)\n", need >> 20, avail >> 20);
+            }
+        }
     }
     if (tracing) {
         id<MTLTexture> c0 = d.colorAttachments[0].texture;
@@ -2791,7 +2810,7 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
             r->shot_timer = timer;
         }
 #endif
-        fprintf(stderr, "hengevm: pvg-metal: drawing on %s\n", dev.name.UTF8String);
+        fprintf(stderr, "hengevm: pvg-metal: drawing on %s; low memory skip %s\n", dev.name.UTF8String, atomic_load(&low_memory_skip) ? "on" : "off");
         return (HvPvgMetal *)CFBridgingRetain(r);
     }
 }

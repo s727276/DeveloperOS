@@ -3,10 +3,49 @@ import Foundation
 /// What this install was actually signed with: the entitlements in the project are only a
 /// request, and a signing certificate without them leaves them out.
 enum Entitlements {
-    static let increasedMemory = has("com.apple.developer.kernel.increased-memory-limit")
-    static let extendedAddressing = has("com.apple.developer.kernel.extended-virtual-addressing")
+    /// Read again on each use, so the Diagnostics checker and a new boot show the real state now.
+    static var increasedMemory: Bool { has("com.apple.developer.kernel.increased-memory-limit") }
+    static var extendedAddressing: Bool { has("com.apple.developer.kernel.extended-virtual-addressing") }
     /// What iOS allowed when the app opened, before the JIT region took its share.
     static let memoryLimitAtLaunch = henge_available_memory()
+
+    /// The same answers as one read, for the Diagnostics section. `lowMemorySkip` is the GPU replay
+    /// rule: skip a Mac frame when memory is low only when the increased memory limit is not in force.
+    struct Snapshot {
+        let increasedMemory: Bool
+        let extendedAddressing: Bool
+        let memoryLimitAtLaunch: UInt64
+        let memoryLimitText: String
+        let lowMemorySkip: Bool
+    }
+
+    static func snapshot() -> Snapshot {
+        let increased = has("com.apple.developer.kernel.increased-memory-limit")
+        let extended = has("com.apple.developer.kernel.extended-virtual-addressing")
+        let limit = UInt64(memoryLimitAtLaunch)
+        let text = limit > 0 ? String(format: "%.1f GB", Double(limit) / 1_073_741_824.0) : "Not reported"
+        return Snapshot(increasedMemory: increased, extendedAddressing: extended, memoryLimitAtLaunch: limit,
+                        memoryLimitText: text, lowMemorySkip: !increased)
+    }
+
+    /// Plain words for the Diagnostics section.
+    static let explanation = "The entitlement checker reads what iOS gave this install, not what the app asked for. Increased memory limit lets MacBox hold the Mac's memory outside the normal app limit; the Mac gets the memory you chose, up to the safe limit, and the GPU replay draws every valid Mac frame even when free memory is low. Without it, MacBox gives the Mac less memory and skips a Mac frame when free memory is low, so the Metal driver does not abort the app. Extended virtual addressing gives the app more room for the Mac's memory. JIT must be on for the Mac to run."
+
+    /// Writes the state of this install to Documents/henge.log and returns the plain line.
+    @discardableResult
+    static func logState(_ tag: String = "entitlement") -> String {
+        let s = snapshot()
+        let line = "Increased memory limit: \(s.increasedMemory ? "yes" : "no"); extended virtual addressing: \(s.extendedAddressing ? "on" : "off"); memory limit at launch: \(s.memoryLimitText); low memory pass skip: \(s.lowMemorySkip ? "on" : "off")"
+        HengeLog.log(tag, line)
+        return line
+    }
+
+    /// Tells the GPU replay how to treat low memory, before a Mac starts, and logs the mode.
+    static func applyLowMemorySkipMode() {
+        let s = snapshot()
+        henge_vm_set_low_memory_skip(s.lowMemorySkip ? 1 : 0)
+        HengeLog.log("entitlement", "pvg: low memory skip \(s.lowMemorySkip ? "on" : "off") (increased memory limit \(s.increasedMemory ? "yes" : "no"))")
+    }
 
     private typealias CreateFromSelf = @convention(c) (CFAllocator?) -> CFTypeRef?
     private typealias CopyValue = @convention(c) (CFTypeRef, CFString, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> CFTypeRef?

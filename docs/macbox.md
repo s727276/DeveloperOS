@@ -150,6 +150,25 @@ To leave the Mac screen, use the VoiceOver escape gesture: two-finger scrub.
 You can also choose Go to Mac text box in the rotor actions.
 Focus goes back to the Mac text box. The tabs below stay reachable.
 
+## Entitlement checker and low memory frames
+
+Settings has a Diagnostics section, the entitlement checker.
+It reads what iOS gave this install, not what the app asked for.
+VoiceOver reads each line:
+
+- Increased memory limit: Yes or No.
+- Extended virtual addressing: On or Off.
+- Memory limit at launch, in GB.
+- JIT: On, Starting or Off.
+- Skipped frames when memory is low: On or Off.
+
+The section explains what these mean. The Check entitlements again button reads again and speaks the result. MacBox also writes the same line to `Documents/henge.log` at launch and at each boot.
+
+When the increased memory limit is on, the Mac gets the memory you chose, up to the safe limit, and the GPU draws every valid Mac frame even when free memory is low.
+When it is off, MacBox gives the Mac less memory and skips a Mac frame when free memory is low, so the Metal driver does not abort the app.
+An invalid or absurd GPU pass is always skipped.
+At boot the log shows the mode: `pvg: low memory skip on/off (increased memory limit yes/no)`.
+
 ## What MacBox does not have
 
 No chat screen.

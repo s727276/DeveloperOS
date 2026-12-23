@@ -68,5 +68,9 @@ void hv_pvg_lite_debug(HvPvgLite *p, FILE *f);
 void hv_pvg_metal_quiesce(HvPvgMetal *m);
 size_t hv_pvg_metal_display_state(HvPvgMetal *m, void *out, size_t cap);
 void hv_pvg_metal_set_display_state(HvPvgMetal *m, const void *in, size_t len);
+/* Low memory pass skipping, set before a boot: 1 = skip a render pass when this process is short of memory and
+   on iOS (the safe default for installs without the increased memory limit entitlement), 0 = draw every valid
+   pass (the entitlement is in force). Invalid or absurd passes are always skipped. */
+void hv_pvg_metal_set_low_memory_skip(int on);
 
 #endif

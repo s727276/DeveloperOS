@@ -16,7 +16,7 @@ struct HengeApp: App {
         EngineTuning.apply()
         HengeLog.logFootprint("app-launch")
         JITBootstrap.noteLaunchState()
-        HengeLog.log("app", "increased memory limit: \(Entitlements.increasedMemory ? "yes" : "no"); extended addressing: \(Entitlements.extendedAddressing ? "yes" : "no"); limit \(Entitlements.memoryLimitAtLaunch >> 20) MB")
+        Entitlements.logState("app")
         // HengeVibe's chrome: a red tab bar, a near-black navy navigation bar, and light text everywhere.
         let tabBar = UITabBarAppearance()
         tabBar.configureWithOpaqueBackground()
