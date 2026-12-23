@@ -15,6 +15,8 @@ struct VibeSettingsView: View {
     @State private var pairingNote: String?
     @State private var showInstall = false
     @State private var importingPairing = false
+    @State private var importingReinstallPairing = false
+    @State private var reinstallPairingNote: String?
     @State private var keepAwakeOn = VibeSettings.keepAwake
     @State private var webRemoteOn = VibeSettings.webRemoteOn
     @State private var webPIN = VibeSettings.webPIN
@@ -60,6 +62,7 @@ struct VibeSettingsView: View {
                 webRemoteSection
                 vaultSection
                 jitSection
+                reinstallPairingSection
                 anisetteSection
                 diagnosticsSection
                 aboutSection
@@ -88,7 +91,51 @@ struct VibeSettingsView: View {
                 }
                 if let pairingNote { UIAccessibility.post(notification: .announcement, argument: pairingNote) }
             }
+            .fileImporter(isPresented: $importingReinstallPairing, allowedContentTypes: [.propertyList, .data]) { result in
+                switch result {
+                case .success(let url):
+                    do {
+                        try VibePairingFileStore.importFile(from: url)
+                        reinstallPairingNote = "Pairing file saved. It is used to install MacBox again."
+                        HengeLog.log("onboarding", "pairing file: saved for reinstall")
+                    } catch {
+                        reinstallPairingNote = error.localizedDescription
+                        HengeLog.log("onboarding", "pairing file: import failed")
+                    }
+                case .failure(let failure):
+                    reinstallPairingNote = "The pairing file was not imported: \(failure.localizedDescription)"
+                }
+                if let reinstallPairingNote { UIAccessibility.post(notification: .announcement, argument: reinstallPairingNote) }
+            }
         }
+    }
+
+    // MARK: MacBox reinstall pairing file
+
+    private var reinstallPairingSection: some View {
+        Section {
+            LabeledContent("Pairing file for MacBox reinstall", value: VibePairingFileStore.isReady ? "Saved" : "None")
+                .accessibilityLabel("Pairing file for MacBox reinstall: \(VibePairingFileStore.isReady ? "saved" : "none")")
+            Button(VibePairingFileStore.isReady ? "Replace pairing file from Files" : "Import pairing file from Files") { importingReinstallPairing = true }
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Desk.accentLight)
+                .accessibilityLabel(VibePairingFileStore.isReady ? "Replace pairing file for MacBox reinstall" : "Import pairing file for MacBox reinstall")
+                .accessibilityHint("Opens the Files picker. Pick your pairing file. MacBox uses it to install MacBox again with a new signing profile, without SideStore.")
+            if let reinstallPairingNote {
+                Text(reinstallPairingNote)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.good)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(reinstallPairingNote)
+            }
+            Text("MacBox uses this pairing file to sign itself with a new profile and install itself again, so Increased Memory Limit stays on. Its contents stay in this app's protected keychain storage and are never shown or logged.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            Text("MacBox reinstall").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
     }
 
     // MARK: Mac

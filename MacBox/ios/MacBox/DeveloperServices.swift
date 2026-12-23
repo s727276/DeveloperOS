@@ -738,17 +738,20 @@ enum DeveloperServices {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard (200..<300).contains(status) else { throw DeveloperServicesError.message(errorText(json(data), status)) }
             let body = json(data)
-            var caps: [String: Bool] = [:]
+            // The list request asks for include=bundleIdCapabilities. Each included
+            // resource says which capability it is and whether it is enabled.
+            var enabledIncreasedMemory: Set<String> = []
             for inc in body["included"] as? [[String: Any]] ?? [] {
-                guard (inc["type"] as? String) == "bundleIdCapabilities", let id = stringField(inc["id"]) else { continue }
+                let type = (inc["type"] as? String) ?? ""
+                guard let id = stringField(inc["id"]), !id.isEmpty else { continue }
                 let attrs = inc["attributes"] as? [String: Any] ?? [:]
                 let rel = (inc["relationships"] as? [String: Any])?["capability"] as? [String: Any]
-                let capId = ((rel?["data"] as? [String: Any])?["id"] as? String) ?? (attrs["capability"] as? String) ?? ""
+                let capId = ((rel?["data"] as? [String: Any])?["id"] as? String) ?? (attrs["capability"] as? String) ?? (type == "capabilities" ? id : "")
                 let enabled: Bool
                 if let b = attrs["enabled"] as? Bool { enabled = b }
                 else if let s = attrs["enabled"] as? String { enabled = (s as NSString).boolValue }
                 else { enabled = true }
-                caps[id] = enabled && capId.uppercased() == "INCREASED_MEMORY_LIMIT"
+                if enabled && capId.uppercased() == "INCREASED_MEMORY_LIMIT" { enabledIncreasedMemory.insert(id) }
             }
             for item in body["data"] as? [[String: Any]] ?? [] {
                 let id = stringField(item["id"]) ?? ""
@@ -758,11 +761,11 @@ enum DeveloperServices {
                 let rel = (item["relationships"] as? [String: Any])?["bundleIdCapabilities"] as? [String: Any]
                 let capList = rel?["data"] as? [[String: Any]] ?? []
                 var has = false
-                for c in capList where c["type"] == nil || (c["type"] as? String) == "bundleIdCapabilities" {
-                    if let cid = stringField(c["id"]), let b = caps[cid], b { has = true }
-                    if let cid = stringField(c["id"]), caps[cid] == nil, capList.count == 1, caps.isEmpty {
-                        // Without an included entry, only a capability named in the relationship counts.
-                        _ = cid
+                for c in capList {
+                    let cType = (c["type"] as? String) ?? "bundleIdCapabilities"
+                    guard cType == "bundleIdCapabilities" || cType == "capabilities" else { continue }
+                    if let cid = stringField(c["id"]), enabledIncreasedMemory.contains(cid) || cid.uppercased() == "INCREASED_MEMORY_LIMIT" {
+                        has = true
                     }
                 }
                 if !has, let capId = (attrs["capability"] as? String), capId.uppercased() == "INCREASED_MEMORY_LIMIT" { has = true }
@@ -799,26 +802,28 @@ enum DeveloperServices {
 
     // MARK: Enable INCREASED_MEMORY_LIMIT
 
-    /// PATCH v1/bundleIds/<record> with the bundleIdCapabilities relationship, the same request Get More RAM sends.
+    /// PATCH v1/bundleIds/<record>, ported from SideInstaller's entitlements.rs and
+    /// isideload app_ids.rs. It sends the full bundleIds attributes and one
+    /// bundleIdCapabilities entry with the INCREASED_MEMORY_LIMIT capability enabled.
     static func enableIncreasedMemory(_ appID: DevAppID, team: DevTeam, session: DeveloperSession) async throws {
         guard !appID.identifier.uppercased().hasSuffix(".JITHELPER") else { return }
         let url = try makeURL(servicesBase + "/bundleIds/" + appID.id)
         let capability: [String: Any] = [
             "type": "bundleIdCapabilities",
-            "attributes": ["enabled": true, "settings": []],
-            "relationships": ["capability": ["data": ["type": "capabilities", "id": "INCREASED_MEMORY_LIMIT"]]],
+            "attributes": ["settings": [], "enabled": true],
+            "relationships": ["capability": ["data": ["id": "INCREASED_MEMORY_LIMIT", "type": "capabilities"]]],
         ]
         let payload: [String: Any] = [
             "data": [
                 "type": "bundleIds",
                 "id": appID.id,
                 "attributes": [
-                    "identifier": appID.identifier,
-                    "teamId": team.id,
-                    "seedId": team.id,
-                    "bundleType": "bundle",
-                    "name": appID.name,
                     "hasExclusiveManagedCapabilities": false,
+                    "teamId": team.id,
+                    "bundleType": "bundle",
+                    "identifier": appID.identifier,
+                    "seedId": team.id,
+                    "name": appID.name,
                 ],
                 "relationships": ["bundleIdCapabilities": ["data": [capability]]],
             ],
@@ -826,17 +831,133 @@ enum DeveloperServices {
         var req = URLRequest(url: url)
         req.httpMethod = "PATCH"
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        var h = servicesHeaders(session, team: team)
-        h["Accept"] = "application/json, text/plain, */*"
-        h["X-Apple-I-Locale"] = session.anisette.locale
-        for (k, v) in h { req.setValue(v, forHTTPHeaderField: k) }
+        for (k, v) in patchHeaders(session) { req.setValue(v, forHTTPHeaderField: k) }
         let (data, response) = try await URLSession.shared.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let body = json(data)
-        guard (200..<300).contains(status), body["data"] is [String: Any] else {
-            log("enable capability failed: HTTP \(status)")
+        log("enable capability: HTTP \(status), keys \(body.keys.sorted())")
+        // SideInstaller treats any 2xx as success; Apple sometimes answers with an empty body.
+        guard (200..<300).contains(status) else {
+            log("enable capability: failed for \(appID.identifier)")
             throw DeveloperServicesError.message("Apple did not enable the capability for \(appID.identifier): \(errorText(body, status))")
         }
         log("enable capability: done for \(appID.identifier)")
+    }
+
+    /// The headers SideInstaller sends on the capability PATCH: GrandSlam base headers,
+    /// the developer session headers, the anisette headers and JSON:API types.
+    private static func patchHeaders(_ session: DeveloperSession) -> [String: String] {
+        var h = session.anisette.httpHeaders.filter { !$0.value.isEmpty }
+        h["Content-Type"] = "application/vnd.api+json"
+        h["Accept"] = "application/vnd.api+json"
+        h["X-MMe-Client-Info"] = clientInfo(session.anisette)
+        h["User-Agent"] = gsaUserAgent
+        h["X-Xcode-Version"] = "14.2 (14C18)"
+        h["X-Apple-App-Info"] = "com.apple.gs.xcode.auth"
+        h["X-Apple-GS-Token"] = session.gsToken
+        h["X-Apple-I-Identity-Id"] = session.dsid
+        return h
+    }
+
+    // MARK: Provisioning profile
+
+    struct ProvisioningProfile {
+        let data: Data
+        let uuid: String
+        let name: String
+        let expires: Date?
+    }
+
+    /// A fresh development provisioning profile for the App ID, from Apple's QH65B2
+    /// portal, the same call isideload's download_team_provisioning_profile makes.
+    static func downloadTeamProvisioningProfile(appID: DevAppID, team: DevTeam, session: DeveloperSession) async throws -> ProvisioningProfile {
+        let url = try makeURL("https://developerservices2.apple.com/services/QH65B2/ios/downloadTeamProvisioningProfile.action?clientId=XABBG36SBA")
+        let body: [String: Any] = [
+            "clientId": "XABBG36SBA",
+            "protocolVersion": "QH65B2",
+            "requestId": UUID().uuidString.uppercased(),
+            "userLocale": ["en_US"],
+            "teamId": team.id,
+            "appIdId": appID.id,
+        ]
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        var h = session.anisette.httpHeaders.filter { !$0.value.isEmpty }
+        h["Content-Type"] = "text/x-xml-plist"
+        h["Accept"] = "text/x-xml-plist"
+        h["X-MMe-Client-Info"] = clientInfo(session.anisette)
+        h["User-Agent"] = gsaUserAgent
+        h["X-Xcode-Version"] = "14.2 (14C18)"
+        h["X-Apple-App-Info"] = "com.apple.gs.xcode.auth"
+        h["X-Apple-GS-Token"] = session.gsToken
+        h["X-Apple-I-Identity-Id"] = session.dsid
+        h["Connection"] = "close"
+        for (k, v) in h { req.setValue(v, forHTTPHeaderField: k) }
+        req.httpBody = try plistData(body)
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let root = plistObject(data)
+        let result = root["result"] as? [String: Any] ?? root
+        log("profile: HTTP \(status), keys \(root.keys.sorted())")
+        if let code = intValue(result["resultCode"]), code != 0 {
+            let message = (result["userString"] as? String) ?? (result["errorString"] as? String) ?? "Apple answered result code \(code)."
+            throw DeveloperServicesError.message("Apple did not give a new provisioning profile for \(appID.identifier): \(message)")
+        }
+        guard (200..<300).contains(status) else {
+            let message = (result["userString"] as? String) ?? (result["errorString"] as? String) ?? "Apple answered HTTP \(status)."
+            throw DeveloperServicesError.message("Apple did not give a new provisioning profile for \(appID.identifier): \(message)")
+        }
+        let profile = root["provisioningProfile"] as? [String: Any] ?? [:]
+        guard let encoded = profile["encodedProfile"] as? Data, !encoded.isEmpty else {
+            log("profile: no encodedProfile in the answer")
+            throw DeveloperServicesError.message("Apple sent no provisioning profile for \(appID.identifier). Try again in a minute.")
+        }
+        let dateText = (profile["dateExpire"] as? String) ?? ""
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        let expires = formatter.date(from: dateText) ?? (profile["dateExpire"] as? Date)
+        log("profile: got \(encoded.count) bytes for \(appID.identifier)")
+        return ProvisioningProfile(data: encoded,
+                                   uuid: (profile["UUID"] as? String) ?? (profile["uuid"] as? String) ?? "",
+                                   name: (profile["name"] as? String) ?? "",
+                                   expires: expires)
+    }
+
+    /// What a provisioning profile grants, read from the plist inside its CMS wrapper.
+    struct ProfileContents {
+        let entitlements: [String: Any]
+        let applicationIdentifier: String
+        let teamIdentifier: String
+        let provisionedDevices: [String]
+        let expirationDate: Date?
+        let developerCertificateCount: Int
+        var hasIncreasedMemory: Bool {
+            if let b = entitlements["com.apple.developer.kernel.increased-memory-limit"] as? Bool { return b }
+            if let s = entitlements["com.apple.developer.kernel.increased-memory-limit"] as? String { return (s as NSString).boolValue }
+            return false
+        }
+    }
+
+    /// Reads the XML plist embedded in the profile's CMS data.
+    static func inspectProfile(_ profileData: Data) throws -> ProfileContents {
+        let start = Data("<?xml".utf8)
+        let end = Data("</plist>".utf8)
+        guard let startRange = profileData.range(of: start), let endRange = profileData.range(of: end, options: [], in: startRange.lowerBound..<profileData.endIndex) else {
+            throw DeveloperServicesError.message("The new provisioning profile could not be read. Try again.")
+        }
+        let xml = profileData[startRange.lowerBound..<endRange.upperBound]
+        guard let root = (try? PropertyListSerialization.propertyList(from: Data(xml), options: [], format: nil)) as? [String: Any] else {
+            throw DeveloperServicesError.message("The new provisioning profile could not be read. Try again.")
+        }
+        let entitlements = root["Entitlements"] as? [String: Any] ?? [:]
+        let appId = (entitlements["application-identifier"] as? String) ?? (root["application-identifier"] as? String) ?? ""
+        let team = (root["TeamIdentifier"] as? [String])?.first ?? (root["TeamIdentifier"] as? String) ?? ""
+        let certs = root["DeveloperCertificates"] as? [Any] ?? []
+        return ProfileContents(entitlements: entitlements,
+                               applicationIdentifier: appId,
+                               teamIdentifier: team,
+                               provisionedDevices: root["ProvisionedDevices"] as? [String] ?? [],
+                               expirationDate: root["ExpirationDate"] as? Date,
+                               developerCertificateCount: certs.count)
     }
 }

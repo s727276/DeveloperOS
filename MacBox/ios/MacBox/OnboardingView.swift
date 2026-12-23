@@ -75,6 +75,9 @@ struct OnboardingView: View {
     @State private var appID: DevAppID?
     @State private var appIDEnabled = false
     @State private var showInstall = false
+    @State private var importingPairing = false
+    @State private var pairingNote: String?
+    @State private var pairingReady = VibePairingFileStore.isReady
 
     var body: some View {
         NavigationStack {
@@ -117,6 +120,15 @@ struct OnboardingView: View {
         .preferredColorScheme(.dark)
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
         .sheet(isPresented: $showInstall) { InstallView() }
+        .fileImporter(isPresented: $importingPairing, allowedContentTypes: [.propertyList, .data]) { result in
+            switch result {
+            case .success(let url):
+                importPairing(from: url)
+            case .failure(let failure):
+                pairingNote = "The pairing file was not imported: \(failure.localizedDescription)"
+                UIAccessibility.post(notification: .announcement, argument: pairingNote ?? "")
+            }
+        }
         .onAppear { begin() }
         .onChange(of: mac.hasMachine) { _, installed in
             if installed, step == .install { say("macOS is installed. Tap Next to start the Mac.") }
@@ -223,8 +235,8 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 16) {
             title("Welcome to MacBox")
             paragraph("MacBox runs a real Mac on this iPhone. To give the Mac good speed, MacBox needs the Increased Memory Limit entitlement.")
-            paragraph("The entitlement is a permission Apple puts in the app's sign-in profile, not a setting in iOS. If you install MacBox with SideStore on a free Apple ID, SideStore drops this entitlement. MacBox can turn it on for your App ID, but the change reaches the app only after you install MacBox again from SideStore.")
-            detail("This onboarding signs in to your Apple ID on this iPhone only, turns on Increased Memory Limit for the MacBox App ID, and then walks you through the reinstall, JIT, the macOS install and starting the Mac. Your Apple ID and password stay in this app's keychain. They are never sent to a chat, a log or a file.")
+            paragraph("The entitlement is a permission Apple puts in the app's signing profile, not a setting in iOS. SideStore drops it when it renews its App IDs each week. MacBox turns it on for your App ID, gets a new profile that has it, and installs itself again with your pairing file.")
+            detail("This onboarding signs in to your Apple ID on this iPhone only, turns on Increased Memory Limit for the MacBox App ID, gets a new signing profile and installs MacBox again with your pairing file. Then it walks you through JIT, the macOS install and starting the Mac. Your Apple ID and password stay in this app's keychain. They are never sent to a chat, a log or a file.")
             paragraph(Entitlements.increasedMemory
                       ? "On this install, Increased Memory Limit is on now."
                       : "On this install, Increased Memory Limit is off now.")
@@ -457,9 +469,9 @@ struct OnboardingView: View {
                         enableCapability()
                     }
                 } else {
-                    bigButton("Next: reinstall MacBox", hint: "Go to the reinstall steps.") {
+                    bigButton("Next: reinstall MacBox", hint: "Go to the pairing-file reinstall step.") {
                         step = .reinstall
-                        say("Reinstall MacBox from SideStore to get the new profile.")
+                        say("Next, reinstall MacBox with your pairing file.")
                     }
                 }
             }
@@ -502,7 +514,7 @@ struct OnboardingView: View {
                         appIDEnabled = found.hasIncreasedMemory
                         if found.hasIncreasedMemory {
                             HengeLog.log("onboarding", "app id: \(found.identifier) already has INCREASED_MEMORY_LIMIT")
-                            say("The increased memory limit is already on for \(found.identifier).")
+                            say("The increased memory limit is already on for \(found.identifier). Next, reinstall MacBox with your pairing file.")
                             step = .reinstall
                         } else {
                             HengeLog.log("onboarding", "app id: \(found.identifier) found, capability off")
@@ -536,7 +548,7 @@ struct OnboardingView: View {
                     busy = false
                     appIDEnabled = true
                     HengeLog.log("onboarding", "enable: done")
-                    say("The increased memory limit is on for \(a.identifier). Now reinstall MacBox from SideStore.")
+                    say("The increased memory limit is on for \(a.identifier). Now reinstall MacBox with your pairing file.")
                     step = .reinstall
                 }
             } catch {
@@ -550,32 +562,89 @@ struct OnboardingView: View {
         }
     }
 
-    // MARK: 5. Reinstall from SideStore
+    // MARK: 5. Reinstall MacBox with the pairing file
 
     private var reinstall: some View {
         VStack(alignment: .leading, spacing: 16) {
-            title("Reinstall MacBox from SideStore")
-            paragraph("Apple puts the entitlement in the sign-in profile when SideStore signs the app again. The running app does not change.")
-            paragraph("1. Open SideStore.")
-            paragraph("2. Go to My Apps.")
-            paragraph("3. Tap Refresh, then update or reinstall MacBox.")
-            paragraph("4. Choose to keep the app's data (Documents) so your Mac and settings stay.")
-            paragraph("5. Open MacBox. This onboarding will check the entitlement itself.")
-            detail("If SideStore asks about replacing the app, allow it. The Mac and your files stay in Documents.")
-            bigButton("I reinstalled", hint: "Marks this step done. Open MacBox again after the reinstall so it can check the entitlement.") {
-                iReinstalled()
+            title("Reinstall MacBox with your pairing file")
+            paragraph("The permission reaches the app only through the provisioning profile that signs it. The running app does not change.")
+            paragraph("MacBox will ask Apple for a new profile that includes Increased Memory Limit, sign this app again with it, and install the app on this iPhone through the pairing file. SideStore is not used, so SideStore cannot drop the permission when it renews the App ID.")
+            paragraph(pairingReady
+                      ? "Pairing file: saved. Its contents are never shown or logged."
+                      : "Pairing file: not saved yet. Import your pairing file from Files. You can change it later in Settings.")
+            bigButton("Import pairing file from Files", hint: "Opens the Files picker. Pick your pairing file. It is saved in the keychain and used to install MacBox again.") {
+                importingPairing = true
+            }
+            .disabled(busy)
+            if let pairingNote { detail(pairingNote) }
+            bigButton("Reinstall MacBox", hint: "Turns on the capability, gets a new profile, signs MacBox with it and installs MacBox again over this app using the pairing file.", enabled: !busy && pairingReady) {
+                reinstallSelf()
+            }
+            smallButton("Skip for now", hint: "Continues onboarding without reinstalling MacBox. You can run onboarding again from Settings.") {
+                skipReinstall()
+            }
+            .disabled(busy)
+            if busy {
+                HStack(spacing: 10) {
+                    ProgressView().tint(Desk.accentLight)
+                    Text("Reinstalling MacBox…").font(.system(size: 17)).foregroundStyle(Desk.dim)
+                }
+                .accessibilityLabel("Reinstalling MacBox")
             }
             smallButton("Check the entitlement now", hint: "Reads the entitlement of this install again.") {
                 step = .verify
             }
+            .disabled(busy)
+            detail("After the reinstall, open MacBox again. Onboarding will check the entitlement itself.")
         }
     }
 
-    private func iReinstalled() {
-        state.awaitingReinstall = true
-        HengeLog.log("onboarding", "reinstall: marked done, waiting for the next launch")
+    private func importPairing(from url: URL) {
+        do {
+            try VibePairingFileStore.importFile(from: url)
+            pairingReady = VibePairingFileStore.isReady
+            pairingNote = "Pairing file saved. It is used only to install MacBox again."
+            HengeLog.log("onboarding", "pairing file: saved for reinstall")
+            UIAccessibility.post(notification: .announcement, argument: pairingNote ?? "")
+        } catch {
+            pairingNote = error.localizedDescription
+            HengeLog.log("onboarding", "pairing file: import failed")
+            UIAccessibility.post(notification: .announcement, argument: error.localizedDescription)
+        }
+    }
+
+    private func reinstallSelf() {
+        guard !busy, let s = devSession, let t = team, let a = appID else { return }
+        busy = true
+        errorText = nil
+        note = nil
+        HengeLog.log("onboarding", "reinstall: start")
+        Task {
+            do {
+                _ = try await SelfReinstall.reinstall(appID: a, team: t, session: s) { _ in }
+                await MainActor.run {
+                    busy = false
+                    state.awaitingReinstall = true
+                    HengeLog.log("onboarding", "reinstall: done")
+                    say("MacBox was installed again. Close MacBox fully and open it again to check the entitlement.")
+                }
+            } catch {
+                await MainActor.run {
+                    busy = false
+                    errorText = "Reinstall failed. \(error.localizedDescription)"
+                    HengeLog.log("onboarding", "reinstall failed: \(error.localizedDescription)")
+                    UIAccessibility.post(notification: .announcement, argument: errorText ?? "")
+                }
+            }
+        }
+    }
+
+    private func skipReinstall() {
+        guard !busy else { return }
+        errorText = nil
+        HengeLog.log("onboarding", "reinstall: skipped")
         step = .verify
-        say("After you reinstall MacBox from SideStore, close MacBox fully and open it again. MacBox will check the entitlement when it starts.")
+        say("Skipped the reinstall. The running app keeps its old profile until you reinstall MacBox.")
     }
 
     // MARK: 6. Verify the entitlement
@@ -588,15 +657,15 @@ struct OnboardingView: View {
                 bigButton("Next: turn on JIT", hint: "Continue to JIT setup.") { entitlementIsOn() }
             } else {
                 paragraph("Increased Memory Limit: No. This install still does not have the entitlement.")
-                paragraph("If you already reinstalled MacBox from SideStore, close MacBox fully and open it again: a running app keeps its old profile. If you have not reinstalled yet, go back and do the SideStore steps.")
-                bigButton("Reinstall steps", hint: "Go back to the SideStore steps.") { step = .reinstall }
+                paragraph("If you reinstalled MacBox with the pairing file, close MacBox fully and open it again: a running app keeps its old profile. If you have not reinstalled yet, go back to the reinstall step.")
+                bigButton("Reinstall steps", hint: "Go back to the pairing-file reinstall step.") { step = .reinstall }
                 bigButton("I reinstalled and reopened MacBox", hint: "Reads the entitlement of this install again.") {
                     Entitlements.logState("onboarding-verify")
                     if Entitlements.increasedMemory {
                         entitlementIsOn()
                     } else {
                         HengeLog.log("onboarding", "verify: increased memory limit still missing")
-                        say("The increased memory limit is still missing. Reinstall MacBox from SideStore once more, try the entitlement steps again, or continue without it.")
+                        say("The increased memory limit is still missing. Reinstall MacBox with your pairing file once more, try the entitlement steps again, or continue without it.")
                     }
                 }
                 smallButton("Try the entitlement steps again", hint: "Sign in and enable the capability again.") {
