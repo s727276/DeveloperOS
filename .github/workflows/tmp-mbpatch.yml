@@ -1,0 +1,29 @@
+name: Temp MacBox GPU pass guard patch
+# Applies the prepared MacBox GPU render pass guard and guest RAM cap patch once.
+on:
+  push:
+    paths:
+      - .github/workflows/tmp-mbpatch.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch
+        run: |
+          set -euo pipefail
+          xz -dc .github/tmp-mbparts/part0 > /tmp/mb2.patch
+          patch -p1 --no-backup-if-mismatch < /tmp/mb2.patch
+          git config user.name "Freebuff"
+          git config user.email "freebuff@users.noreply.github.com"
+          git add devices/pvg_metal.m MacBox/ios/MacBox/Machines.swift MacBox/ios/MacBox/Hardware.swift CHANGELOG.md
+          git commit -m "MacBox: guard GPU render passes and cap guest RAM at boot"
+          git rm -q -r .github/tmp-mbparts
+          git rm -q .github/workflows/tmp-mbpatch.yml
+          git commit -m "Temp workflow: remove the MacBox GPU pass guard patch workflow [skip ci]"
+          git push
