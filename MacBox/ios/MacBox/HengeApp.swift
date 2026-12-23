@@ -87,7 +87,12 @@ struct RootView: View {
         }
         .preferredColorScheme(.dark)
         .background(WindowStyle(style: .dark))
-        .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
+        // Only present JIT setup here when onboarding is not showing. OnboardingView
+        // presents it while its full-screen cover is up.
+        .sheet(isPresented: Binding(
+            get: { jit.showSetup && !onboarding.show },
+            set: { if !$0 { jit.showSetup = false } }
+        )) { JITSetupFlow() }
         // First launch: onboarding stays until it is done or the user continues without the entitlement.
         .fullScreenCover(isPresented: $onboarding.show) { OnboardingView() }
         .task {
