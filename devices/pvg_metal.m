@@ -280,20 +280,22 @@ static double now_seconds(void) {
 /* Log gate for the drawing path: the same reason is written at most once every 10 seconds. A skipped or tight
    frame must never make the GPU thread wait on a log write. No allocation and no lock: a small table keyed by
    the address of a string literal. */
-static struct { _Atomic(const char *) key; _Atomic uint64_t last_ns; } g_log_gate[8];
+static struct { _Atomic(uintptr_t) key; _Atomic uint64_t last_ns; } g_log_gate[8];
 static int pvg_log_due(const char *key)
 {
     uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    uintptr_t want = (uintptr_t)key;
     for (int i = 0; i < 8; i++) {
-        const char *k = atomic_load(&g_log_gate[i].key);
-        if (k == NULL) {
-            if (__sync_bool_compare_and_swap(&g_log_gate[i].key, NULL, key)) {
+        uintptr_t k = atomic_load(&g_log_gate[i].key);
+        if (k == 0) {
+            uintptr_t expected = 0;
+            if (atomic_compare_exchange_strong(&g_log_gate[i].key, &expected, want)) {
                 atomic_store(&g_log_gate[i].last_ns, now);
                 return 1;
             }
             k = atomic_load(&g_log_gate[i].key);
         }
-        if (k == key) {
+        if (k == want) {
             if (now - atomic_load(&g_log_gate[i].last_ns) < 10ull * 1000000000ull) return 0;
             atomic_store(&g_log_gate[i].last_ns, now);
             return 1;
@@ -854,15 +856,15 @@ static IOSurfaceRef make_iosurface(HvObject *to, const uint8_t *desc, uint64_t a
         uint16_t bpe;
         if (compact) {
             const uint8_t *cp = desc + 0x40 + i * 0x40;
-            uint32_t v[6], base;
+            uint32_t v[6], base_addr;
             memcpy(v, cp + 0x0c, sizeof v); /* offset, size, width << 8, height << 8, row, bytes per element */
             off = v[0], size = v[1], w = v[2] >> 8, h = v[3] >> 8, row = v[4], bpe = (uint16_t)v[5];
             /* +0x08: where the plane's first visible pixel is. A video decoder's buffers carry extended pixels
                around the picture (Sonoma's 10-bit HEVC: 96 columns and 71 rows before it), and the guest's
                GPU reads the plane from there; from the allocation's start, every converted frame came out
                moved right and down with a green band at the top and left (the menu bar and left strip). */
-            memcpy(&base, cp + 0x08, 4);
-            if (base > off && base - off < size) size -= base - off, off = base;
+            memcpy(&base_addr, cp + 0x08, 4);
+            if (base_addr > off && base_addr - off < size) size -= base_addr - off, off = base_addr;
         } else
         memcpy(&off, pl + 8, 8), memcpy(&size, pl + 0x18, 8), memcpy(&w, pl + 0x20, 8), memcpy(&h, pl + 0x28, 8), memcpy(&row, pl + 0x30, 8), memcpy(&bpe, pl + 0x38, 2);
         [info addObject:@{(__bridge id)kIOSurfacePlaneWidth: @(w), (__bridge id)kIOSurfacePlaneHeight: @(h), (__bridge id)kIOSurfacePlaneBytesPerRow: @(row),
@@ -963,8 +965,8 @@ static void sync_iosurface(HvObject *s) {
                 memcpy(dst + y * dst_row, from + src_off + y * src_row, bytes);
         }
     } else {
-        uint8_t *base = IOSurfaceGetBaseAddress(s->iosurface);
-        memcpy(base, from, MIN(s->alloc, IOSurfaceGetAllocSize(s->iosurface)));
+        uint8_t *dst = IOSurfaceGetBaseAddress(s->iosurface);
+        memcpy(dst, from, MIN(s->alloc, IOSurfaceGetAllocSize(s->iosurface)));
     }
     IOSurfaceUnlock(s->iosurface, 0, NULL);
     const char *dump = getenv("HV_PVG_SURFACE_DUMP");
@@ -1022,18 +1024,18 @@ static void sync_iosurface(HvObject *s) {
     }
     surface->surface_w = (uint32_t)sw, surface->surface_h = (uint32_t)sh;
     uint64_t n = surface->length >> 14;
-    vm_address_t base = 0;
+    vm_address_t addr = 0;
     const uint32_t *pages = (list & 1) ? hv_pvg_lite_phys(lite, (uint64_t)(list & ~1u) << 12, n * 4) : NULL;
-    if (!pages || vm_allocate(mach_task_self(), &base, surface->length, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+    if (!pages || vm_allocate(mach_task_self(), &addr, surface->length, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
         [self complain:[NSString stringWithFormat:@"surface %llu has no pages", mapping]];
         return nil;
     }
-    surface->mapped = (uint8_t *)base;
+    surface->mapped = (uint8_t *)addr;
     for (uint64_t i = 0; i < n; i++) {
         if (!(pages[i] & 1)) continue;
         uint8_t *src = hv_pvg_lite_phys(lite, (uint64_t)(pages[i] & ~1u) << 12, 0x4000);
         if (!src) continue;
-        vm_address_t to = base + (i << 14);
+        vm_address_t to = addr + (i << 14);
         vm_prot_t cur, max;
         vm_remap(mach_task_self(), &to, 0x4000, 0, VM_FLAGS_OVERWRITE, mach_task_self(), (vm_address_t)src, FALSE, &cur, &max, VM_INHERIT_NONE);
     }
@@ -1485,7 +1487,7 @@ typedef struct {
         skipped_large++;
         if (pvg_log_due("pass skipped: attachment out of range"))
             [self complain:[NSString stringWithFormat:@"pass skipped: attachment size %llux%llu, level %u or slice %u is out of range",
-                            (unsigned long)d.colorAttachments[0].texture.width, (unsigned long)d.colorAttachments[0].texture.height,
+                            (unsigned long long)d.colorAttachments[0].texture.width, (unsigned long long)d.colorAttachments[0].texture.height,
                             (unsigned)d.colorAttachments[0].level, (unsigned)d.colorAttachments[0].slice]];
         return nil;
     }
