@@ -15,6 +15,8 @@ enum SideSignAuth {
     static let gsaUserAgent = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.dt.Xcode/26.0)"
     static let developerUserAgent = "Xcode"
     static let xcodeVersion = "26.0"
+    /// Apple refuses some newly made anisette identities with this code (since Dec 22 2026).
+    static let anisetteIdentityRefusedCode = -29004
 
     static let gsaURL = "https://gsa.apple.com/grandslam/GsService2"
     static let validateURL = "https://gsa.apple.com/grandslam/GsService2/validate"
@@ -39,18 +41,34 @@ enum SideSignAuth {
         }
         log("sign in: start")
         let servers = AnisetteSettings.signInServers
+        let maxSignInAttempts = 4
+        var attempts = 0
+        var nextServer = 0
         var lastError: Error?
-        for (index, server) in servers.enumerated() {
-            let host = hostName(server)
-            log("sign in: server \(host) (\(index + 1)/\(servers.count))")
-            let anisette: AnisetteHeaders
-            do {
-                anisette = try await RemoteAnisette.fetch(server: server)
-            } catch {
-                lastError = error
-                log("sign in: server \(host) failed at anisette: \(logText(error))")
-                continue
+        while attempts < maxSignInAttempts {
+            // Get a fresh identity from the next server that answers. Fetch failures do not
+            // use a sign-in attempt, so the full server list is still tried.
+            var pickedServer: String?
+            var pickedAnisette: AnisetteHeaders?
+            while nextServer < servers.count {
+                let server = servers[nextServer]
+                nextServer += 1
+                let host = hostName(server)
+                log("sign in: server \(host)")
+                do {
+                    pickedAnisette = try await RemoteAnisette.fetch(server: server)
+                    pickedServer = server
+                    break
+                } catch {
+                    lastError = error
+                    log("sign in: server \(host) failed at anisette")
+                    continue
+                }
             }
+            guard let server = pickedServer, let anisette = pickedAnisette else { break }
+            let host = hostName(server)
+            attempts += 1
+            log("sign in: attempt \(attempts)/\(maxSignInAttempts) via server \(host)")
             do {
                 let outcome = try await authenticate(appleID: appleID, password: password, anisette: anisette, server: server)
                 switch outcome {
@@ -61,14 +79,25 @@ enum SideSignAuth {
                     log("sign in: server \(host) needs a two-factor code")
                     return DeveloperServices.SignInResult(session: nil, pending: pending, message: message)
                 }
+            } catch let refused as IdentityRefused {
+                lastError = refused
+                log("sign in: server \(host) failed at Apple sign-in: ec \(refused.code)")
+                if refused.code == anisetteIdentityRefusedCode {
+                    AnisetteSettings.resetIdentity()
+                    log("sign in: reset anisette identity after ec \(refused.code)")
+                }
+                continue
             } catch {
                 lastError = error
-                log("sign in: server \(host) failed at Apple sign-in: \(logText(error))")
+                log("sign in: server \(host) failed at Apple sign-in")
                 continue
             }
         }
         if let error = lastError {
             if let refused = error as? IdentityRefused {
+                if refused.code == anisetteIdentityRefusedCode {
+                    throw DeveloperServicesError.message("Apple refused the anisette identity (code -29004) on every try. Check the anisette server in Settings, or tap Skip for now.")
+                }
                 throw DeveloperServicesError.message("Apple refused the anisette data from every server (\(refused.code)). Check the anisette server in Settings, or tap Skip for now.")
             }
             throw DeveloperServicesError.message("Could not sign in. \(error.localizedDescription)")
@@ -88,15 +117,21 @@ enum SideSignAuth {
         } else {
             log("two-factor validate: server \(host) did not answer; using the earlier headers from that server")
         }
-        try await validateTrustedDeviceCode(clean, pending: pending, anisette: anisette)
-        log("two-factor validate: ok, signing in again via server \(host)")
-        let outcome = try await authenticate(appleID: pending.appleID, password: pending.password,
-                                             anisette: anisette, server: pending.server, codeAlreadySent: true)
-        switch outcome {
-        case .session(let session):
-            return session
-        case .twoFactor:
-            throw DeveloperServicesError.message("Apple still asks for a verification code. Sign in again to get a new code.")
+        do {
+            try await validateTrustedDeviceCode(clean, pending: pending, anisette: anisette, serverHost: host)
+            log("two-factor validate: ok, signing in again via server \(host)")
+            let outcome = try await authenticate(appleID: pending.appleID, password: pending.password,
+                                                 anisette: anisette, server: pending.server, codeAlreadySent: true)
+            switch outcome {
+            case .session(let session):
+                return session
+            case .twoFactor:
+                throw DeveloperServicesError.message("Apple still asks for a verification code. Sign in again to get a new code.")
+            }
+        } catch let refused as IdentityRefused where refused.code == anisetteIdentityRefusedCode {
+            AnisetteSettings.resetIdentity()
+            log("two-factor validate: server \(host) failed at Apple sign-in: ec \(refused.code)")
+            throw DeveloperServicesError.message("Apple refused the anisette identity (code -29004). Sign in again to get a new code.")
         }
     }
 
@@ -107,8 +142,14 @@ enum SideSignAuth {
         case twoFactor(PendingTwoFactor, String)
     }
 
-    private struct IdentityRefused: Error {
+    private struct IdentityRefused: Error, LocalizedError {
         let code: Int
+        var errorDescription: String? {
+            if code == anisetteIdentityRefusedCode {
+                return "Apple refused the anisette identity (code -29004). Sign in again."
+            }
+            return "Apple refused the anisette data (code \(code)). Check the anisette server in Settings, or tap Skip for now."
+        }
     }
 
     private static func sanitize(appleID: String) -> String {
@@ -227,7 +268,7 @@ enum SideSignAuth {
             if !pushedCode {
                 log("sign in [\(host)]: asking Apple to send a code")
                 try await sendTrustedDeviceCode(appleID: appleID, dsid: dsid, idmsToken: idmsToken,
-                                                anisette: anisette, xcodeVersion: xcodeVersion)
+                                                anisette: anisette, xcodeVersion: xcodeVersion, serverHost: host)
             }
             let pending = PendingTwoFactor(appleID: appleID, password: password, dsid: dsid,
                                            idmsToken: idmsToken, anisette: anisette, server: server)
@@ -318,17 +359,17 @@ enum SideSignAuth {
         let http = (response as? HTTPURLResponse)?.statusCode ?? 0
         let step = (requestParameters["o"] as? String) ?? "request"
         guard !data.isEmpty else {
-            log("sign in [\(serverHost)] \(step): HTTP \(http), empty answer")
+            log("sign in [\(serverHost)] \(step): HTTP \(http)")
             throw DeveloperServicesError.message("Apple answered with an error (HTTP \(http)).")
         }
         guard let responseDictionary = parsePlistOrJSON(data) else {
-            log("sign in [\(serverHost)] \(step): HTTP \(http), answer not readable")
+            log("sign in [\(serverHost)] \(step): HTTP \(http)")
             throw DeveloperServicesError.message("Apple answered with an error (HTTP \(http)).")
         }
         let dictionary = (responseDictionary["Response"] as? [String: Any]) ?? responseDictionary
         let status = dictionary["Status"] as? [String: Any]
         let ec = intValue(status?["ec"]) ?? intValue(dictionary["ec"])
-        log("sign in [\(serverHost)] \(step): HTTP \(http), ec \(ec.map(String.init) ?? "none"), keys \(dictionary.keys.sorted())")
+        log("sign in [\(serverHost)] \(step): ec \(ec.map(String.init) ?? "none")")
         guard let status else {
             throw DeveloperServicesError.message("Apple answered with an error (HTTP \(http)).")
         }
@@ -354,7 +395,7 @@ enum SideSignAuth {
             return SignInFailure(text: "That code was not right. Try again.")
         case -21668, -20102, -22411:
             return SignInFailure(text: "Too many attempts. Wait a few minutes and try again.")
-        case -80043, -80045, -80046, -22410, -22421, -23782:
+        case -80043, -80045, -80046, -22410, -22421, -23782, -29004:
             return IdentityRefused(code: code)
         case -20751:
             return SignInFailure(text: "Apple locked this Apple ID. Unlock it at iforgot.apple.com and try again.")
@@ -397,7 +438,8 @@ enum SideSignAuth {
     }
 
     private static func sendTrustedDeviceCode(appleID: String, dsid: String, idmsToken: String,
-                                              anisette: AnisetteHeaders, xcodeVersion: String) async throws {
+                                              anisette: AnisetteHeaders, xcodeVersion: String,
+                                              serverHost: String) async throws {
         guard let url = URL(string: trustedDeviceURL) else {
             throw DeveloperServicesError.message("MacBox could not make the code request address.")
         }
@@ -412,14 +454,15 @@ enum SideSignAuth {
             throw DeveloperServicesError.message("Could not reach Apple to send the code. Check the network and try again.")
         }
         let http = (response as? HTTPURLResponse)?.statusCode ?? 0
-        log("two-factor code request: HTTP \(http)")
+        log("two-factor code request [\(serverHost)]: HTTP \(http)")
         guard http == 200 else {
             throw DeveloperServicesError.message("Apple did not send a verification code (HTTP \(http)). Wait a moment and try again.")
         }
     }
 
     private static func validateTrustedDeviceCode(_ code: String, pending: PendingTwoFactor,
-                                                  anisette: AnisetteHeaders) async throws {
+                                                  anisette: AnisetteHeaders,
+                                                  serverHost: String) async throws {
         guard let url = URL(string: validateURL) else {
             throw DeveloperServicesError.message("MacBox could not make the code check address.")
         }
@@ -441,7 +484,7 @@ enum SideSignAuth {
         let status = (inner["Status"] as? [String: Any]) ?? (dictionary["Status"] as? [String: Any])
         let ec = intValue(status?["ec"]) ?? intValue(inner["ec"]) ?? intValue(dictionary["ec"]) ?? 0
         let em = (status?["em"] as? String) ?? (inner["em"] as? String) ?? (dictionary["em"] as? String) ?? ""
-        log("two-factor validate: HTTP \(http), ec \(ec), keys \(inner.keys.sorted())")
+        log("two-factor validate [\(serverHost)]: HTTP \(http), ec \(ec)")
         if ec == -21669 { throw DeveloperServicesError.message("That code was not right. Try again.") }
         if ec == -21668 || ec == -20102 || ec == -22411 || http == 429 {
             throw DeveloperServicesError.message("Too many attempts. Wait a few minutes and try again.")
@@ -462,13 +505,6 @@ enum SideSignAuth {
             return host
         }
         return server
-    }
-
-    /// A short failure note for the log. It never contains headers, passwords or codes.
-    private static func logText(_ error: Error) -> String {
-        if let refused = error as? IdentityRefused { return "anisette refused (code \(refused.code))" }
-        let text = error.localizedDescription.replacingOccurrences(of: "\n", with: " ")
-        return String(text.prefix(140))
     }
 
     private static func parsePlistOrJSON(_ data: Data) -> [String: Any]? {

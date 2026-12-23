@@ -22,6 +22,8 @@ enum AnisetteSettings {
     static let defaultServer = "https://ani.sidestore.io"
     static let serverKey = "macbox.anisette.server"
     static let preferOnDeviceKey = "macbox.anisette.preferOnDevice"
+    static let identityIdentifierKey = "macbox.anisette.identifier"
+    static let identityAdiBlobKey = "macbox.anisette.adiBlob"
 
     /// The full list SideStore syncs from its default source, https://servers.sidestore.io/servers.json.
     /// It is kept here too, so sign-in can try every server when the list source cannot be reached.
@@ -73,6 +75,15 @@ enum AnisetteSettings {
     static var preferOnDevice: Bool {
         get { UserDefaults.standard.bool(forKey: preferOnDeviceKey) }
         set { UserDefaults.standard.set(newValue, forKey: preferOnDeviceKey) }
+    }
+
+    /// SideStore PR 1842 resetIdentity: clear both parts of the provisioned anisette identity
+    /// (identifier and ADI blob) and cached answers. The next fetch then asks for a new identity.
+    static func resetIdentity() {
+        UserDefaults.standard.removeObject(forKey: identityIdentifierKey)
+        UserDefaults.standard.removeObject(forKey: identityAdiBlobKey)
+        URLCache.shared.removeAllCachedResponses()
+        HTTPCookieStorage.shared.removeCookies(since: .distantPast)
     }
 
     static func normalizedURLString(_ raw: String) -> String {
@@ -178,6 +189,16 @@ struct AnisetteHeaders {
 }
 
 enum RemoteAnisette {
+    /// No cache and no cookies: every call must get a newly made identity from the server.
+    private static let fetchSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        return URLSession(configuration: config)
+    }()
+
     /// Gets anisette headers from an anisette server (the same kind SideStore and AltStore use).
     /// AuthKit on this iPhone is not called: its XPC object release crashed the sign-in.
     static func fetch(server: String) async throws -> AnisetteHeaders {
@@ -188,9 +209,10 @@ enum RemoteAnisette {
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.timeoutInterval = 8
-        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: req)
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        let (data, response) = try await fetchSession.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             throw DeveloperServicesError.message("HTTP \(status) at anisette data.")
@@ -249,9 +271,9 @@ enum RemoteAnisette {
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.timeoutInterval = 5
-        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        guard let (data, response) = try? await URLSession.shared.data(for: req),
+        guard let (data, response) = try? await fetchSession.data(for: req),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return ("", "")
