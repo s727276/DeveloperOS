@@ -1,0 +1,26 @@
+name: Temp anisette patch
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/tmp-anisette.yml'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch
+        run: |
+          set -euo pipefail
+          cat .github/tmp-anisette/part00 .github/tmp-anisette/part01 .github/tmp-anisette/part02 | base64 -d | xz -d > /tmp/anisette.patch
+          echo '48ca2ee51def3de190283157486d5664cb243d13d283e49dde35a31904ef5a39  /tmp/anisette.patch' | sha256sum -c -
+          git apply /tmp/anisette.patch
+          git add MacBox/ios/MacBox/DeveloperServices.swift MacBox/ios/MacBox/SideSignAuth.swift
+          git rm -r .github/tmp-anisette
+          git rm .github/workflows/tmp-anisette.yml
+          git -c user.name='s727276' -c user.email='s727276@users.noreply.github.com' commit -m 'MacBox: try every SideStore anisette server with per-server headers [skip ci]'
+          git push origin HEAD:main
