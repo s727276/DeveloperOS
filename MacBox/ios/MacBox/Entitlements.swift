@@ -56,4 +56,12 @@ enum Entitlements {
         guard let task = unsafeBitCast(create, to: CreateFromSelf.self)(nil) else { return false }
         return (unsafeBitCast(copy, to: CopyValue.self)(task, name as CFString, nil) as? NSNumber)?.boolValue ?? false
     }
+
+    /// A string entitlement this install carries, or nil when it is not there.
+    static func string(_ name: String) -> String? {
+        let handle = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        guard let create = dlsym(handle, "SecTaskCreateFromSelf"), let copy = dlsym(handle, "SecTaskCopyValueForEntitlement") else { return nil }
+        guard let task = unsafeBitCast(create, to: CreateFromSelf.self)(nil) else { return nil }
+        return unsafeBitCast(copy, to: CopyValue.self)(task, name as CFString, nil) as? String
+    }
 }

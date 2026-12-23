@@ -27,6 +27,11 @@ packages:
   # in the same repository (ios/Minimuxer), shared with Developer OS.
   Minimuxer:
     path: ../../ios/Minimuxer
+  # The same on-device IPA signer Red Store uses: SideSign's AppBundleSigner, KeyStore,
+  # DeveloperPortal and IPA packer. Pinned to the revision in Red Store's project.
+  SideSign:
+    url: https://github.com/SideStore/SideSign.git
+    revision: 752d1ef602aa792a432ffa1e71646dc1ecf7363c
 
 targets:
   MacBox:
@@ -118,6 +123,8 @@ targets:
       - target: MacBoxJITHelper
       # Pairing-session install used by the Install with pairing file button in Projects.
       - package: Minimuxer
+      # On-device signing for MacBox self-reinstall, taken from Red Store.
+      - package: SideSign
     preBuildScripts:
       - name: Build the engine
         script: |

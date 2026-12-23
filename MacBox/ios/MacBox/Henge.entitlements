@@ -17,5 +17,11 @@
 	<!-- Guest RAM plus the JIT region's two mappings sit past the default address-space cap. -->
 	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
 	<true/>
+	<!-- Share Red Store's keychain group so MacBox can read the existing signing identity. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.andrew.macbox</string>
+		<string>$(AppIdentifierPrefix)com.andrew.redstore</string>
+	</array>
 </dict>
 </plist>

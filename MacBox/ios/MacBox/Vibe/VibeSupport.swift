@@ -7,10 +7,22 @@ import UIKit
 enum VibeKeychain {
     private static let service = "com.andrew.macbox"
 
+    /// The app's own keychain group. Ask for it by name so items saved before MacBox added
+    /// the keychain-access-groups entitlement (and Red Store's shared group) are still found,
+    /// even when the first listed group is not the app ID.
+    private static var appGroup: String? {
+        guard let value = Entitlements.string("application-identifier"), !value.isEmpty else { return nil }
+        return value
+    }
+
     private static func baseQuery(account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service,
-         kSecAttrAccount as String: account]
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecAttrAccount as String: account]
+        if let group = appGroup {
+            query[kSecAttrAccessGroup as String] = group
+        }
+        return query
     }
 
     static func save(_ value: String, account: String) {

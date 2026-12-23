@@ -75,7 +75,8 @@ enum SelfReinstall {
         log("reinstall: pairing file is ready, starting sign")
         let signed: URL
         do {
-            signed = try await SelfIPASigner.signCurrentApp(profile: prepared.profile.data,
+            signed = try await SelfIPASigner.signCurrentApp(appID: appID,
+                                                            profileData: prepared.profile.data,
                                                             contents: prepared.contents,
                                                             bundleID: bundleID,
                                                             team: team,
@@ -93,19 +94,5 @@ enum SelfReinstall {
         }
         log("reinstall: install finished")
         return bundleID
-    }
-}
-
-/// Signs this app's IPA with the fresh provisioning profile. The capability only reaches
-/// the app through the profile that signs it, so the profile is embedded and the
-/// entitlements from the profile are sealed into the signature.
-///
-/// Not ported yet. SideInstaller does this with its vendored apple-codesign-quick crate
-/// (Mach-O CodeDirectory and CMS signature, nested bundles, IPA zip) and an Apple
-/// Development certificate key. That port is the missing piece in this build.
-enum SelfIPASigner {
-    static func signCurrentApp(profile: Data, contents: DeveloperServices.ProfileContents,
-                               bundleID: String, team: DevTeam, session: DeveloperSession) async throws -> URL {
-        throw SelfReinstall.Failure.message("This build cannot sign its own IPA on the iPhone yet. Missing: the on-device code signer (Mach-O signature, CMS certificate signature and IPA zip) and the Apple Development certificate key. Apple has the capability on and the new profile has the permission.")
     }
 }
