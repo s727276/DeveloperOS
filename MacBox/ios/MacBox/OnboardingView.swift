@@ -16,6 +16,9 @@ final class OnboardingState: ObservableObject {
     @Published var show = false
     /// True when the user ran onboarding again from Settings.
     @Published var rerun = false
+    /// The step the onboarding is on. It lives here, not in the view, so a redraw
+    /// or a sheet does not send the flow back to the welcome step.
+    @Published var step: OnboardingView.Step = .welcome
 
     var done: Bool {
         get { UserDefaults.standard.bool(forKey: Self.doneKey) }
@@ -38,6 +41,7 @@ final class OnboardingState: ObservableObject {
     func restart() {
         rerun = true
         show = true
+        step = .welcome
         HengeLog.log("onboarding", "restart from Settings")
     }
 
@@ -45,6 +49,7 @@ final class OnboardingState: ObservableObject {
     func closeRerun() {
         rerun = false
         show = false
+        step = .welcome
     }
 }
 
@@ -60,7 +65,12 @@ struct OnboardingView: View {
     @ObservedObject private var mac = VibeSession.shared
     @Environment(\.dismiss) private var dismiss
 
-    @State private var step: Step = .welcome
+    /// The step is kept in OnboardingState so opening the JIT sheet, or any redraw
+    /// of this view, never resets the flow to welcome.
+    private var step: Step {
+        get { state.step }
+        nonmutating set { state.step = newValue }
+    }
     @State private var started = false
     @State private var busy = false
     @State private var appleID = ""
@@ -118,7 +128,13 @@ struct OnboardingView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
+        // Only this view presents JIT setup while onboarding is showing. RootView
+        // presents it when onboarding is not showing. Two sheets on one state
+        // dismissed and rebuilt onboarding and sent it back to welcome.
+        .sheet(isPresented: Binding(
+            get: { jit.showSetup && state.show },
+            set: { if !$0 { jit.showSetup = false } }
+        )) { JITSetupFlow() }
         .sheet(isPresented: $showInstall) { InstallView() }
         .fileImporter(isPresented: $importingPairing, allowedContentTypes: [.propertyList, .data]) { result in
             switch result {
@@ -212,19 +228,26 @@ struct OnboardingView: View {
             }
             return
         }
-        step = .welcome
+        // Keep the step already reached. A view redraw or a sheet must not send the
+        // flow back to welcome after the memory-limit step is done.
+        if state.step == .welcome, state.done, Entitlements.increasedMemory {
+            step = .jit
+        }
     }
 
     private func close() {
+        jit.showSetup = false
         state.closeRerun()
         dismiss()
     }
 
     private func finish() {
+        jit.showSetup = false
         state.done = true
         state.awaitingReinstall = false
         state.rerun = false
         state.show = false
+        state.step = .welcome
         HengeLog.log("onboarding", "done")
         dismiss()
     }
@@ -240,10 +263,18 @@ struct OnboardingView: View {
             paragraph(Entitlements.increasedMemory
                       ? "On this install, Increased Memory Limit is on now."
                       : "On this install, Increased Memory Limit is off now.")
-            bigButton("Continue", hint: "Go to the Apple ID sign-in.") {
-                if Entitlements.increasedMemory && !state.rerun {
+            if Entitlements.increasedMemory {
+                bigButton("Skip the memory-limit step", hint: "The increased memory limit is already on this install. Goes on to JIT setup.") {
+                    HengeLog.log("onboarding", "welcome: increased memory limit is on; skip to JIT")
                     entitlementIsOn()
-                } else {
+                }
+                if state.rerun {
+                    smallButton("Go to the Apple ID sign-in instead", hint: "Runs the Apple ID and memory-limit steps again.") {
+                        step = .signIn
+                    }
+                }
+            } else {
+                bigButton("Continue", hint: "Go to the Apple ID sign-in.") {
                     step = .signIn
                 }
             }
@@ -661,6 +692,7 @@ struct OnboardingView: View {
             if Entitlements.increasedMemory {
                 paragraph("Increased Memory Limit: Yes. This install has the entitlement.")
                 bigButton("Next: turn on JIT", hint: "Continue to JIT setup.") { entitlementIsOn() }
+                smallButton("Skip the memory-limit step", hint: "The entitlement is already on. Goes on to JIT setup.") { entitlementIsOn() }
             } else {
                 paragraph("Increased Memory Limit: No. This install still does not have the entitlement.")
                 paragraph("If you reinstalled MacBox with the pairing file, close MacBox fully and open it again: a running app keeps its old profile. If you have not reinstalled yet, go back to the reinstall step.")
@@ -712,7 +744,7 @@ struct OnboardingView: View {
             if mac.jitReady {
                 bigButton("Next: install macOS", hint: "Continue to the macOS install.") { step = .install }
             } else {
-                detail("The Next button shows when JIT is on. You can come back to this step after the JIT setup closes.")
+                detail("The Next button shows when JIT is on. The JIT setup screen shows each step it needs: a pairing file, LocalDevVPN or StikDebug. You can come back to this step after the JIT setup closes.")
                 bigButton("Check JIT again", hint: "Reads the JIT state again.") {
                     jit.refreshPairingStatus()
                     jit.objectWillChange.send()
