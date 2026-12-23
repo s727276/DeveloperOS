@@ -1,16 +1,21 @@
 #!/bin/bash
-# Build the unsigned MacBox 1.0.0 IPA on your own Mac with one command.
+# Build MacBox 1.0.0 on your own Mac with one command, then sign it with the Apple ID
+# team in Xcode and install it on the connected iPhone over USB.
 # Usage: bash ~/DeveloperOS/tools/build_macbox.sh
+#        bash ~/DeveloperOS/tools/build_macbox.sh --team TEAM_ID --device UDID
 #        bash ~/DeveloperOS/tools/build_macbox.sh --xcode-only
 #
 # MacBox is the accessible macOS virtual machine app for blind users. It is the
 # emulator side of Developer OS with all AI removed. No model, no chat, no agent.
 # The script copies the project into ~/DeveloperOS-build and does all the work there.
 # It prints a short plain line before each step, and speaks through VoiceOver in Terminal.
-# At the end the IPA is on the Desktop as MacBox-1.0.0-unsigned.ipa.
+# It makes the unsigned IPA on the Desktop as MacBox-1.0.0-unsigned.ipa for sharing.
+# Then it signs MacBox with the team already in Xcode (automatic signing,
+# -allowProvisioningUpdates) and installs the signed app on the connected iPhone over USB.
 # With --xcode-only, the script stops after it prepares everything and makes the Xcode
-# project, then opens it in Xcode. Xcode builds and runs the app. No IPA is made.
-# Nothing is signed and no password, key, or Apple ID value is used or printed.
+# project, then opens it in Xcode. No IPA is made and nothing is installed.
+# It uses only the account already in Xcode. It never asks for, stores or prints a
+# password, key, or Apple ID value.
 set -uo pipefail
 
 # Rust is often installed in ~/.cargo/bin, which a new Terminal window may not have in PATH.
@@ -28,25 +33,58 @@ if ! command -v cargo >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1; then
     fi
 fi
 
+usage() {
+    printf 'Usage: bash tools/build_macbox.sh [--team TEAM_ID] [--device UDID] [--xcode-only]\n'
+    printf '  No option:    build the unsigned MacBox IPA on the Desktop, then sign MacBox with\n'
+    printf '                the Apple ID team in Xcode and install it on the connected iPhone.\n'
+    printf '  --team ID:    use this Apple ID team ID. Default: find the team in Xcode.\n'
+    printf '  --device UDID: use this iPhone. Default: the one iPhone connected by USB.\n'
+    printf '  --xcode-only: prepare everything, make the Xcode project, and open it in Xcode.\n'
+    printf '                No IPA and no install.\n'
+}
+
+TEAM_ID="${MACBOX_TEAM_ID:-}"
+DEVICE_UDID="${MACBOX_DEVICE_UDID:-}"
 XCODE_ONLY=false
-for arg in "$@"; do
-    case "$arg" in
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --xcode-only)
             XCODE_ONLY=true
             ;;
+        --team)
+            if [ "$#" -lt 2 ]; then
+                printf 'The --team option needs a team ID.\n'
+                usage
+                printf '\nBuild failed.\n'
+                exit 1
+            fi
+            TEAM_ID="$2"
+            shift
+            ;;
+        --team=*) TEAM_ID="${1#--team=}" ;;
+        --device)
+            if [ "$#" -lt 2 ]; then
+                printf 'The --device option needs an iPhone UDID.\n'
+                usage
+                printf '\nBuild failed.\n'
+                exit 1
+            fi
+            DEVICE_UDID="$2"
+            shift
+            ;;
+        --device=*) DEVICE_UDID="${1#--device=}" ;;
         -h|--help)
-            printf 'Usage: bash tools/build_macbox.sh [--xcode-only]\n'
-            printf '  No option:   build the unsigned MacBox IPA on the Desktop.\n'
-            printf '  --xcode-only: prepare everything, make the Xcode project, and open it in Xcode. No IPA.\n'
+            usage
             exit 0
             ;;
         *)
-            printf 'Unknown option: %s\n' "$arg"
-            printf 'Usage: bash tools/build_macbox.sh [--xcode-only]\n'
+            printf 'Unknown option: %s\n' "$1"
+            usage
             printf '\nBuild failed.\n'
             exit 1
             ;;
     esac
+    shift
 done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -63,6 +101,10 @@ export HUSK
 export IOS_DEPS="$HUSK/build/ios-arm64/sysroot"
 export HENGE_ENTITLEMENTS="MacBox/Henge.personal.entitlements"
 export MACBOX_IPA_OUT="$IPA"
+# The full build script signs MacBox and installs it on the iPhone at the end when this is 1.
+export MACBOX_SIGN_INSTALL=1
+export MACBOX_TEAM_ID="$TEAM_ID"
+export MACBOX_DEVICE_UDID="$DEVICE_UDID"
 
 step() {
     printf '\n%s\n' "$*"
@@ -237,5 +279,6 @@ if [ ! -s "$IPA" ]; then
     build_failed
 fi
 
-printf '\nBuild done.\n'
-printf 'IPA ready: %s\n' "$IPA"
+# package_ipa.sh ran tools/install_macbox_device.sh after making the unsigned IPA
+# (MACBOX_SIGN_INSTALL=1). That step signed MacBox with the Xcode team and installed
+# it on the iPhone, and printed the final lines.
