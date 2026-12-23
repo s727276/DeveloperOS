@@ -45,6 +45,53 @@ enum SideSignAuth {
         var attempts = 0
         var nextServer = 0
         var lastError: Error?
+
+        // First try the anisette identity from an imported SideStore account file. It is tied to
+        // the ADI blob from that file, so a server that does not know the blob is skipped.
+        if let imported = SideConfImport.anisetteIdentity() {
+            var pickedServer: String?
+            var pickedAnisette: AnisetteHeaders?
+            for server in servers {
+                let host = hostName(server)
+                log("sign in: imported identity via server \(host)")
+                do {
+                    pickedAnisette = try await RemoteAnisette.fetchImported(server: server, identity: imported)
+                    pickedServer = server
+                    break
+                } catch {
+                    lastError = error
+                    log("sign in: server \(host) did not accept the imported SideStore identity")
+                }
+            }
+            if let server = pickedServer, let anisette = pickedAnisette {
+                let host = hostName(server)
+                attempts += 1
+                log("sign in: attempt \(attempts)/\(maxSignInAttempts) via server \(host) (imported SideStore identity)")
+                do {
+                    let outcome = try await authenticate(appleID: appleID, password: password,
+                                                         anisette: anisette, server: server, importedIdentity: true)
+                    switch outcome {
+                    case .session(let session):
+                        log("sign in: server \(host) ok")
+                        return DeveloperServices.SignInResult(session: session, pending: nil, message: nil)
+                    case .twoFactor(let pending, let message):
+                        log("sign in: server \(host) needs a two-factor code")
+                        return DeveloperServices.SignInResult(session: nil, pending: pending, message: message)
+                    }
+                } catch let refused as IdentityRefused {
+                    lastError = refused
+                    log("sign in: server \(host) failed at Apple sign-in: ec \(refused.code)")
+                    if refused.code == anisetteIdentityRefusedCode {
+                        AnisetteSettings.resetIdentity()
+                        log("sign in: reset anisette identity after ec \(refused.code)")
+                    }
+                } catch {
+                    lastError = error
+                    log("sign in: server \(host) failed at Apple sign-in")
+                }
+            }
+        }
+
         while attempts < maxSignInAttempts {
             // Get a fresh identity from the next server that answers. Fetch failures do not
             // use a sign-in attempt, so the full server list is still tried.
@@ -111,7 +158,11 @@ enum SideSignAuth {
         let host = hostName(pending.server)
         log("two-factor validate: request via server \(host)")
         var anisette = pending.anisette
-        if let fresh = try? await RemoteAnisette.fetch(server: pending.server) {
+        if pending.importedIdentity, let imported = SideConfImport.anisetteIdentity(),
+           let fresh = try? await RemoteAnisette.fetchImported(server: pending.server, identity: imported) {
+            anisette = fresh
+            log("two-factor validate: fresh imported headers from server \(host)")
+        } else if let fresh = try? await RemoteAnisette.fetch(server: pending.server) {
             anisette = fresh
             log("two-factor validate: fresh headers from server \(host)")
         } else {
@@ -121,7 +172,8 @@ enum SideSignAuth {
             try await validateTrustedDeviceCode(clean, pending: pending, anisette: anisette, serverHost: host)
             log("two-factor validate: ok, signing in again via server \(host)")
             let outcome = try await authenticate(appleID: pending.appleID, password: pending.password,
-                                                 anisette: anisette, server: pending.server, codeAlreadySent: true)
+                                                 anisette: anisette, server: pending.server,
+                                                 importedIdentity: pending.importedIdentity, codeAlreadySent: true)
             switch outcome {
             case .session(let session):
                 return session
@@ -183,6 +235,7 @@ enum SideSignAuth {
                                      password: String,
                                      anisette: AnisetteHeaders,
                                      server: String,
+                                     importedIdentity: Bool = false,
                                      codeAlreadySent: Bool = false) async throws -> Outcome {
         let host = hostName(server)
         let clientDictionary = clientPayload(anisette)
@@ -271,7 +324,8 @@ enum SideSignAuth {
                                                 anisette: anisette, xcodeVersion: xcodeVersion, serverHost: host)
             }
             let pending = PendingTwoFactor(appleID: appleID, password: password, dsid: dsid,
-                                           idmsToken: idmsToken, anisette: anisette, server: server)
+                                           idmsToken: idmsToken, anisette: anisette, server: server,
+                                           importedIdentity: importedIdentity)
             return .twoFactor(pending, "Apple sent a six-digit code to your trusted devices. Type it below.")
         }
         if authType == "repair" {

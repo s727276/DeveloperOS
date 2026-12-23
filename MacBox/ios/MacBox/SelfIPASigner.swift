@@ -169,6 +169,14 @@ enum SelfIPASigner {
             return portalCertificates.contains { $0.serialNumber.caseInsensitiveCompare(saved.serial) == .orderedSame }
         }
 
+        if let saved = importedIdentity() {
+            if isCurrent(saved) {
+                log("sign: using the imported SideStore certificate")
+                return saved.keyStore
+            }
+            log("sign: the imported SideStore certificate is expired or not in this team")
+        }
+
         if keychainGroupAllowed(profileEntitlements, teamID: teamID) {
             if let saved = redStoreIdentity(teamID: teamID) {
                 if isCurrent(saved) {
@@ -244,6 +252,15 @@ enum SelfIPASigner {
         guard let stored = try? JSONDecoder().decode(StoredSigningIdentity.self, from: data),
               let keyStore = try? SideSign.KeyStore(p12Data: stored.p12) else {
             log("sign: the Red Store keychain item could not be opened")
+            return nil
+        }
+        return (keyStore, stored.serial)
+    }
+
+    private static func importedIdentity() -> (keyStore: SideSign.KeyStore, serial: String)? {
+        guard let data = VibeKeychain.readData(account: SideConfImport.signingIdentityAccount),
+              let stored = try? JSONDecoder().decode(StoredSigningIdentity.self, from: data),
+              let keyStore = try? SideSign.KeyStore(p12Data: stored.p12) else {
             return nil
         }
         return (keyStore, stored.serial)

@@ -256,6 +256,12 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 16) {
             title("Sign in with your Apple ID")
             paragraph("Use the same free Apple ID that SideStore uses to install MacBox. MacBox asks Apple for your developer teams and App IDs.")
+            SideConfImportButton(title: "Import SideStore account (.sideconf)") { summary in
+                appleID = SideConfImport.savedEmail()
+                password = SideConfImport.savedPassword()
+                errorText = nil
+                say(summary.message)
+            }
             TextField("Apple ID (email address)", text: $appleID)
                 .textContentType(.username)
                 .keyboardType(.emailAddress)

@@ -678,6 +678,18 @@ struct VibeSettingsView: View {
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
+            LabeledContent("SideStore account file", value: SideConfImport.statusText)
+                .accessibilityLabel("SideStore account file: \(SideConfImport.statusText)")
+            SideConfImportButton(title: "Import SideStore account (.sideconf)") { summary in
+                anisetteNote = summary.message
+                UIAccessibility.post(notification: .announcement, argument: summary.message)
+            }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
+            Text("The file has the Apple ID, certificate/private key, and anisette identity. It has no team ID, session token or provisioning profile. Sign in still gets those from Apple.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
             LabeledContent("Current anisette server", value: AnisetteSettings.server)
                 .accessibilityLabel("Current anisette server: \(AnisetteSettings.server)")
             TextField("Anisette server", text: $anisetteServerField)

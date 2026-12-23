@@ -82,6 +82,7 @@ enum AnisetteSettings {
     static func resetIdentity() {
         UserDefaults.standard.removeObject(forKey: identityIdentifierKey)
         UserDefaults.standard.removeObject(forKey: identityAdiBlobKey)
+        SideConfImport.clearAnisetteIdentity()
         URLCache.shared.removeAllCachedResponses()
         HTTPCookieStorage.shared.removeCookies(since: .distantPast)
     }
@@ -261,6 +262,81 @@ enum RemoteAnisette {
                                serverClientTime: serverClientTime,
                                serverTimeZone: serverTimeZone,
                                serverLocale: serverLocale)
+    }
+
+    /// Fresh anisette headers from a server for the anisette identity in an imported SideStore
+    /// account file. This is SideStore's v3 flow: POST the identifier and ADI blob to
+    /// /v3/get_headers. A server that does not know the blob answers with GetHeadersError;
+    /// signIn then tries the next server, and then new identities.
+    static func fetchImported(server: String, identity: SideConfImport.AnisetteIdentity) async throws -> AnisetteHeaders {
+        let base = AnisetteSettings.normalizedURLString(server).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: base + "/v3/get_headers") else {
+            throw DeveloperServicesError.message("The anisette server address is not valid. Check Settings.")
+        }
+        guard let uuid = SideConfImport.uuid(for: identity),
+              let blob = Data(base64Encoded: identity.adiBlob, options: .ignoreUnknownCharacters),
+              !blob.isEmpty else {
+            throw DeveloperServicesError.message("The imported SideStore anisette identity is not valid. Import the .sideconf file again.")
+        }
+        let identifierHex = withUnsafeBytes(of: uuid.uuid) { bytes in
+            bytes.map { String(format: "%02x", $0) }.joined()
+        }
+        let payload: [String: String] = ["identifier": identifierHex, "adi_pb": blob.base64EncodedString()]
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 10
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        do {
+            req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        } catch {
+            throw DeveloperServicesError.message("MacBox could not make the anisette request.")
+        }
+        let (data, response) = try await fetchSession.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw DeveloperServicesError.message("HTTP \(status) at anisette data for the imported identity.")
+        }
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw DeveloperServicesError.message("The server did not send JSON anisette data for the imported identity.")
+        }
+        if let result = root["result"] as? String, result == "GetHeadersError" {
+            throw DeveloperServicesError.message("The anisette server did not accept the imported SideStore identity (GetHeadersError).")
+        }
+        let body = (root["result"] as? [String: Any]) ?? root
+        func field(_ key: String) -> String {
+            let v = body[key] ?? root[key]
+            if let s = v as? String { return s }
+            if let n = v as? NSNumber { return n.stringValue }
+            return ""
+        }
+        let machine = field("X-Apple-I-MD-M")
+        let otp = field("X-Apple-I-MD")
+        guard !machine.isEmpty, !otp.isEmpty else {
+            throw DeveloperServicesError.message("The server did not send the needed anisette data for the imported identity.")
+        }
+        var routing = field("X-Apple-I-MD-RINFO")
+        if routing.isEmpty { routing = SideSignAuth.defaultRoutingInfo }
+        let deviceID = field("X-Mme-Device-Id")
+        let localUser = field("X-Apple-I-MD-LU")
+        let serial = field("X-Apple-I-SRL-NO")
+        let serverInfo = await fetchServerInfo(base: base)
+        let serverClientInfo = serverInfo.clientInfo.isEmpty ? field("X-MMe-Client-Info") : serverInfo.clientInfo
+        let serverUserAgent = serverInfo.userAgent.isEmpty ? field("User-Agent") : serverInfo.userAgent
+        HengeLog.log("onboarding", "anisette: fresh headers for the imported SideStore identity are ready")
+        return AnisetteHeaders(machineID: machine,
+                               oneTimePassword: otp,
+                               routingInfo: routing,
+                               deviceUniqueIdentifier: deviceID.isEmpty ? uuid.uuidString.uppercased() : deviceID,
+                               localUserID: localUser.isEmpty ? SideSignAuth.defaultLocalUserID : localUser,
+                               serialNumber: serial.isEmpty ? SideSignAuth.defaultSerialNumber : serial,
+                               serverClientInfo: serverClientInfo,
+                               serverUserAgent: serverUserAgent,
+                               serverClientTime: field("X-Apple-I-Client-Time"),
+                               serverTimeZone: field("X-Apple-I-TimeZone"),
+                               serverLocale: field("X-Apple-Locale"))
     }
 
     /// Fetch this server's own client info and User-Agent. Failure here is not fatal:
@@ -596,6 +672,7 @@ struct PendingTwoFactor {
     let idmsToken: String
     let anisette: AnisetteHeaders
     let server: String
+    let importedIdentity: Bool
 }
 
 // MARK: - GrandSlam and developer services
