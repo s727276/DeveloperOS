@@ -36,6 +36,9 @@ struct VibeSettingsView: View {
     @State private var proximityLockOn = VibeSettings.proximityLockOn
     @State private var entitlementNote: String?
     @State private var entitlementCheck = 0
+    @State private var anisetteServerField = AnisetteSettings.server
+    @State private var anisettePreferOnDevice = AnisetteSettings.preferOnDevice
+    @State private var anisetteNote: String?
 
     private var macPasswordSaved: Bool { VibeSettings.hasMacPassword }
     private var appleIDSaved: Bool { VibeSettings.hasAppleID }
@@ -57,6 +60,7 @@ struct VibeSettingsView: View {
                 webRemoteSection
                 vaultSection
                 jitSection
+                anisetteSection
                 diagnosticsSection
                 aboutSection
                 creditsSection
@@ -619,6 +623,75 @@ struct VibeSettingsView: View {
         .listRowBackground(Desk.card)
     }
 
+    // MARK: Anisette
+
+    private var anisetteSection: some View {
+        Section {
+            Text("Apple ID sign-in uses an anisette server. MacBox starts with SideStore's public server. On-device anisette is off in this build because Apple's AuthKit crashed the sign-in.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            LabeledContent("Current anisette server", value: AnisetteSettings.server)
+                .accessibilityLabel("Current anisette server: \(AnisetteSettings.server)")
+            TextField("Anisette server", text: $anisetteServerField)
+                .textContentType(.URL)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.body)
+                .accessibilityLabel("Anisette server")
+                .accessibilityHint("The web address of the anisette server. Type a new address and tap Save anisette server.")
+            Button("Save anisette server") { saveAnisetteServer() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                .accessibilityLabel("Save anisette server")
+                .accessibilityHint("Saves the anisette server address for Apple ID sign-in.")
+            Button("Use default anisette server") { useDefaultAnisetteServer() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
+                .accessibilityLabel("Use default anisette server")
+                .accessibilityHint("Sets the anisette server back to \(AnisetteSettings.defaultServer).")
+            Toggle("Prefer on-device anisette", isOn: $anisettePreferOnDevice)
+                .accessibilityLabel("Prefer on-device anisette")
+                .accessibilityHint("Off by default. On-device anisette is turned off in this build. MacBox uses the anisette server.")
+                .onChange(of: anisettePreferOnDevice) { _, on in
+                    AnisetteSettings.preferOnDevice = on
+                    HengeLog.log("onboarding", "anisette: prefer on-device \(on ? "yes" : "no") (server is still used in this build)")
+                }
+            if let anisetteNote {
+                Text(anisetteNote)
+                    .font(.footnote)
+                    .foregroundStyle(Desk.good)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(anisetteNote)
+            }
+        } header: {
+            Text("Anisette").font(.headline).foregroundStyle(Desk.text)
+        }
+        .listRowBackground(Desk.card)
+    }
+
+    private func saveAnisetteServer() {
+        let raw = anisetteServerField.trimmingCharacters(in: .whitespacesAndNewlines)
+        AnisetteSettings.server = raw
+        anisetteServerField = AnisetteSettings.server
+        anisetteNote = "Anisette server saved: \(AnisetteSettings.server)"
+        HengeLog.log("onboarding", "anisette: server saved")
+        UIAccessibility.post(notification: .announcement, argument: anisetteNote)
+    }
+
+    private func useDefaultAnisetteServer() {
+        AnisetteSettings.server = AnisetteSettings.defaultServer
+        anisetteServerField = AnisetteSettings.server
+        anisettePreferOnDevice = false
+        AnisetteSettings.preferOnDevice = false
+        anisetteNote = "Anisette server set to the default: \(AnisetteSettings.server)"
+        HengeLog.log("onboarding", "anisette: default server restored")
+        UIAccessibility.post(notification: .announcement, argument: anisetteNote)
+    }
+
     // MARK: Diagnostics
 
     /// Reads again on each use; bumping `entitlementCheck` makes the section redraw.
@@ -726,6 +799,8 @@ struct VibeSettingsView: View {
         macPassword = ""
         macNote = nil
         pairingNote = nil
+        anisetteServerField = AnisetteSettings.server
+        anisettePreferOnDevice = AnisetteSettings.preferOnDevice
         keepAwakeOn = VibeSettings.keepAwake
         webRemoteOn = VibeSettings.webRemoteOn
         webPIN = VibeSettings.webPIN

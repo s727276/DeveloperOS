@@ -4,7 +4,7 @@ import CommonCrypto
 import Security
 
 /// Talks to Apple's developer services with a free Apple ID, the same way Get More RAM does:
-/// on-device anisette (AuthKit), GrandSlam sign-in with SRP and two-factor code, then the
+/// anisette from an anisette server, GrandSlam sign-in with SRP and two-factor code, then the
 /// developer services v1 JSON:API for teams, App IDs and the INCREASED_MEMORY_LIMIT capability.
 /// Nothing goes through a signing server. The Apple ID and password stay in this app's keychain
 /// and are never logged.
@@ -15,7 +15,42 @@ enum DeveloperServicesError: LocalizedError {
     }
 }
 
-// MARK: - Anisette (local, from AuthKit on this device)
+// MARK: - Anisette server settings
+
+enum AnisetteSettings {
+    /// SideStore's public anisette server. Andrew can change it in Settings.
+    static let defaultServer = "https://ani.sidestore.io"
+    static let serverKey = "macbox.anisette.server"
+    static let preferOnDeviceKey = "macbox.anisette.preferOnDevice"
+
+    static var server: String {
+        get {
+            let s = UserDefaults.standard.string(forKey: serverKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return s.isEmpty ? defaultServer : s
+        }
+        set {
+            let s = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.isEmpty { UserDefaults.standard.removeObject(forKey: serverKey) }
+            else { UserDefaults.standard.set(s, forKey: serverKey) }
+        }
+    }
+
+    /// Off by default. On-device AuthKit anisette is not called in this build: it crashed on release.
+    static var preferOnDevice: Bool {
+        get { UserDefaults.standard.bool(forKey: preferOnDeviceKey) }
+        set { UserDefaults.standard.set(newValue, forKey: preferOnDeviceKey) }
+    }
+
+    static func normalizedURLString(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return defaultServer }
+        let lower = s.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return s }
+        return "https://" + s
+    }
+}
+
+// MARK: - Anisette (from an anisette server)
 
 struct AnisetteHeaders {
     let machineID: String
@@ -24,6 +59,11 @@ struct AnisetteHeaders {
     let deviceUniqueIdentifier: String
     let localUserID: String
     let serialNumber: String
+
+    /// Empty headers, for when AuthKit has no anisette. The sign-in still tries, so Apple can give a clear error.
+    static let unavailable = AnisetteHeaders(machineID: "", oneTimePassword: "", routingInfo: "0",
+                                             deviceUniqueIdentifier: UUID().uuidString,
+                                             localUserID: UUID().uuidString, serialNumber: "0")
 
     var clientTime: String {
         let f = DateFormatter()
@@ -66,44 +106,55 @@ struct AnisetteHeaders {
     }
 }
 
-enum LocalAnisette {
-    /// Reads anisette data from Apple's AuthKit framework on this iPhone (AKAnisetteProvisioningController).
-    /// No anisette server is used.
-    static func fetch() throws -> AnisetteHeaders {
-        guard let cls = NSClassFromString("AKAnisetteProvisioningController") as? NSObject.Type else {
-            throw DeveloperServicesError.message("This iPhone has no AuthKit anisette. Apple ID sign-in cannot work here.")
+enum RemoteAnisette {
+    /// Gets anisette headers from an anisette server (the same kind SideStore and AltStore use).
+    /// AuthKit on this iPhone is not called: its XPC object release crashed the sign-in.
+    static func fetch(server: String) async throws -> AnisetteHeaders {
+        let base = AnisetteSettings.normalizedURLString(server)
+        guard let url = URL(string: base) else {
+            throw DeveloperServicesError.message("The anisette server address is not valid. Check Settings.")
         }
-        let controller = cls.init()
-        let sel = NSSelectorFromString("anisetteDataWithError:")
-        typealias Fn = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<AnyObject?>?) -> Unmanaged<AnyObject>?
-        guard controller.responds(to: sel), let meta = object_getClass(controller),
-              let imp = class_getMethodImplementation(meta, sel) else {
-            throw DeveloperServicesError.message("AuthKit anisette is not available on this iPhone.")
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 20
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw DeveloperServicesError.message("The anisette server answered HTTP \(status).")
         }
-        let fn = unsafeBitCast(imp, to: Fn.self)
-        var error: AnyObject?
-        guard let data = fn(controller, sel, &error)?.takeRetainedValue() else {
-            let why = (error as? NSError)?.localizedDescription ?? "no anisette data"
-            throw DeveloperServicesError.message("iOS did not give anisette data: \(why)")
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw DeveloperServicesError.message("The anisette server sent an answer MacBox could not read.")
         }
-        func str(_ key: String, _ fallback: String = "") -> String {
-            let sel = NSSelectorFromString(key)
-            guard (data as AnyObject).responds(to: sel) else { return fallback }
-            if let v = (data as? NSObject)?.value(forKey: key) { return "\(v)" }
-            return fallback
+        if let result = root["result"] as? String, result == "GetHeadersError" {
+            let why = (root["message"] as? String) ?? "the server refused the request"
+            throw DeveloperServicesError.message("The anisette server refused the request: \(why).")
         }
-        let machine = str("machineID")
-        guard !machine.isEmpty else {
-            throw DeveloperServicesError.message("iOS did not give anisette data for this iPhone. Sign in to iCloud in Settings and try again.")
+        let body = (root["result"] as? [String: Any]) ?? root
+        func field(_ key: String) -> String {
+            let v = body[key] ?? root[key]
+            if let s = v as? String { return s }
+            if let n = v as? NSNumber { return n.stringValue }
+            return ""
         }
-        let routing = str("routingInfo", "0").components(separatedBy: ".").first ?? "0"
-        return AnisetteHeaders(
-            machineID: machine,
-            oneTimePassword: str("oneTimePassword"),
-            routingInfo: routing,
-            deviceUniqueIdentifier: str("deviceUniqueIdentifier", UUID().uuidString),
-            localUserID: str("localUserID", UUID().uuidString),
-            serialNumber: str("serialNumber", "0"))
+        let machine = field("X-Apple-I-MD-M")
+        let otp = field("X-Apple-I-MD")
+        guard !machine.isEmpty, !otp.isEmpty else {
+            throw DeveloperServicesError.message("The anisette server did not send the needed data.")
+        }
+        var routing = field("X-Apple-I-MD-RINFO")
+        if let dot = routing.firstIndex(of: ".") { routing = String(routing[..<dot]) }
+        if routing.isEmpty { routing = "0" }
+        let deviceID = field("X-Mme-Device-Id")
+        let localUser = field("X-Apple-I-MD-LU")
+        let serial = field("X-Apple-I-SRL-NO")
+        HengeLog.log("onboarding", "anisette: server data ready")
+        return AnisetteHeaders(machineID: machine,
+                               oneTimePassword: otp,
+                               routingInfo: routing,
+                               deviceUniqueIdentifier: deviceID.isEmpty ? UUID().uuidString : deviceID,
+                               localUserID: localUser.isEmpty ? UUID().uuidString : localUser,
+                               serialNumber: serial.isEmpty ? "0" : serial)
     }
 }
 
@@ -118,8 +169,9 @@ private struct Mod2048 {
     init(modulusHex: String) {
         let mv = Mod2048.limbs(fromHex: modulusHex)
         m = mv
+        let first = mv.first ?? 0
         var inv: UInt32 = 1
-        for _ in 0..<5 { inv = inv &* (2 &- m[0] &* inv) }
+        for _ in 0..<5 { inv = inv &* (2 &- first &* inv) }
         m0inv = 0 &- inv
         var r = [UInt32](repeating: 0, count: Mod2048.n)
         r[0] = 1
@@ -129,12 +181,14 @@ private struct Mod2048 {
 
     static func limbs(fromHex hex: String) -> [UInt32] {
         var s = hex.filter { !$0.isWhitespace }
+        if s.isEmpty { return [UInt32](repeating: 0, count: n) }
         if s.count % 8 != 0 { s = String(repeating: "0", count: 8 - s.count % 8) + s }
+        if s.count > n * 8 { s = String(s.suffix(n * 8)) }
         var out = [UInt32](repeating: 0, count: n)
         var i = s.startIndex
         var k = 0
         while i < s.endIndex, k < n {
-            let j = s.index(i, offsetBy: 8)
+            guard let j = s.index(i, offsetBy: 8, limitedBy: s.endIndex), j > i else { break }
             out[k] = UInt32(s[i..<j], radix: 16) ?? 0
             i = j
             k += 1
@@ -164,7 +218,8 @@ private struct Mod2048 {
     static func bytes(_ a: [UInt32]) -> Data {
         var out = Data(count: n * 4)
         for k in 0..<n {
-            let v = a[n - 1 - k]
+            let idx = n - 1 - k
+            let v = idx >= 0 && idx < a.count ? a[idx] : 0
             out[k * 4] = UInt8(v >> 24)
             out[k * 4 + 1] = UInt8((v >> 16) & 0xff)
             out[k * 4 + 2] = UInt8((v >> 8) & 0xff)
@@ -261,7 +316,9 @@ private struct Mod2048 {
         let b = toMont(base)
         for bit in stride(from: Mod2048.n * 32 - 1, through: 0, by: -1) {
             result = montMul(result, result)
-            if (exp[bit / 32] >> UInt32(bit % 32)) & 1 == 1 { result = montMul(result, b) }
+            let limb = bit / 32
+            let e: UInt32 = limb >= 0 && limb < exp.count ? exp[limb] : 0
+            if (e >> UInt32(bit % 32)) & 1 == 1 { result = montMul(result, b) }
         }
         return fromMont(result)
     }
@@ -287,9 +344,11 @@ private enum AppleSRP {
         return limbs
     }
     static func pbkdf2(_ password: String, salt: Data, iterations: Int, length: Int = 32) -> Data {
+        guard !password.isEmpty, !salt.isEmpty, iterations > 0, length > 0 else { return Data() }
         var out = [UInt8](repeating: 0, count: length)
         let pw = Array(password.utf8).map { Int8(bitPattern: $0) }
         let s = [UInt8](salt)
+        guard !pw.isEmpty, !s.isEmpty else { return Data() }
         let status = s.withUnsafeBufferPointer { sp in
             pw.withUnsafeBufferPointer { pp in
                 CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), pp.baseAddress, pw.count,
@@ -314,6 +373,12 @@ private enum AppleSRP {
 
     /// Second GrandSlam request: M1 from the server's salt s, iterations i and B.
     static func complete(appleID: String, password: String, a: [UInt32], A: Data, salt: Data, iterations: Int, B: Data, scheme: String) throws -> (M1: Data, K: Data) {
+        guard !password.isEmpty, !salt.isEmpty, !B.isEmpty else {
+            throw DeveloperServicesError.message("Apple sent an answer MacBox could not read. Try again.")
+        }
+        guard iterations > 0, iterations <= 5_000_000 else {
+            throw DeveloperServicesError.message("Apple sent an unsupported sign-in round count (\(iterations)).")
+        }
         let nBytes = Data(modulusHex.hexToBytes())
         var g = [UInt32](repeating: 0, count: Mod2048.n)
         g[0] = 2
@@ -321,6 +386,9 @@ private enum AppleSRP {
         let k = Mod2048.limbs(from: sha(nBytes + pad(gBytes)))
         let BLimbs = Mod2048.limbs(from: B)
         let pbk = pbkdf2(password, salt: salt, iterations: iterations)
+        guard !pbk.isEmpty else {
+            throw DeveloperServicesError.message("MacBox could not make the sign-in key on this iPhone. Try again.")
+        }
         var passwordKey = pbk
         if scheme.lowercased().contains("s2k_fo") {
             passwordKey = Data(pbk.map { String(format: "%02x", $0) }.joined().utf8)
@@ -428,8 +496,15 @@ enum DeveloperServices {
         return nil
     }
 
+    private static func makeURL(_ string: String) throws -> URL {
+        guard let url = URL(string: string) else {
+            throw DeveloperServicesError.message("MacBox could not make the request address.")
+        }
+        return url
+    }
+
     private static func gsaHeaders(_ anisette: AnisetteHeaders, extra: [String: String] = [:]) -> [String: String] {
-        var h = anisette.httpHeaders
+        var h = anisette.httpHeaders.filter { !$0.value.isEmpty }
         h["Content-Type"] = "text/x-xml-plist"
         h["Accept"] = "*/*"
         h["X-MMe-Client-Info"] = clientInfo(anisette)
@@ -475,9 +550,30 @@ enum DeveloperServices {
 
     /// First step: Apple ID and password. Returns a session, or a pending two-factor request with the code prompt.
     static func signIn(appleID: String, password: String) async throws -> SignInResult {
-        let anisette = try LocalAnisette.fetch()
+        guard !appleID.isEmpty, !password.isEmpty else {
+            throw DeveloperServicesError.message("Type your Apple ID and password first.")
+        }
+        log("sign in: start")
+        /* On-device AuthKit anisette is off: its XPC object release crashed. Use the anisette server. */
+        let configured = AnisetteSettings.server
+        log("sign in: anisette method server, prefer on-device \(AnisetteSettings.preferOnDevice ? "yes" : "no")")
+        let anisette: AnisetteHeaders
+        do {
+            anisette = try await RemoteAnisette.fetch(server: configured)
+        } catch {
+            log("sign in: anisette server failed: \(error.localizedDescription)")
+            if AnisetteSettings.normalizedURLString(configured) != AnisetteSettings.defaultServer {
+                log("sign in: anisette method server fallback (default)")
+                anisette = try await RemoteAnisette.fetch(server: AnisetteSettings.defaultServer)
+            } else {
+                throw DeveloperServicesError.message("Could not get anisette data: \(error.localizedDescription) Check the anisette server in Settings, or tap Skip for now.")
+            }
+        }
+        log("sign in: SRP start")
         let start = try AppleSRP.start()
-        var req = URLRequest(url: URL(string: gsaBase + "/grandslam/GsService2")!)
+        log("sign in: GsService2 init request")
+        var req = URLRequest(url: try makeURL(gsaBase + "/grandslam/GsService2"))
+        req.timeoutInterval = 30
         req.httpMethod = "POST"
         req.httpBody = try plistData(gsaInit(appleID: appleID, A: start.A, challenge: start.challenge, anisette: anisette))
         for (k, v) in gsaHeaders(anisette) { req.setValue(v, forHTTPHeaderField: k) }
@@ -495,13 +591,19 @@ enum DeveloperServices {
         let B = dataField(body["B"])
         let iterations = (body["i"] as? Int) ?? Int((body["i"] as? String) ?? "") ?? 0
         let scheme = (body["protocol"] as? String) ?? (body["ps"] as? String) ?? "s2k_fo"
-        guard let salt, let B, iterations > 0 else {
+        guard let salt, let B, !salt.isEmpty, !B.isEmpty, iterations > 0 else {
             throw DeveloperServicesError.message("Apple sent an answer MacBox could not read. Code \(ec ?? -1).")
         }
+        guard iterations <= 5_000_000 else {
+            throw DeveloperServicesError.message("Apple sent an unsupported sign-in round count (\(iterations)).")
+        }
+        log("sign in: SRP complete")
         let done = try AppleSRP.complete(appleID: appleID, password: password, a: start.a, A: start.A,
                                          salt: salt, iterations: iterations, B: B, scheme: scheme)
+        log("sign in: GsService2 complete request")
         let challenge = (body["c"] as? String) ?? start.challenge
-        var finish = URLRequest(url: URL(string: gsaBase + "/grandslam/GsService2")!)
+        var finish = URLRequest(url: try makeURL(gsaBase + "/grandslam/GsService2"))
+        finish.timeoutInterval = 30
         finish.httpMethod = "POST"
         finish.httpBody = try plistData(gsaComplete(appleID: appleID, challenge: challenge, M1: done.M1, anisette: anisette))
         for (k, v) in gsaHeaders(anisette) { finish.setValue(v, forHTTPHeaderField: k) }
@@ -522,7 +624,8 @@ enum DeveloperServices {
         if let ec2, ec2 != 0 && ec2 != -21669 && ec2 != -20101 && ec2 != -22411 {
             throw DeveloperServicesError.message(signInError(ec2, body2))
         }
-        var push = URLRequest(url: URL(string: gsaBase + "/auth/verify/trusteddevice")!)
+        var push = URLRequest(url: try makeURL(gsaBase + "/auth/verify/trusteddevice"))
+        push.timeoutInterval = 30
         push.httpMethod = "GET"
         for (k, v) in gsaHeaders(anisette, extra: ["X-Apple-Identity-Token": token]) { push.setValue(v, forHTTPHeaderField: k) }
         _ = try? await URLSession.shared.data(for: push)
@@ -536,7 +639,9 @@ enum DeveloperServices {
     static func submitCode(_ code: String, pending: PendingTwoFactor) async throws -> DeveloperSession {
         let clean = code.filter { $0.isNumber }
         guard clean.count == 6 else { throw DeveloperServicesError.message("The code has six digits. Type them all.") }
-        var req = URLRequest(url: URL(string: gsaBase + "/grandslam/GsService2/validate")!)
+        log("two-factor validate: request")
+        var req = URLRequest(url: try makeURL(gsaBase + "/grandslam/GsService2/validate"))
+        req.timeoutInterval = 30
         req.httpMethod = "POST"
         let body: [String: Any] = [
             "Header": ["Version": "1.0.1"],
@@ -623,7 +728,7 @@ enum DeveloperServices {
     }
 
     private static func teamsV1(_ session: DeveloperSession) async throws -> [DevTeam] {
-        var req = URLRequest(url: URL(string: servicesBase + "/teams")!)
+        var req = URLRequest(url: try makeURL(servicesBase + "/teams"))
         req.httpMethod = "GET"
         for (k, v) in servicesHeaders(session) { req.setValue(v, forHTTPHeaderField: k) }
         let (data, response) = try await URLSession.shared.data(for: req)
@@ -645,7 +750,7 @@ enum DeveloperServices {
 
     /// The older QH65B2 developer portal call AltSign uses, as a fallback.
     private static func teamsLegacy(_ session: DeveloperSession) async throws -> [DevTeam] {
-        var req = URLRequest(url: URL(string: "https://developerservices2.apple.com/services/QH65B2/listTeams.action?clientId=XABBG36SBA")!)
+        var req = URLRequest(url: try makeURL("https://developerservices2.apple.com/services/QH65B2/listTeams.action?clientId=XABBG36SBA"))
         req.httpMethod = "POST"
         var h = gsaHeaders(session.anisette)
         h["Content-Type"] = "text/x-xml-plist"
@@ -683,7 +788,7 @@ enum DeveloperServices {
 
     static func appIDs(_ session: DeveloperSession, team: DevTeam) async throws -> [DevAppID] {
         var all: [DevAppID] = []
-        var url = URL(string: servicesBase + "/bundleIds?limit=200&include=bundleIdCapabilities")!
+        var url = try makeURL(servicesBase + "/bundleIds?limit=200&include=bundleIdCapabilities")
         var pages = 0
         while pages < 20 {
             pages += 1
@@ -758,7 +863,7 @@ enum DeveloperServices {
     /// PATCH v1/bundleIds/<record> with the bundleIdCapabilities relationship, the same request Get More RAM sends.
     static func enableIncreasedMemory(_ appID: DevAppID, team: DevTeam, session: DeveloperSession) async throws {
         guard !appID.identifier.uppercased().hasSuffix(".JITHELPER") else { return }
-        let url = URL(string: servicesBase + "/bundleIds/" + appID.id)!
+        let url = try makeURL(servicesBase + "/bundleIds/" + appID.id)
         let capability: [String: Any] = [
             "type": "bundleIdCapabilities",
             "attributes": ["enabled": true, "settings": []],

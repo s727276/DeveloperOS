@@ -277,6 +277,8 @@ struct OnboardingView: View {
             } else {
                 bigButton("Sign in", hint: "Signs in to Apple with your Apple ID.", enabled: !busy) { startSignIn() }
             }
+            smallButton("Skip for now", hint: "Continues onboarding without the increased memory limit. You can run onboarding again from Settings Diagnostics.") { skipSignIn() }
+                .disabled(busy)
             if busy {
                 HStack(spacing: 10) {
                     ProgressView().tint(Desk.accentLight)
@@ -302,7 +304,9 @@ struct OnboardingView: View {
         let pw = password
         Task {
             do {
+                HengeLog.log("onboarding", "sign in: calling Apple sign-in")
                 let result = try await DeveloperServices.signIn(appleID: id, password: pw)
+                HengeLog.log("onboarding", "sign in: Apple sign-in returned")
                 await MainActor.run {
                     busy = false
                     if let s = result.session {
@@ -322,6 +326,20 @@ struct OnboardingView: View {
                 }
             }
         }
+    }
+
+    private func skipSignIn() {
+        guard !busy else { return }
+        errorText = nil
+        note = nil
+        pending = nil
+        devSession = nil
+        password = ""
+        HengeLog.log("onboarding", "skip: continued without Apple ID sign in")
+        state.done = true
+        state.awaitingReinstall = false
+        step = .jit
+        say("Skipped Apple ID sign in. Continuing without the increased memory limit. You can run onboarding again from Settings.")
     }
 
     private func submitCode() {
@@ -390,8 +408,8 @@ struct OnboardingView: View {
                     if let saved = UserDefaults.standard.string(forKey: OnboardingState.teamKey),
                        let match = list.first(where: { $0.id == saved }) {
                         choose(match)
-                    } else if list.count == 1 {
-                        choose(list[0])
+                    } else if list.count == 1, let only = list.first {
+                        choose(only)
                     } else {
                         step = .team
                         say("Choose your developer team.")
