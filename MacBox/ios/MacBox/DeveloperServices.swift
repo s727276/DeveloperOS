@@ -59,28 +59,52 @@ struct AnisetteHeaders {
     let deviceUniqueIdentifier: String
     let localUserID: String
     let serialNumber: String
-
+    var serverClientInfo: String = ""
+    var serverClientTime: String = ""
+    var serverTimeZone: String = ""
+    var serverLocale: String = ""
     /// Empty headers, for when AuthKit has no anisette. The sign-in still tries, so Apple can give a clear error.
     static let unavailable = AnisetteHeaders(machineID: "", oneTimePassword: "", routingInfo: "0",
                                              deviceUniqueIdentifier: UUID().uuidString,
                                              localUserID: UUID().uuidString, serialNumber: "0")
 
     var clientTime: String {
+        if !serverClientTime.isEmpty { return serverClientTime }
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone(identifier: "UTC")
         f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
         return f.string(from: Date())
     }
-    var locale: String { Locale.current.identifier.replacingOccurrences(of: "-", with: "_") }
-    var timeZone: String { TimeZone.current.identifier }
+    var locale: String {
+        if !serverLocale.isEmpty { return serverLocale }
+        return Locale.current.identifier.replacingOccurrences(of: "-", with: "_")
+    }
+    var timeZone: String {
+        if !serverTimeZone.isEmpty { return serverTimeZone }
+        return TimeZone.current.identifier
+    }
 
-    /// The `cpd` dictionary GrandSlam takes in its request body.
+    /// The Mac client info for GrandSlam. Keep the server's identity, but Apple's edge
+    /// rejects the "macOS;" OS label since 2026-11-20, so rewrite it to "Mac OS X;".
+    var clientInfo: String {
+        let raw = serverClientInfo.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = raw.isEmpty ? DeveloperServices.gsaClientInfo : raw
+        return base.replacingOccurrences(of: "macOS;", with: "Mac OS X;")
+    }
+
+    /// The `cpd` dictionary GrandSlam takes in its request body (same keys as SideSign).
     var cpd: [String: Any] {
         [
+            "bootstrap": true,
+            "icscrec": true,
+            "pbe": false,
+            "prkgen": true,
+            "svct": "iCloud",
+            "loc": locale,
+            "X-Apple-Locale": locale,
             "X-Apple-I-Client-Time": clientTime,
             "X-Apple-I-TimeZone": timeZone,
-            "X-Apple-I-Locale": locale,
             "X-Mme-Device-Id": deviceUniqueIdentifier,
             "X-Apple-I-MD": oneTimePassword,
             "X-Apple-I-MD-M": machineID,
@@ -98,8 +122,10 @@ struct AnisetteHeaders {
             "X-Apple-I-MD-LU": localUserID,
             "X-Apple-I-MD-RINFO": routingInfo,
             "X-Mme-Device-Id": deviceUniqueIdentifier,
+            "X-MMe-Client-Info": clientInfo,
             "X-Apple-I-Client-Time": clientTime,
             "X-Apple-I-TimeZone": timeZone,
+            "X-Apple-Locale": locale,
             "X-Apple-I-Locale": locale,
             "X-Apple-I-SRL-NO": serialNumber,
         ]
@@ -148,13 +174,22 @@ enum RemoteAnisette {
         let deviceID = field("X-Mme-Device-Id")
         let localUser = field("X-Apple-I-MD-LU")
         let serial = field("X-Apple-I-SRL-NO")
-        HengeLog.log("onboarding", "anisette: server data ready")
+        let serverClientInfo = field("X-MMe-Client-Info")
+        let serverClientTime = field("X-Apple-I-Client-Time")
+        let serverTimeZone = field("X-Apple-I-TimeZone")
+        let serverLocale = field("X-Apple-Locale")
+        let rewritten = serverClientInfo.contains("macOS;")
+        HengeLog.log("onboarding", "anisette: server data ready\(serverClientInfo.isEmpty ? " (default client info)" : rewritten ? " (client info fixed)" : "")")
         return AnisetteHeaders(machineID: machine,
                                oneTimePassword: otp,
                                routingInfo: routing,
                                deviceUniqueIdentifier: deviceID.isEmpty ? UUID().uuidString : deviceID,
                                localUserID: localUser.isEmpty ? UUID().uuidString : localUser,
-                               serialNumber: serial.isEmpty ? "0" : serial)
+                               serialNumber: serial.isEmpty ? "0" : serial,
+                               serverClientInfo: serverClientInfo,
+                               serverClientTime: serverClientTime,
+                               serverTimeZone: serverTimeZone,
+                               serverLocale: serverLocale)
     }
 }
 
@@ -469,10 +504,11 @@ struct PendingTwoFactor {
 enum DeveloperServices {
     static let servicesBase = "https://developerservices2.apple.com/services/v1"
     static let gsaBase = "https://gsa.apple.com"
+    /// The Mac identity Apple's GrandSlam edge accepts (SideSign / SideStore #1745).
+    static let gsaClientInfo = "<MacBookPro16,1> <Mac OS X;10.15.7;19H2> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    static let gsaUserAgent = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.dt.Xcode/26.0)"
 
-    static func clientInfo(_ anisette: AnisetteHeaders) -> String {
-        "com.apple.AuthKit/1 (iPhone; iOS \(ProcessInfo.processInfo.operatingSystemVersionString))"
-    }
+    static func clientInfo(_ anisette: AnisetteHeaders) -> String { anisette.clientInfo }
 
     static func log(_ line: String) { HengeLog.log("onboarding", line) }
 
@@ -482,18 +518,39 @@ enum DeveloperServices {
         try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0)
     }
     private static func plistObject(_ data: Data) -> [String: Any] {
-        (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any] ?? [:]
+        if let p = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any] {
+            return p
+        }
+        // Some answers are JSON, not an XML plist.
+        if let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            return j
+        }
+        return [:]
     }
     private static func bodyDict(_ root: [String: Any]) -> [String: Any] {
         (root["Response"] as? [String: Any]) ?? root
     }
-    private static func statusCode(_ root: [String: Any], _ body: [String: Any]) -> Int? {
-        let status = root["Status"] as? [String: Any]
-        if let ec = status?["ec"] as? Int { return ec }
-        if let ec = body["ec"] as? Int { return ec }
-        if let ec = status?["ec"] as? String { return Int(ec) }
-        if let ec = body["ec"] as? String { return Int(ec) }
+    private static func intValue(_ v: Any?) -> Int? {
+        if let n = v as? NSNumber { return n.intValue }
+        if let i = v as? Int { return i }
+        if let s = v as? String { return Int(s) }
         return nil
+    }
+    private static func statusDict(_ root: [String: Any], _ body: [String: Any]) -> [String: Any]? {
+        if let s = body["Status"] as? [String: Any] { return s }
+        if let s = root["Status"] as? [String: Any] { return s }
+        return nil
+    }
+    private static func statusCode(_ root: [String: Any], _ body: [String: Any]) -> Int? {
+        let status = statusDict(root, body)
+        if let v = status?["ec"], let ec = intValue(v) { return ec }
+        if let v = body["ec"], let ec = intValue(v) { return ec }
+        if let v = root["ec"], let ec = intValue(v) { return ec }
+        return nil
+    }
+    private static func statusMessage(_ root: [String: Any], _ body: [String: Any]) -> String {
+        let status = statusDict(root, body)
+        return (status?["em"] as? String) ?? (body["em"] as? String) ?? (root["em"] as? String) ?? ""
     }
 
     private static func makeURL(_ string: String) throws -> URL {
@@ -508,7 +565,8 @@ enum DeveloperServices {
         h["Content-Type"] = "text/x-xml-plist"
         h["Accept"] = "*/*"
         h["X-MMe-Client-Info"] = clientInfo(anisette)
-        h["User-Agent"] = "akd/1.0 CFNetwork/1496 Darwin/23.0.0"
+        h["User-Agent"] = gsaUserAgent
+        h["Connection"] = "close"
         for (k, v) in extra { h[k] = v }
         return h
     }
@@ -582,17 +640,20 @@ enum DeveloperServices {
         let root = plistObject(data)
         let body = bodyDict(root)
         let ec = statusCode(root, body)
-        log("sign in init: HTTP \(http), ec \(ec.map(String.init) ?? "none")")
+        log("sign in init: HTTP \(http), ec \(ec.map(String.init) ?? "none"), keys \(body.keys.sorted())")
         if let ec, ec != 0 {
-            throw DeveloperServicesError.message(signInError(ec, body))
+            throw DeveloperServicesError.message(signInError(ec, root, body))
+        }
+        guard !root.isEmpty else {
+            throw DeveloperServicesError.message("Apple answered with an error (HTTP \(http)).")
         }
         // The salt and B can be Data, or base64 strings in some responses.
         let salt = dataField(body["s"])
         let B = dataField(body["B"])
-        let iterations = (body["i"] as? Int) ?? Int((body["i"] as? String) ?? "") ?? 0
-        let scheme = (body["protocol"] as? String) ?? (body["ps"] as? String) ?? "s2k_fo"
+        let iterations = intValue(body["i"]) ?? 0
+        let scheme = (body["sp"] as? String) ?? (body["protocol"] as? String) ?? (body["ps"] as? String) ?? "s2k"
         guard let salt, let B, !salt.isEmpty, !B.isEmpty, iterations > 0 else {
-            throw DeveloperServicesError.message("Apple sent an answer MacBox could not read. Code \(ec ?? -1).")
+            throw DeveloperServicesError.message("Apple answered with an error (HTTP \(http)).")
         }
         guard iterations <= 5_000_000 else {
             throw DeveloperServicesError.message("Apple sent an unsupported sign-in round count (\(iterations)).")
@@ -612,7 +673,7 @@ enum DeveloperServices {
         let root2 = plistObject(data2)
         let body2 = bodyDict(root2)
         let ec2 = statusCode(root2, body2)
-        log("sign in complete: HTTP \(http2), ec \(ec2.map(String.init) ?? "none")")
+        log("sign in complete: HTTP \(http2), ec \(ec2.map(String.init) ?? "none"), keys \(body2.keys.sorted())")
         if let gsid = body2["gsid"] as? String, let adsid = stringField(body2["adsid"]) ?? stringField(body2["dsid"]) {
             log("sign in: signed in, DSID present")
             return SignInResult(session: DeveloperSession(appleID: appleID, dsid: adsid, gsToken: gsid, anisette: anisette), pending: nil, message: nil)
@@ -622,7 +683,7 @@ enum DeveloperServices {
         let idms = stringField(body2["t"]) ?? stringField(body2["idms"]) ?? stringField(body2["idmsToken"]) ?? ""
         let token = Data("\(adsid):\(idms)".utf8).base64EncodedString()
         if let ec2, ec2 != 0 && ec2 != -21669 && ec2 != -20101 && ec2 != -22411 {
-            throw DeveloperServicesError.message(signInError(ec2, body2))
+            throw DeveloperServicesError.message(signInError(ec2, root2, body2))
         }
         var push = URLRequest(url: try makeURL(gsaBase + "/auth/verify/trusteddevice"))
         push.timeoutInterval = 30
@@ -656,26 +717,38 @@ enum DeveloperServices {
         let root = plistObject(data)
         let resp = bodyDict(root)
         let ec = statusCode(root, resp)
-        log("two-factor validate: HTTP \(http), ec \(ec.map(String.init) ?? "none")")
+        log("two-factor validate: HTTP \(http), ec \(ec.map(String.init) ?? "none"), keys \(resp.keys.sorted())")
         if ec == -21669 { throw DeveloperServicesError.message("That code was not right. Try again.") }
         if let gsid = resp["gsid"] as? String, let adsid = stringField(resp["adsid"]) ?? stringField(resp["dsid"]) {
             return DeveloperSession(appleID: pending.appleID, dsid: adsid, gsToken: gsid, anisette: pending.anisette)
         }
-        throw DeveloperServicesError.message(signInError(ec ?? http, resp))
+        throw DeveloperServicesError.message(signInError(ec ?? http, root, resp))
     }
 
-    private static func signInError(_ ec: Int, _ body: [String: Any]) -> String {
+    private static func signInError(_ ec: Int, _ root: [String: Any], _ body: [String: Any]) -> String {
         let map: [Int: String] = [
             -22411: "Apple needs the two-factor code again.",
             -21669: "That code was not right. Try again.",
-            -20101: "Apple asks for the password again.",
+            -20101: "Apple did not accept the Apple ID or password. Check them and try again.",
+            -20970: "Apple did not accept the Apple ID or password. Check them and try again.",
+            -22406: "Apple did not accept the Apple ID or password. Check them and try again.",
             -20301: "That Apple ID or password is not right.",
+            -20209: "Apple locked this Apple ID. Unlock it at iforgot.apple.com and try again.",
+            -20751: "Apple locked this Apple ID. Unlock it at iforgot.apple.com and try again.",
             -20234: "Apple says this Apple ID cannot sign in here.",
-            -80045: "Apple refused the anisette data from this iPhone.",
+            -80043: "Apple refused the anisette server's data. Try another anisette server in Settings.",
+            -80045: "Apple refused the anisette data. The server identity does not match. Try another anisette server in Settings.",
+            -80046: "Apple refused the anisette data. Try another anisette server in Settings.",
+            -22410: "Apple refused the anisette data. The server identity does not match. Try another anisette server in Settings.",
+            -22421: "Apple refused the anisette identity. Try again in a minute, or choose another anisette server in Settings.",
+            -23782: "Apple asks for a newer Mac identity. Try again or choose another anisette server in Settings.",
             -20102: "Apple asked for more account information.",
             -22412: "The two-factor code is no longer valid. Try again.",
         ]
-        return map[ec] ?? "Apple did not sign in (code \(ec)). Wait a moment and try again."
+        let em = statusMessage(root, body).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let plain = map[ec] { return plain }
+        if !em.isEmpty { return "Apple did not sign in (code \(ec)): \(em)" }
+        return "Apple did not sign in (code \(ec)). Wait a moment and try again."
     }
 
     private static func stringField(_ v: Any?) -> String? {
