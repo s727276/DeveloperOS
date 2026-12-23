@@ -1,0 +1,28 @@
+name: Temp MacBox remove setup patch
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  apply:
+    if: github.event.head_commit.message == 'Temp workflow: create MacBox remove setup patch workflow'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch
+        run: |
+          cat .github/tmp-mbparts/part0 .github/tmp-mbparts/part1 .github/tmp-mbparts/part2 .github/tmp-mbparts/part3 > /tmp/p.b64
+          base64 -d /tmp/p.b64 > /tmp/x.xz
+          xz -d -c /tmp/x.xz > /tmp/mb.patch
+          patch -p1 --no-backup-if-mismatch < /tmp/mb.patch
+          git config user.name "Andrew"
+          git config user.email "s727276@users.noreply.github.com"
+          git add -A MacBox docs/macbox.md CHANGELOG.md
+          git commit -m "MacBox: remove Setup Assistant description and automatic setup"
+          git rm -q -r .github/tmp-mbparts
+          git rm -q .github/workflows/tmp-macbox-remove-setup.yml
+          git commit -m "Temp workflow: remove the MacBox remove setup patch workflow"
+          git push
