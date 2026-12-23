@@ -1,1 +1,52 @@
-B64:CiAgICAgICAgIH0KICAgICAgICAgbGV0IHJvdXRpbmcgPSBzdHIoInJvdXRpbmdJbmZvIiwgIjAiKS5jb21wb25lbnRzKHNlcGFyYXRlZEJ5OiAiLiIpLmZpcnN0ID8/ICIwIgorICAgICAgICBIZW5nZUxvZy5sb2coIm9uYm9hcmRpbmciLCAiYW5pc2V0dGU6IHJlYWR5IikKICAgICAgICAgcmV0dXJuIEFuaXNldHRlSGVhZGVycygKICAgICAgICAgICAgIG1hY2hpbmVJRDogbWFjaGluZSwKICAgICAgICAgICAgIG9uZVRpbWVQYXNzd29yZDogc3RyKCJvbmVUaW1lUGFzc3dvcmQiKSwKQEAgLTExOCw4ICsxMjgsOSBAQAogICAgIGluaXQobW9kdWx1c0hleDogU3RyaW5nKSB7CiAgICAgICAgIGxldCBtdiA9IE1vZDIwNDgubGltYnMoZnJvbUhleDogbW9kdWx1c0hleCkKICAgICAgICAgbSA9IG12CisgICAgICAgIGxldCBmaXJzdCA9IG12LmZpcnN0ID8/IDAKICAgICAgICAgdmFyIGludjogVUludDMyID0gMQotICAgICAgICBmb3IgXyBpbiAwLi48NSB7IGludiA9IGludiAmKiAoMiAmLSBtWzBdICYqIGludikgfQorICAgICAgICBmb3IgXyBpbiAwLi48NSB7IGludiA9IGludiAmKiAoMiAmLSBmaXJzdCAmKiBpbnYpIH0KICAgICAgICAgbTBpbnYgPSAwICYtIGludgogICAgICAgICB2YXIgciA9IFtVSW50MzJdKHJlcGVhdGluZzogMCwgY291bnQ6IE1vZDIwNDgubikKICAgICAgICAgclswXSA9IDEKQEAgLTEyOSwxMiArMTQwLDE0IEBACiAKICAgICBzdGF0aWMgZnVuYyBsaW1icyhmcm9tSGV4IGhleDogU3RyaW5nKSAtPiBbVUludDMyXSB7CiAgICAgICAgIHZhciBzID0gaGV4LmZpbHRlciB7ICEkMC5pc1doaXRlc3BhY2UgfQorICAgICAgICBpZiBzLmlzRW1wdHkgeyByZXR1cm4gW1VJbnQzMl0ocmVwZWF0aW5nOiAwLCBjb3VudDogbikgfQogICAgICAgICBpZiBzLmNvdW50ICUgOCAhPSAwIHsgcyA9IFN0cmluZyhyZXBlYXRpbmc6ICIwIiwgY291bnQ6IDggLSBzLmNvdW50ICUgOCkgKyBzIH0KKyAgICAgICAgaWYgcy5jb3VudCA+IG4gKiA4IHsgcyA9IFN0cmluZyhzLnN1ZmZpeChuICogOCkpIH0KICAgICAgICAgdmFyIG91dCA9IFtVSW50MzJdKHJlcGVhdGluZzogMCwgY291bnQ6IG4pCiAgICAgICAgIHZhciBpID0gcy5zdGFydEluZGV4CiAgICAgICAgIHZhciBrID0gMAogICAgICAgICB3aGlsZSBpIDwgcy5lbmRJbmRleCwgayA8IG4gewotICAgICAgICAgICAgbGV0IGogPSBzLmluZGV4KGksIG9mZnNldEJ5OiA4KQorICAgICAgICAgICAgZ3VhcmQgbGV0IGogPSBzLmluZGV4KGksIG9mZnNldEJ5OiA4LCBsaW1pdGVkQnk6IHMuZW5kSW5kZXgpLCBqID4gaSBlbHNlIHsgYnJlYWsgfQogICAgICAgICAgICAgb3V0W2tdID0gVUludDMyKHNbaS4uPGpdLCByYWRpeDogMTYpID8/IDAKICAgICAgICAgICAgIGkgPSBqCiAgICAgICAgICAgICBrICs9IDEKQEAgLTE2NCw3ICsxNzcsOCBAQAogICAgIHN0YXRpYyBmdW5jIGJ5dGVzKF8gYTogW1VJbnQzMl0pIC0+IERhdGEgewogICAgICAgICB2YXIgb3V0ID0gRGF0YShjb3VudDogbiAqIDQpCiAgICAgICAgIGZvciBrIGluIDAuLjxuIHsKLSAgICAgICAgICAgIGxldCB2ID0gYVtuIC0gMSAtIGtdCisgICAgICAgICAgICBsZXQgaWR4ID0gbiAtIDEgLSBrCisgICAgICAgICAgICBsZXQgdiA9IGlkeCA+PSAwICYmIGlkeCA8IGEuY291bnQgPyBhW2lkeF0gOiAwCiAgICAgICAgICAgICBvdXRbayAqIDRdID0gVUludDgodiA+PiAyNCkKICAgICAgICAgICAgIG91dFtrICogNCArIDFdID0gVUludDgoKHYgPj4gMTYpICYgMHhmZikKICAgICAgICAgICAgIG91dFtrICogNCArIDJdID0gVUludDgoKHYgPj4gOCkgJiAweGZmKQpAQCAtMjYxLDcgKzI3NSw5IEBACiAgICAgICAgIGxldCBiID0gdG9Nb250KGJhc2UpCiAgICAgICAgIGZvciBiaXQgaW4gc3RyaWRlKGZyb206IE1vZDIwNDgubiAqIDMyIC0gMSwgdGhyb3VnaDogMCwgYnk6IC0xKSB7CiAgICAgICAgICAgICByZXN1bHQgPSBtb250TXVsKHJlc3VsdCwgcmVzdWx0KQotICAgICAgICAgICAgaWYgKGV4cFtiaXQgLyAzMl0gPj4gVUludDMyKGJpdCAlIDMyKSkgJiAxID09IDEgeyByZXN1bHQgPSBtb250TXVsKHJlc3VsdCwgYikgfQorICAgICAgICAgICAgbGV0IGxpbWIgPSBiaXQgLyAzMgorICAgICAgICAgICAgbGV0IGU6IFVJbnQzMiA9IGxpbWIgPj0gMCAmJiBsaW1iIDwgZXhwLmNvdW50ID8gZXhwW2xpbWJdIDogMAorICAgICAgICAgICAgaWYgKGUgPj4gVUludDMyKGJpdCAlIDMyKSkgJiAxID09IDEgeyByZXN1bHQgPSBtb250TXVs
+
+         }
+         let routing = str("routingInfo", "0").components(separatedBy: ".").first ?? "0"
++        HengeLog.log("onboarding", "anisette: ready")
+         return AnisetteHeaders(
+             machineID: machine,
+             oneTimePassword: str("oneTimePassword"),
+@@ -118,8 +128,9 @@
+     init(modulusHex: String) {
+         let mv = Mod2048.limbs(fromHex: modulusHex)
+         m = mv
++        let first = mv.first ?? 0
+         var inv: UInt32 = 1
+-        for _ in 0..<5 { inv = inv &* (2 &- m[0] &* inv) }
++        for _ in 0..<5 { inv = inv &* (2 &- first &* inv) }
+         m0inv = 0 &- inv
+         var r = [UInt32](repeating: 0, count: Mod2048.n)
+         r[0] = 1
+@@ -129,12 +140,14 @@
+ 
+     static func limbs(fromHex hex: String) -> [UInt32] {
+         var s = hex.filter { !$0.isWhitespace }
++        if s.isEmpty { return [UInt32](repeating: 0, count: n) }
+         if s.count % 8 != 0 { s = String(repeating: "0", count: 8 - s.count % 8) + s }
++        if s.count > n * 8 { s = String(s.suffix(n * 8)) }
+         var out = [UInt32](repeating: 0, count: n)
+         var i = s.startIndex
+         var k = 0
+         while i < s.endIndex, k < n {
+-            let j = s.index(i, offsetBy: 8)
++            guard let j = s.index(i, offsetBy: 8, limitedBy: s.endIndex), j > i else { break }
+             out[k] = UInt32(s[i..<j], radix: 16) ?? 0
+             i = j
+             k += 1
+@@ -164,7 +177,8 @@
+     static func bytes(_ a: [UInt32]) -> Data {
+         var out = Data(count: n * 4)
+         for k in 0..<n {
+-            let v = a[n - 1 - k]
++            let idx = n - 1 - k
++            let v = idx >= 0 && idx < a.count ? a[idx] : 0
+             out[k * 4] = UInt8(v >> 24)
+             out[k * 4 + 1] = UInt8((v >> 16) & 0xff)
+             out[k * 4 + 2] = UInt8((v >> 8) & 0xff)
+@@ -261,7 +275,9 @@
+         let b = toMont(base)
+         for bit in stride(from: Mod2048.n * 32 - 1, through: 0, by: -1) {
+             result = montMul(result, result)
+-            if (exp[bit / 32] >> UInt32(bit % 32)) & 1 == 1 { result = montMul(result, b) }
++            let limb = bit / 32
++            let e: UInt32 = limb >= 0 && limb < exp.count ? exp[limb] : 0
++            if (e >> UInt32(bit % 32)) & 1 == 1 { result = montMul
