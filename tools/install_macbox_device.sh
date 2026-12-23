@@ -67,23 +67,14 @@ checksum_team() {
 }
 
 team_ids_from_identities() {
+    # security find-identity -v lists only valid identities. A valid identity has
+    # a signing certificate and its private key in the login keychain. Old
+    # provisioning profiles on disk do not count: they can belong to a team that
+    # is not signed in to Xcode.
     security find-identity -v -p codesigning 2>/dev/null \
         | grep -E '"(Apple Development|iPhone Developer|Apple Distribution|iPhone Distribution):' \
-        | sed -E 's/.*\(([A-Z0-9]{10})\).*/\1/' \
+        | sed -E 's/.*\(([A-Z0-9]{10})\)".*/\1/' \
         | grep -E '^[A-Z0-9]{10}$' || true
-}
-
-team_ids_from_profiles() {
-    local d p
-    for d in "$HOME/Library/MobileDevice/Provisioning Profiles" \
-             "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
-        [ -d "$d" ] || continue
-        for p in "$d"/*.mobileprovision; do
-            [ -f "$p" ] || continue
-            security cms -D -i "$p" 2>/dev/null \
-                | awk '/<key>TeamIdentifier<\/key>/{getline; gsub(/.*<string>|<\/string>.*/,""); print; exit}'
-        done
-    done | grep -E '^[A-Z0-9]{10}$' || true
 }
 
 team_ids_from_xcode_prefs() {
@@ -103,6 +94,8 @@ if isinstance(t, dict):
 
 offer_open_xcode() {
     say "No Apple ID team was found in Xcode."
+    say "No Apple Development signing identity with a private key was found in the login keychain."
+    say "No Apple ID team was saved in Xcode either."
     say "Open Xcode, open Settings, open Accounts, and add your Apple ID. Then run this command again."
     if [ -t 0 ]; then
         say "Press Return to open Xcode now, or type n and press Return to stop."
@@ -122,26 +115,62 @@ offer_open_xcode() {
     exit 1
 }
 
+xcode_accounts_help() {
+    say "Team $TEAM was read from: $TEAM_SOURCE."
+    say "Xcode does not have an account for team $TEAM."
+    say "Open Xcode, open Settings, open Accounts, and check that your Apple ID is signed in."
+    say "Under your Apple ID, Xcode shows the team name (for a free Apple ID this is usually Personal Team) and the team ID. The team ID must be $TEAM."
+    say "If the team is not there, click the plus button, choose Apple ID, and sign in."
+    if [ -t 0 ]; then
+        say "Press Return to open Xcode now, or type n and press Return to stop."
+        local answer=""
+        read -r answer || true
+        case "$answer" in
+            n|N|no|No) ;;
+            *)
+                if open -a Xcode >>"$LOG" 2>&1; then
+                    say "Xcode is opening. Open Settings, then Accounts."
+                else
+                    say "Xcode did not open. Open Xcode from the Applications folder."
+                fi
+                ;;
+        esac
+    fi
+}
+
 # MARK: Step 1: find the Xcode account team.
 
 step "Finding the Apple ID team in Xcode."
+TEAM_SOURCE=""
+TEAM_FROM_IDENTITY=false
+XCODE_PREF_TEAMS="$(team_ids_from_xcode_prefs | sed '/^$/d' | sort -u)"
 if [ -n "$TEAM" ]; then
     if ! checksum_team "$TEAM"; then
         say "The team ID looks wrong. A team ID is 10 capital letters or numbers."
         exit 1
     fi
-    say "Using team: $TEAM"
+    TEAM_SOURCE="the --team option"
+    say "Using team: $TEAM (from the --team option)."
 else
-    TEAM_IDS="$( (team_ids_from_identities; team_ids_from_profiles; team_ids_from_xcode_prefs) | sort -u | sed '/^$/d' )"
-    if [ -z "$TEAM_IDS" ]; then
+    IDENTITY_TEAMS="$(team_ids_from_identities | sed '/^$/d' | sort -u)"
+    if [ -n "$IDENTITY_TEAMS" ]; then
+        TEAM_IDS="$IDENTITY_TEAMS"
+        TEAM_SOURCE="your Apple Development signing certificate with a private key in the login keychain"
+        TEAM_FROM_IDENTITY=true
+    elif [ -n "$XCODE_PREF_TEAMS" ]; then
+        TEAM_IDS="$XCODE_PREF_TEAMS"
+        TEAM_SOURCE="Xcode's saved team list"
+        say "No Apple Development signing identity with a private key was found in the login keychain."
+        say "Using the team saved in Xcode instead."
+    else
         offer_open_xcode
     fi
     TEAM_COUNT="$(printf '%s\n' "$TEAM_IDS" | wc -l | tr -d ' ')"
     if [ "$TEAM_COUNT" -eq 1 ]; then
         TEAM="$TEAM_IDS"
-        say "Using team: $TEAM"
+        say "Using team: $TEAM (from $TEAM_SOURCE)."
     else
-        say "More than one team was found in Xcode."
+        say "More than one team was found (from $TEAM_SOURCE)."
         n=1
         while IFS= read -r t; do
             [ -n "$t" ] || continue
@@ -162,11 +191,22 @@ EOF
                 exit 1
             fi
             TEAM="$(printf '%s\n' "$TEAM_IDS" | sed -n "${choice}p")"
-            say "Using team: $TEAM"
+            say "Using team: $TEAM (from $TEAM_SOURCE)."
         else
             say "Run the command again with --team TEAMID to choose one team."
             exit 1
         fi
+    fi
+fi
+
+# If Xcode's saved team list does not show this team, Xcode may have no account for it.
+if [ -n "$XCODE_PREF_TEAMS" ] && ! printf '%s\n' "$XCODE_PREF_TEAMS" | grep -qx "$TEAM"; then
+    if [ "$TEAM_FROM_IDENTITY" = true ]; then
+        say "Note: Xcode's saved team list does not show team $TEAM."
+        say "If Xcode says it has no account for this team, open Xcode, open Settings, open Accounts, and check the team ID."
+    else
+        xcode_accounts_help
+        exit 1
     fi
 fi
 
@@ -270,14 +310,17 @@ diagnose_failure() {
     low="$(tr '[:upper:]' '[:lower:]' < "$LOG" 2>/dev/null || true)"
     say ""
     say "Signed build and install did not finish."
-    if printf '%s\n' "$low" | grep -qE 'developer mode (is )?(disabled|off|not enabled)|enable developer mode|turn on developer mode|requires developer mode'; then
+    if printf '%s\n' "$low" | grep -qE 'no account for team'; then
+        xcode_accounts_help
+    elif printf '%s\n' "$low" | grep -qE 'developer mode (is )?(disabled|off|not enabled)|enable developer mode|turn on developer mode|requires developer mode'; then
         say "Developer Mode is off on the iPhone. Turn on Developer Mode in Settings, Privacy and Security, Developer Mode, restart the iPhone, then try again."
     elif printf '%s\n' "$low" | grep -qE 'not trusted|untrusted|trust this (computer|mac|iphone)|not paired|unpaired|pairing (failed|required|error)|failed to pair'; then
         say "The iPhone does not trust this Mac. Unlock the iPhone, tap Trust, enter the passcode, then try again."
     elif printf '%s\n' "$low" | grep -qE 'device is locked|is locked|locked device|unlock (the|your) (device|iphone)|passcode required|passcode is required'; then
         say "The iPhone is locked. Unlock the iPhone, keep it connected with the USB cable, then try again."
     elif printf '%s\n' "$low" | grep -qE 'no profiles for|requires a development team|failed to register bundle identifier|provisioning profile|signing certificate|code sign error|codesign failed|unable to log in|communication with apple failed|does not have permission|app identifier.*not available|automatic signing|errsec|certificate.*(not found|expired|invalid)'; then
-        say "Signing or provisioning failed. Make sure your Apple ID is signed in to Xcode, your team is correct, and the iPhone is registered to that team, then try again."
+        say "Signing or provisioning failed. Team $TEAM was read from: $TEAM_SOURCE."
+        say "Make sure your Apple ID is signed in to Xcode (Settings, Accounts), that the team ID matches, and that the iPhone is registered to that team, then try again."
     elif printf '%s\n' "$low" | grep -qE 'not connected|no device|unable to find|device.*not found|does not exist|offline|not available|failed to prepare device|could not find'; then
         say "The iPhone is not connected or is locked. Connect the iPhone with a USB cable, unlock it, then try again."
     else
