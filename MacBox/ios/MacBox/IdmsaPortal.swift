@@ -144,7 +144,7 @@ extension DeveloperServices {
 
     // MARK: Teams
 
-    private static func idmsaTeams(_ session: DeveloperSession) async throws -> [DevTeam] {
+    static func idmsaTeams(_ session: DeveloperSession) async throws -> [DevTeam] {
         let url = try makeURL(portalLegacyBase + "/account/listTeams.action")
         let headers = portalHeaders(session, accept: "application/json, text/javascript, */*; q=0.01", contentType: "application/x-www-form-urlencoded")
         let response = try await portalSend(method: "POST", url: url, headers: headers, body: Data())
@@ -218,7 +218,7 @@ extension DeveloperServices {
         return false
     }
 
-    private static func idmsaAppIDs(_ session: DeveloperSession, team: DevTeam) async throws -> [DevAppID] {
+    static func idmsaAppIDs(_ session: DeveloperSession, team: DevTeam) async throws -> [DevAppID] {
         let listResponse = try await idmsaProxyRead(session, team: team, path: "/bundleIds",
                                                     query: "limit=1000&sort=name&filter%5Bplatform%5D=IOS%2CMACOS")
         guard listResponse.status == 200 else { throw portalError(listResponse, what: "App ID list") }
@@ -248,7 +248,7 @@ extension DeveloperServices {
         return out
     }
 
-    private static func idmsaEnableIncreasedMemory(_ appID: DevAppID, team: DevTeam, session: DeveloperSession) async throws {
+    static func idmsaEnableIncreasedMemory(_ appID: DevAppID, team: DevTeam, session: DeveloperSession) async throws {
         // The legacy team call sets the Developer Portal team and CSRF context.
         let csrf = try await portalCSRF(session)
         guard !csrf.csrf.isEmpty, !csrf.csrfTS.isEmpty else {
@@ -436,12 +436,12 @@ extension DeveloperServices {
         return (try? PropertyListSerialization.propertyList(from: Data(profileData[startRange.lowerBound..<endRange.upperBound]), options: [], format: nil)) as? [String: Any]
     }
 
-    private static func idmsaDownloadTeamProvisioningProfile(appID: DevAppID, team: DevTeam, session: DeveloperSession) async throws -> ProvisioningProfile {
+    static func idmsaDownloadTeamProvisioningProfile(appID: DevAppID, team: DevTeam, session: DeveloperSession) async throws -> ProvisioningProfile {
         let csrf = try await portalCSRF(session)
         guard !csrf.csrf.isEmpty, !csrf.csrfTS.isEmpty else {
             throw DeveloperServicesError.message("Apple did not give a developer session token. Sign in again.")
         }
-        let certificates = try await portalCertificates(session, team: team)
+        let certificates = try await portalCertificates(session: session, team: team)
         let certificateList = certificates.map { $0.id }.joined(separator: ",")
         guard !certificateList.isEmpty else {
             throw DeveloperServicesError.message("Apple found no Apple Development certificate for this team. Try again.")
