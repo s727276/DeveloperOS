@@ -21,41 +21,55 @@
 #define ROM_SIZE 0x00100000ull
 
 /* pvpanic (MMIO): reads give the events supported, as QEMU's default
-   (panicked, crash loaded); a write reports one. */
+   (panicked, crash loaded); a write reports one. macOS and iBoot write event 2
+   (bit 1: "the guest handles it") on a kernel panic and then power off or
+   restart themselves. Both panic bits mean the Mac crashed, so both halt it
+   as a panicked guest; treating only bit 0 as a panic reported the crash as a
+   normal shutdown. */
 static uint64_t pvpanic_read(void *opaque, uint64_t off, unsigned size) {
     (void)opaque, (void)off, (void)size;
     return 3;
 }
 
+/* Copies the first plain line of the guest's panic text (the kernel's
+   "panic(cpu ..." or iBoot's "iBoot Panic") into panic_text, for the Mac tab
+   and one short log line. Searches guest RAM, as the panic is printed there. */
+static void pvpanic_note(HvVmapple *b, uint64_t event) {
+    b->panic_events = event;
+    b->panic_text[0] = 0;
+    static const char *const keys[] = {"panic(cpu ", "iBoot Panic"};
+    for (size_t k = 0; k < sizeof keys / sizeof keys[0] && !b->panic_text[0]; k++) {
+        const char *key = keys[k];
+        size_t klen = strlen(key);
+        for (uint8_t *p = b->ram, *end = b->ram + b->ram_size; p && p < end;) {
+            p = memmem(p, (size_t)(end - p), key, klen);
+            if (!p) break;
+            size_t n = 0;
+            while (p + n < end && n < 3000 && (p[n] == '\n' || p[n] == '\r' || p[n] == '\t' || (p[n] >= 32 && p[n] < 127))) n++;
+            if (n > 16) {
+                size_t out = 0;
+                for (size_t i = 0; i < n && out < sizeof b->panic_text - 1 && p[i] != '\n' && p[i] != '\r'; i++) {
+                    uint8_t c = p[i];
+                    if (c >= 32 && c < 127 && c != '\t') b->panic_text[out++] = (char)c;
+                    else if (out && b->panic_text[out - 1] != ' ') b->panic_text[out++] = ' ';
+                }
+                while (out && b->panic_text[out - 1] == ' ') out--;
+                b->panic_text[out] = 0;
+                break;
+            }
+            p += klen;
+        }
+    }
+}
+
 static void pvpanic_write(void *opaque, uint64_t off, uint64_t v, unsigned size) {
     (void)off, (void)size;
     HvVmapple *b = opaque;
-    b->panic_events = v;
-    fprintf(stderr, "hengevm: guest reported a panic (pvpanic event %llx)\n", (unsigned long long)v);
-    /* The panic text, wherever the kernel formatted it (pram is not always
-       where the log ends up, e.g. in the restore OS). */
-    const char key[] = "panic(cpu ";
-    for (uint8_t *p = b->ram, *end = b->ram + b->ram_size; p && p < end;) {
-        p = memmem(p, (size_t)(end - p), key, sizeof key - 1);
-        if (!p) break;
-        size_t n = 0;
-        while (p + n < end && n < 3000 && (p[n] == '\n' || p[n] == '\t' || (p[n] >= 32 && p[n] < 127))) n++;
-        if (n > 80) {
-            /* The log goes on past NULs (backtrace, kexts): print what reads as text. */
-            char out[6001];
-            size_t k = 0;
-            for (size_t i = 0; i < 6000 && p + i < end && k < 6000; i++) {
-                uint8_t c = p[i];
-                if (c == '\n' || c == '\t' || (c >= 32 && c < 127)) out[k++] = (char)c;
-                else if (c == 0 && k && out[k - 1] != '\n') out[k++] = '\n';
-            }
-            out[k] = 0;
-            fprintf(stderr, "hengevm: panic text at PA %llx:\n%s\n", (unsigned long long)(VMAPPLE_MEM + (uint64_t)(p - b->ram)), out);
-            break;
-        }
-        p += sizeof key - 1;
-    }
-    if (v & 1) hv_machine_halt(b->m, HV_HALT_PANIC);
+    pvpanic_note(b, v);
+    /* One short line: the event, and the panic's first line when it was found. */
+    fprintf(stderr, "hengevm: guest reported a panic (pvpanic event %llx)%s%s\n",
+            (unsigned long long)v, b->panic_text[0] ? ": " : "", b->panic_text);
+    if (v & 3) hv_machine_halt(b->m, HV_HALT_PANIC);
 }
 
 /* Not in QEMU's vmapple, which targets macOS 12 guests. iBootStage2 (Sequoia)

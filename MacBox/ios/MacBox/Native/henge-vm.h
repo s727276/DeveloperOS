@@ -47,6 +47,9 @@ uint64_t henge_vm_generation(void);
 int henge_vm_can_start(void);
 /* Human-readable terminal reason, once state is 2. */
 const char *henge_vm_exit_reason(void);
+/* Short plain detail of the last guest state at the stop (run time, CPUs, RAM, CPU, PC, blocks, panic line), once
+   state is 2; empty otherwise. */
+const char *henge_vm_exit_detail(void);
 /* Terminal outcome after state == 2. Generic HALT alone does not prove a
    guest shutdown (it also covers reset, host stop and guest panic). */
 enum HengeVmOutcome {
