@@ -23,6 +23,40 @@ enum AnisetteSettings {
     static let serverKey = "macbox.anisette.server"
     static let preferOnDeviceKey = "macbox.anisette.preferOnDevice"
 
+    /// The full list SideStore syncs from its default source, https://servers.sidestore.io/servers.json.
+    /// It is kept here too, so sign-in can try every server when the list source cannot be reached.
+    static let sideStoreServers: [String] = [
+        "https://ani.sidestore.io",
+        "https://ani.sidestore.app",
+        "https://ani.sidestore.zip",
+        "https://ani.846969.xyz",
+        "https://new.ani.sidestore.io",
+        "https://mac-ani.jkcoxson.com",
+        "https://ani.jkcoxson.com",
+        "https://win.ani.sidestore.io",
+        "https://ani.npeg.us",
+        "http://5.249.163.88:6969",
+        "https://anisette.wedotstud.io",
+        "https://ani.xu30.top",
+        "https://ani.owoellen.rocks",
+        "https://ani.idevicehacked.com",
+        "https://ani.neoarz.com",
+        "https://ani3server.fly.dev",
+        "https://ani.jaydenha.uk",
+        "https://anisette.crystall1ne.dev",
+        "https://omni.ethxn.xyz",
+        "https://ani.sjwon0368.dpdns.org",
+        "https://ani.uwucloud.fun",
+        "https://anisette.lillq.me",
+    ]
+
+    /// The server from Settings first, then every server in SideStore's list, with no duplicates.
+    static var signInServers: [String] {
+        let configured = normalizedURLString(server)
+        var seen = Set<String>()
+        return ([configured] + sideStoreServers).filter { seen.insert($0.lowercased()).inserted }
+    }
+
     static var server: String {
         get {
             let s = UserDefaults.standard.string(forKey: serverKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -60,6 +94,7 @@ struct AnisetteHeaders {
     let localUserID: String
     let serialNumber: String
     var serverClientInfo: String = ""
+    var serverUserAgent: String = ""
     var serverClientTime: String = ""
     var serverTimeZone: String = ""
     var serverLocale: String = ""
@@ -95,6 +130,13 @@ struct AnisetteHeaders {
         return base
     }
 
+    /// The User-Agent from this server's own client info, with the macOS label fixed.
+    var userAgent: String {
+        let raw = serverUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = raw.isEmpty ? DeveloperServices.gsaUserAgent : raw
+        return base.replacingOccurrences(of: "macOS;", with: "Mac OS X;")
+    }
+
     /// The `cpd` dictionary GrandSlam takes in its request body (same keys as SideSign).
     var cpd: [String: Any] {
         [
@@ -125,6 +167,7 @@ struct AnisetteHeaders {
             "X-Apple-I-MD-RINFO": routingInfo,
             "X-Mme-Device-Id": deviceUniqueIdentifier,
             "X-MMe-Client-Info": clientInfo,
+            "User-Agent": userAgent,
             "X-Apple-I-Client-Time": clientTime,
             "X-Apple-I-TimeZone": timeZone,
             "X-Apple-Locale": locale,
@@ -144,19 +187,19 @@ enum RemoteAnisette {
         }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
-        req.timeoutInterval = 20
+        req.timeoutInterval = 8
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            throw DeveloperServicesError.message("The anisette server answered HTTP \(status).")
+            throw DeveloperServicesError.message("HTTP \(status) at anisette data.")
         }
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            throw DeveloperServicesError.message("The anisette server sent an answer MacBox could not read.")
+            throw DeveloperServicesError.message("The server did not send JSON anisette data.")
         }
         if let result = root["result"] as? String, result == "GetHeadersError" {
-            let why = (root["message"] as? String) ?? "the server refused the request"
-            throw DeveloperServicesError.message("The anisette server refused the request: \(why).")
+            throw DeveloperServicesError.message("The anisette server refused the request (GetHeadersError).")
         }
         let body = (root["result"] as? [String: Any]) ?? root
         func field(_ key: String) -> String {
@@ -168,19 +211,23 @@ enum RemoteAnisette {
         let machine = field("X-Apple-I-MD-M")
         let otp = field("X-Apple-I-MD")
         guard !machine.isEmpty, !otp.isEmpty else {
-            throw DeveloperServicesError.message("The anisette server did not send the needed data.")
+            throw DeveloperServicesError.message("The server did not send the needed anisette data.")
         }
         var routing = field("X-Apple-I-MD-RINFO")
         if routing.isEmpty { routing = SideSignAuth.defaultRoutingInfo }
         let deviceID = field("X-Mme-Device-Id")
         let localUser = field("X-Apple-I-MD-LU")
         let serial = field("X-Apple-I-SRL-NO")
-        let serverClientInfo = field("X-MMe-Client-Info")
+        // SideStore servers publish their own X-MMe-Client-Info and User-Agent at /v3/client_info.
+        let serverInfo = await fetchServerInfo(base: base)
+        let rootClientInfo = field("X-MMe-Client-Info")
+        let rootUserAgent = field("User-Agent")
+        let serverClientInfo = serverInfo.clientInfo.isEmpty ? rootClientInfo : serverInfo.clientInfo
+        let serverUserAgent = serverInfo.userAgent.isEmpty ? rootUserAgent : serverInfo.userAgent
         let serverClientTime = field("X-Apple-I-Client-Time")
         let serverTimeZone = field("X-Apple-I-TimeZone")
         let serverLocale = field("X-Apple-Locale")
-        let rewritten = serverClientInfo.contains("macOS;")
-        HengeLog.log("onboarding", "anisette: server data ready\(serverClientInfo.isEmpty ? " (default client info)" : rewritten ? " (client info fixed)" : "")")
+        HengeLog.log("onboarding", "anisette: server data ready\(serverInfo.clientInfo.isEmpty && serverInfo.userAgent.isEmpty ? " (using server response headers)" : " (using the server's own client info and user agent)")")
         return AnisetteHeaders(machineID: machine,
                                oneTimePassword: otp,
                                routingInfo: routing,
@@ -188,9 +235,38 @@ enum RemoteAnisette {
                                localUserID: localUser.isEmpty ? SideSignAuth.defaultLocalUserID : localUser,
                                serialNumber: serial.isEmpty ? SideSignAuth.defaultSerialNumber : serial,
                                serverClientInfo: serverClientInfo,
+                               serverUserAgent: serverUserAgent,
                                serverClientTime: serverClientTime,
                                serverTimeZone: serverTimeZone,
                                serverLocale: serverLocale)
+    }
+
+    /// Fetch this server's own client info and User-Agent. Failure here is not fatal:
+    /// the root answer or the default values are used instead.
+    private static func fetchServerInfo(base: String) async -> (clientInfo: String, userAgent: String) {
+        let trimmed = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: trimmed + "/v3/client_info") else { return ("", "") }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 5
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return ("", "")
+        }
+        let body = (root["result"] as? [String: Any]) ?? root
+        func value(_ keys: [String]) -> String {
+            for key in keys {
+                for source in [body, root] {
+                    if let s = source[key] as? String, !s.isEmpty { return s }
+                }
+            }
+            return ""
+        }
+        return (value(["client_info", "clientInfo", "X-MMe-Client-Info", "X-Mme-Client-Info"]),
+                value(["user_agent", "userAgent", "User-Agent"]))
     }
 }
 
@@ -497,6 +573,7 @@ struct PendingTwoFactor {
     let dsid: String
     let idmsToken: String
     let anisette: AnisetteHeaders
+    let server: String
 }
 
 // MARK: - GrandSlam and developer services
