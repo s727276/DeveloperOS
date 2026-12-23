@@ -269,6 +269,7 @@ struct MacBoxView: View {
                 HStack(spacing: 8) {
                     if session.vmState == 0 || session.vmState == 2 {
                         overlayButton("Start Mac", hint: session.safeModeOn ? "Starts the hidden Mac in safe mode: 2 CPUs, a smaller screen, 4 GB of memory and lighter graphics." : "Starts the hidden Mac.") { session.startMac() }
+                        overlayButton(session.safeModeOn ? "Safe mode on" : "Safe mode off", hint: session.safeModeOn ? "Safe mode is on. Double tap to turn safe mode off for the next start." : "Safe mode is off. Double tap to turn safe mode on: 2 CPUs, a smaller screen, 4 GB of memory and lighter graphics.") { session.setSafeMode(!session.safeModeOn) }
                     } else {
                         overlayButton("Set up Mac helper", hint: "Opens Terminal in the Mac and types the helper setup command. Use it once after you finish Setup Assistant or reach the desktop.") { session.setUpMacHelper() }
                         overlayButton("Stop Mac", hint: "Stops the hidden Mac.") { session.stopMac() }
