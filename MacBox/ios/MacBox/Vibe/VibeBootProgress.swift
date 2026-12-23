@@ -37,7 +37,8 @@ enum VibeBootProgress {
     /// much of it is filled. BGRA pixels. Returns nil when the frame does not look like the boot
     /// screen or the bar has no visible fill yet.
     static func measureBar(pixels: UnsafePointer<UInt8>, width: Int, height: Int, stride: Int) -> Double? {
-        guard width >= 320, height >= 200 else { return nil }
+        // A frame with a bad size or stride is ignored, never read past its end.
+        guard width >= 320, height >= 200, width <= 8192, height <= 8192, stride >= width * 4 else { return nil }
 
         // The boot screen is nearly all black. A busy frame is a desktop or login screen.
         let step = max(1, (width * height) / 4096)

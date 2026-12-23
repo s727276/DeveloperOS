@@ -48,6 +48,9 @@ final class VibeSession: ObservableObject {
     private var bootKernelAt: Date?
     private var bootGraphicsAt: Date?
     private var bootWaitingNoted = false
+    // Last boot step written to Documents/henge.log, so a kill at boot shows where it stopped.
+    private var bootLogTick = 0
+    private var bootLoggedState: Int32 = -1
     private var bootMeasuredBar: Double?
     private var bootLastSampleAt = Date.distantPast
     private var bootAnnouncedPercent = 0
@@ -77,6 +80,7 @@ final class VibeSession: ObservableObject {
     func activate() {
         guard !activated else { return }
         activated = true
+        HengeLog.log("vibe", "activate: session starting")
         builtIPA = Sharing.newestIPA()
         wantsRunning = true
         if VibeSettings.webRemoteOn { VibeWebRemote.shared.start() }
@@ -120,19 +124,29 @@ final class VibeSession: ObservableObject {
     private func startBoot() {
         guard bootTask == nil else { return }
         errorNote = nil
+        HengeLog.log("vibe", "boot: startBoot")
         bootTask = Task { [weak self] in await self?.runHiddenMac() }
     }
 
     private func runHiddenMac() async {
-        defer { bootTask = nil }
+        HengeLog.log("vibe", "boot: runHiddenMac begin")
+        defer {
+            bootTask = nil
+            HengeLog.log("vibe", "boot: runHiddenMac end")
+        }
         guard var mac = Machines.shared.all.max(by: { ($0.lastUsed ?? $0.added) < ($1.lastUsed ?? $1.added) }) else {
+            HengeLog.log("vibe", "boot: no Mac is installed")
             wantsRunning = false
             return
         }
+        HengeLog.log("vibe", "boot: Mac \(mac.name), ECID \(mac.formattedECID), asked RAM \(mac.ramMB) MB")
         while henge_vm_state() == 3 && !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        guard !Task.isCancelled, wantsRunning else { return }
+        guard !Task.isCancelled, wantsRunning else {
+            HengeLog.log("vibe", "boot: cancelled before start (vm state \(henge_vm_state()))")
+            return
+        }
         UIApplication.shared.isIdleTimerDisabled = true
         defer { UIApplication.shared.isIdleTimerDisabled = false }
         // Andrew sets up and drives the Mac himself. Start never runs the single-user account
@@ -141,6 +155,7 @@ final class VibeSession: ObservableObject {
         guard ram >= 1024 else {
             errorNote = "There is not enough free storage for the Mac's memory."
             wantsRunning = false
+            HengeLog.log("vibe", "boot: stopped, not enough room for guest RAM (\(ram) MB)")
             note(errorNote!)
             return
         }
@@ -167,10 +182,15 @@ final class VibeSession: ObservableObject {
         bootNote = "Starting the Mac. This can take a minute or two."
         bootStartedAt = Date()
         beginBootProgress()
+        HengeLog.log("vibe", "boot: engine ready, display \(mac.screen.width)x\(mac.screen.height), guest RAM \(ram) MB")
+        HengeLog.logFootprint("boot-before")
         var buffer = [CChar](repeating: 0, count: 256)
+        HengeLog.log("vibe", "boot: henge_vm_boot begin")
         let rc = henge_vm_boot(mac.rom.path, mac.disk.path, mac.aux.path, mac.ecid, mac.seed, ram, 4, &buffer, buffer.count)
+        HengeLog.log("vibe", "boot: henge_vm_boot returned \(rc)")
         if rc != 0 {
             let why = String(cString: buffer)
+            HengeLog.log("vibe", "boot: start failed: \(why)")
             errorNote = why
             bootNote = nil
             clearBootProgress()
@@ -182,21 +202,31 @@ final class VibeSession: ObservableObject {
         var used = mac
         used.lastUsed = Date()
         Machines.shared.update(used)
+        HengeLog.log("vibe", "boot: Mac started, waiting for macOS and the helper")
+        HengeLog.logFootprint("boot-started")
         bootNote = "Waiting for the Mac to finish starting."
         while !Task.isCancelled {
             vmState = henge_vm_state()
+            if vmState != bootLoggedState {
+                bootLoggedState = vmState
+                HengeLog.log("vibe", "boot: state \(vmState) at \(String(format: "%.1f", Date().timeIntervalSince(bootStartedAt))) s")
+            }
             pollEvents()
             let ago = hv_vibe_agent_ago()
             let ready = vmState == 1 && ago >= 0 && ago < 45
             if ready != agentReady {
                 agentReady = ready
+                HengeLog.log("vibe", "boot: helper ready \(ready ? "yes" : "no"), heartbeat age \(ago) s")
                 if ready {
                     bootNote = nil
                     errorNote = nil
+                    HengeLog.logFootprint("boot-helper-ready")
                     resetForNewBoot()
                 }
             }
             updateBootProgress()
+            bootLogTick += 1
+            if bootLogTick % 20 == 0 { HengeLog.logFootprint("boot") } // about every 10 s, so a memory kill shows it coming
             if vmState == 2 {
                 agentReady = false
                 bootNote = nil
@@ -204,6 +234,7 @@ final class VibeSession: ObservableObject {
                 helperSetupTask?.cancel()
                 helperSetupTask = nil
                 let outcome = henge_vm_exit_outcome()
+                HengeLog.log("vibe", "boot: Mac stopped, outcome \(outcome): \(String(cString: henge_vm_exit_reason()))")
                 if outcome == Int32(HENGE_VM_OUTCOME_RESTART.rawValue), wantsRunning {
                     note("The Mac is restarting.")
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -220,6 +251,7 @@ final class VibeSession: ObservableObject {
             }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
+        HengeLog.log("vibe", "boot: loop ended, cancelled \(Task.isCancelled)")
     }
 
     /// The manual **Set up Mac helper** button in Settings and on the Mac tab. It opens
@@ -240,11 +272,13 @@ final class VibeSession: ObservableObject {
             return
         }
         bootNote = "Setting up the Mac helper in the Mac."
+        HengeLog.log("vibe", "helper setup: manual start")
         note("Setting up the Mac helper. Terminal opens in the Mac and the setup command is typed. If macOS asks about henge-agent or local networks, choose Allow.")
         helperSetupTask = Task { @MainActor [weak self] in
             await Self.typeHelperSetup()
             guard let self else { return }
             self.helperSetupTask = nil
+            HengeLog.log("vibe", "helper setup: command typed, helper ready \(self.agentReady ? "yes" : "no")")
             guard !Task.isCancelled, self.vmState == 1 else { return }
             if self.agentReady {
                 self.bootNote = nil
@@ -399,6 +433,7 @@ final class VibeSession: ObservableObject {
     // MARK: User controls
 
     func startMac() {
+        HengeLog.log("vibe", "startMac requested (vm state \(henge_vm_state()))")
         wantsRunning = true
         errorNote = nil
         bootStartedAt = Date()
@@ -408,6 +443,7 @@ final class VibeSession: ObservableObject {
     }
 
     func stopMac() {
+        HengeLog.log("vibe", "stopMac requested (vm state \(henge_vm_state()))")
         if let pipelineJobId {
             hv_vibe_cancel(pipelineJobId)
             finishPipelineJob(ok: false, result: "The Mac stopped.")
@@ -511,6 +547,8 @@ final class VibeSession: ObservableObject {
         bootKernelAt = nil
         bootGraphicsAt = nil
         bootWaitingNoted = false
+        bootLogTick = 0
+        bootLoggedState = -1
         bootMeasuredBar = nil
         bootLastSampleAt = Date.distantPast
         bootAnnouncedPercent = 0
@@ -549,6 +587,7 @@ final class VibeSession: ObservableObject {
         if let graphicsAt = bootGraphicsAt, now.timeIntervalSince(graphicsAt) > 75 {
             if !bootWaitingNoted {
                 bootWaitingNoted = true
+                HengeLog.log("vibe", "boot: 75 s past macOS graphics with no helper; progress cleared")
                 bootProgress = nil
                 bootStageText = nil
                 bootNote = "The Mac is running. Use the Mac keys, trackpad or web remote."

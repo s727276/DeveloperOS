@@ -74,7 +74,10 @@ struct BootDisplay: View {
         var w: Int32 = 0, h: Int32 = 0, stride: Int32 = 0
         guard henge_vm_boot_display(&px, &w, &h, &stride) == 0, let px else { return nil }
         defer { henge_vm_free_display(px) }
+        // A frame with a bad size or stride is ignored, never read past its end.
+        guard w > 0, h > 0, w <= 8192, h <= 8192, stride >= w * 4 else { return nil }
         let bytes = Int(stride) * Int(h)
+        guard bytes > 0 else { return nil }
         let data = Data(bytes: px, count: bytes) // a copy: the guest keeps drawing
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)

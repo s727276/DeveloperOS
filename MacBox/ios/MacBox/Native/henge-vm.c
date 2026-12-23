@@ -579,15 +579,23 @@ int henge_vm_boot_display(const uint8_t **pixels, int *width, int *height, int *
     HvBootDisplay d;
     int result = -1;
     if (hv_vm_boot_display(&d) == 0) {
-        size_t bytes = (size_t)d.stride * d.height;
-        uint8_t *copy = malloc(bytes);
-        if (copy) {
-            memcpy(copy, d.pixels, bytes);
-            *pixels = copy;
-            *width = (int)d.width;
-            *height = (int)d.height;
-            *stride = (int)d.stride;
-            result = 0;
+        /* The boot framebuffer and the GPU frame are checked before the copy: a frame with no
+           pixels, no size or a stride shorter than a row is skipped, never copied past its end. */
+        if (!d.pixels || d.width == 0 || d.height == 0 || d.width > 8192 || d.height > 8192 ||
+            (size_t)d.stride < (size_t)d.width * 4) {
+            fprintf(stderr, "henge: boot display frame skipped (pixels %p, %ux%u, stride %u)\n",
+                    (const void *)d.pixels, d.width, d.height, d.stride);
+        } else {
+            size_t bytes = (size_t)d.stride * (size_t)d.height;
+            uint8_t *copy = bytes > 0 ? malloc(bytes) : NULL;
+            if (copy) {
+                memcpy(copy, d.pixels, bytes);
+                *pixels = copy;
+                *width = (int)d.width;
+                *height = (int)d.height;
+                *stride = (int)d.stride;
+                result = 0;
+            }
         }
     }
     pthread_rwlock_unlock(&api_lock);
