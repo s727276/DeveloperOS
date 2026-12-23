@@ -11,6 +11,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "dispatch.h"
 #include "henge-ios-jit.h"
@@ -27,10 +28,21 @@ HENGE_EXPORT HengeDualMapping *henge_ios_jit_get_mapping(void);
 
 static _Atomic int state;
 static int exit_reason, exit_outcome;
+/* Short plain description of the last guest state at a stop (Mac tab and one log line). */
+static char exit_detail[512];
+static double boot_started_at;
+static int boot_cpus;
+static uint64_t boot_ram_mb;
 static pthread_rwlock_t api_lock = PTHREAD_RWLOCK_INITIALIZER;
 static _Atomic uint64_t generation;
 static int installer_session;
 static uint64_t stopped_blocks, stopped_tx, stopped_rx;
+
+static double now_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
 static const char *exit_description(void);
 static int lock_running(void);
 /* A Mac app ran through the translation layer in this launch (henge-tl.c): it may have remapped part of the JIT region. */
@@ -157,7 +169,16 @@ static void on_exit(int reason) {
     pthread_rwlock_wrlock(&api_lock);
     state = 3;
     exit_reason = reason;
-    int halt = hv_vm_cpu(0)->halted;
+    HvVmapple *board = hv_vm_board();
+    int ncpus = hv_vm_ncpus();
+    int halt_cpu = 0;
+    int halt = ncpus > 0 ? (int)hv_vm_cpu(0)->halted : HV_HALT_NONE;
+    if (reason == HV_EXIT_HALT) {
+        for (int i = 0; i < ncpus; i++) {
+            int h = (int)hv_vm_cpu(i)->halted;
+            if (h != HV_HALT_NONE) { halt_cpu = i; halt = h; break; }
+        }
+    }
     exit_outcome = HENGE_VM_OUTCOME_ERROR;
     if (reason == HV_EXIT_HALT) switch (halt) {
     case HV_HALT_SHUTDOWN: exit_outcome = HENGE_VM_OUTCOME_SHUTDOWN; break;
@@ -165,17 +186,31 @@ static void on_exit(int reason) {
     case HV_HALT_HOST: exit_outcome = HENGE_VM_OUTCOME_HOST_STOP; break;
     case HV_HALT_PANIC: exit_outcome = HENGE_VM_OUTCOME_PANIC; break;
     }
+    /* macOS/iBoot reports a panic as pvpanic event 2 and can then power off or restart
+       itself. The crash is the real reason; never report it as a normal shutdown. */
+    if (board && board->panic_events && exit_outcome != HENGE_VM_OUTCOME_HOST_STOP)
+        exit_outcome = HENGE_VM_OUTCOME_PANIC;
     stopped_blocks = hv_vm_machine()->stats.blocks;
     stopped_tx = hv_net_tx_frames;
     stopped_rx = hv_net_rx_frames;
+    /* Last guest state and panic's first line, read before the board is released. */
+    HvCpu *c = ncpus > 0 ? hv_vm_cpu(halt_cpu) : NULL;
+    double ran = boot_started_at > 0 ? now_seconds() - boot_started_at : 0;
+    if (ran < 0) ran = 0;
+    char where[96] = "no CPU state";
+    if (c) snprintf(where, sizeof where, "CPU %d at 0x%llx el%u", halt_cpu, (unsigned long long)c->pc, c->el);
+    const char *panic = board && board->panic_text[0] ? board->panic_text : NULL;
+    snprintf(exit_detail, sizeof exit_detail, "ran %.0f s; %d CPUs, %llu MB RAM; %llu blocks; %s%s%s",
+             ran, boot_cpus, (unsigned long long)boot_ram_mb, (unsigned long long)stopped_blocks,
+             where, panic ? "; panic: " : "", panic ? panic : "");
     /* One summary line for the drawing work of this Mac, before the GPU device goes. */
-    if (hv_vm_board() && hv_vm_board()->pvg) hv_pvg_lite_log_summary(hv_vm_board()->pvg, "stop");
+    if (board && board->pvg) hv_pvg_lite_log_summary(board->pvg, "stop");
     /* The restore stack owns separate USB workers for the installer session.
        Normal guest sessions release everything before another boot is allowed. */
     if (!installer_session) hv_vm_destroy();
     state = 2;
-    fprintf(stderr, "henge: the machine stopped (%s, halt reason %d); CPU threads ended, disks flushed%s\n",
-            exit_description(), halt, installer_session ? "" : ", machine released");
+    fprintf(stderr, "henge: the machine stopped (%s, halt reason %d); CPU threads ended, disks flushed%s; %s\n",
+            exit_description(), halt, installer_session ? "" : ", machine released", exit_detail);
     pthread_rwlock_unlock(&api_lock);
 }
 
@@ -207,6 +242,8 @@ static int failed_start(void) {
 static int started(char *err, size_t errlen) {
     stopped_blocks = stopped_tx = stopped_rx = 0;
     exit_reason = exit_outcome = 0;
+    exit_detail[0] = 0;
+    boot_started_at = now_seconds();
     state = 1;
     if (hv_vm_start(1, on_exit) != 0) {
         snprintf(err, errlen, "There are not enough resources to start the Mac's CPU threads.");
@@ -321,6 +358,8 @@ static int boot_or_resume(const char *rom, const char *disk, const char *aux, ui
                     .has_mac_en0 = identity_has_mac,
                     .jit_rx = jit->rx_addr, .jit_rw = jit->rw_addr, .jit_bytes = jit->size};
     if (identity_has_mac) memcpy(c.mac_en0, identity_mac, 6);
+    boot_cpus = cpus;
+    boot_ram_mb = ram_mb;
     fprintf(stderr, "henge: booting with %d CPUs, %llu MB RAM, a %zu MB JIT region\n", cpus, (unsigned long long)ram_mb,
             jit->size >> 20);
     if (hv_vm_create(&c, err, errlen) != 0) return failed_start();
@@ -370,6 +409,8 @@ int henge_vm_install(const char *rom, const char *disk, const char *aux, uint64_
     }
     HvVmConfig c = {.rom = rom, .disk = disk, .aux = aux, .ecid = ecid, .ram_mb = ram_mb, .ncpus = cpus, .log = 1,
                     .installer = 1, .no_sound = 1, .jit_rx = jit->rx_addr, .jit_rw = jit->rw_addr, .jit_bytes = jit->size};
+    boot_cpus = cpus;
+    boot_ram_mb = ram_mb;
     fprintf(stderr, "henge: installing %s with %d CPUs, %llu MB RAM\n", ipsw, cpus, (unsigned long long)ram_mb);
     if (hv_vm_create(&c, err, errlen) != 0) return failed_start();
     install_step = 0;
@@ -425,6 +466,12 @@ const char *henge_vm_exit_reason(void) {
     pthread_rwlock_unlock(&api_lock);
     return reason;
 }
+const char *henge_vm_exit_detail(void) {
+    pthread_rwlock_rdlock(&api_lock);
+    const char *detail = state == 2 ? exit_detail : "";
+    pthread_rwlock_unlock(&api_lock);
+    return detail;
+}
 static int lock_running(void) {
     if (state != 1) return 0;
     pthread_rwlock_rdlock(&api_lock);
@@ -439,6 +486,8 @@ void henge_vm_stop(void) {
             hv_vm_destroy();
             exit_reason = HV_EXIT_HALT;
             exit_outcome = HENGE_VM_OUTCOME_HOST_STOP;
+            snprintf(exit_detail, sizeof exit_detail, "stopped by host while paused; ran %.0f s; %d CPUs, %llu MB RAM",
+                     boot_started_at > 0 ? now_seconds() - boot_started_at : 0, boot_cpus, (unsigned long long)boot_ram_mb);
             state = 2;
             fprintf(stderr, "henge: the paused Mac was stopped and released\n");
         }
