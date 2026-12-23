@@ -661,6 +661,16 @@ struct VibeSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(entitlementNote)
             }
+            Button("Run onboarding again") { OnboardingState.shared.restart() }
+                .buttonStyle(VibeButtonStyle(compact: true))
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                .accessibilityLabel("Run onboarding again")
+                .accessibilityHint("Opens the first-run onboarding again: Apple ID sign in, the increased memory limit capability, the SideStore reinstall, JIT and macOS.")
+            Text("Onboarding runs on the first launch. It signs in to your Apple ID on this iPhone, turns on Increased Memory Limit for the MacBox App ID, and asks you to reinstall from SideStore, then goes on to JIT and macOS. This button runs it again.")
+                .font(.footnote)
+                .foregroundStyle(Desk.dim)
+                .fixedSize(horizontal: false, vertical: true)
         } header: {
             Text("Diagnostics").font(.headline).foregroundStyle(Desk.text)
         }

@@ -62,6 +62,7 @@ struct RootView: View {
 
     @ObservedObject private var jit = JITCoordinator.shared
     @ObservedObject private var vibe = VibeSession.shared
+    @ObservedObject private var onboarding = OnboardingState.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: Tab = .mac
     @State private var launchReady = false
@@ -88,6 +89,8 @@ struct RootView: View {
         .preferredColorScheme(.dark)
         .background(WindowStyle(style: .dark))
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
+        // First launch: onboarding stays until it is done or the user continues without the entitlement.
+        .fullScreenCover(isPresented: $onboarding.show) { OnboardingView() }
         .task {
             vibe.activate()
             try? await Task.sleep(nanoseconds: 900_000_000)

@@ -169,6 +169,19 @@ When it is off, MacBox gives the Mac less memory and skips a Mac frame when free
 An invalid or absurd GPU pass is always skipped.
 At boot the log shows the mode: `pvg: low memory skip on/off (increased memory limit yes/no)`.
 
+## First run: onboarding
+
+The first launch opens the onboarding, a full-screen flow with plain VoiceOver text and large buttons (`OnboardingView.swift`). It stays in the way until it is done, or until you choose Continue without it.
+
+1. Welcome: it explains why the Increased Memory Limit entitlement matters for Mac speed and that SideStore drops it on a free Apple ID.
+2. Apple ID sign in inside MacBox, to Apple's developer services (the same service Get More RAM uses): Apple ID, password and the six-digit two-factor code. The Apple ID and password go only in this app's keychain (`macbox.dev.appleid`, `macbox.dev.password`); the code is never saved or logged. If the account has more than one team, a team picker shows.
+3. MacBox asks Apple for the team's App IDs, finds `com.andrew.macbox.<TEAMID>` (and `.JITHelper` when it is there), checks `INCREASED_MEMORY_LIMIT`, and turns it on with `PATCH v1/bundleIds/<id>` and a `bundleIdCapabilities` relationship when it is off.
+4. Reinstall steps: open SideStore, My Apps, Refresh, reinstall MacBox, keep Documents. Tap I reinstalled.
+5. On the next launch MacBox reads `Entitlements.increasedMemory`. When it is on, onboarding moves on. When it is still off, it says so and offers Try the entitlement steps again or Continue without it. The check is never skipped or faked.
+6. Then, in order: JIT setup and its pairing file if needed, the macOS install, and Start Mac. Settings, Diagnostics keeps the entitlement checker, and the onboarding has a note that points to it. A new Settings, Diagnostics button, Run onboarding again, opens the flow again.
+
+Everything stays on the iPhone and talks only to Apple. There is no signing server, and no Apple ID or password is ever asked for in a chat, a log or a file.
+
 ## What MacBox does not have
 
 No chat screen.
