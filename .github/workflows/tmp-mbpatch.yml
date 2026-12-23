@@ -1,0 +1,27 @@
+name: MacBox light logging patch
+on:
+  push:
+    paths:
+      - .github/workflows/tmp-mbpatch.yml
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply the patch and push
+        run: |
+          set -e
+          cat .github/tmp-mbparts/part* | tr -d '\n' | sed 's/B64://g' | base64 -d | xz -dc > /tmp/mb.patch
+          sha256sum /tmp/mb.patch
+          test "$(sha256sum /tmp/mb.patch | cut -d' ' -f1)" = "ce74ee775fb30c83ad43e931c85bf7e1e26868604adb5000eeb1dadc294827b6"
+          patch -p1 < /tmp/mb.patch
+          git config user.name "s727276"
+          git config user.email "124325048+s727276@users.noreply.github.com"
+          git add devices/pvg_metal.m devices/pvg_lite.h devices/pvg_lite.c MacBox/ios/MacBox/Native/henge-vm.c MacBox/ios/MacBox/HengeLog.swift MacBox/ios/MacBox/HengeApp.swift MacBox/ios/MacBox/SessionView.swift MacBox/ios/MacBox/Vibe/VibeSession.swift CHANGELOG.md
+          git commit -m "MacBox: make logging light in the drawing path"
+          git rm -q -r .github/tmp-mbparts
+          git rm -q .github/workflows/tmp-mbpatch.yml
+          git commit -m "Temp workflow: remove the MacBox light logging patch workflow [skip ci]"
+          git push
