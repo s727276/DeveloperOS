@@ -3,6 +3,7 @@
 # team in Xcode and install it on the connected iPhone over USB.
 # Usage: bash ~/DeveloperOS/tools/build_macbox.sh
 #        bash ~/DeveloperOS/tools/build_macbox.sh --team TEAM_ID --device UDID
+#        bash ~/DeveloperOS/tools/build_macbox.sh --refresh
 #        bash ~/DeveloperOS/tools/build_macbox.sh --xcode-only
 #
 # MacBox is the accessible macOS virtual machine app for blind users. It is the
@@ -12,6 +13,9 @@
 # It makes the unsigned IPA on the Desktop as MacBox-1.0.0-unsigned.ipa for sharing.
 # Then it signs MacBox with the team already in Xcode (automatic signing,
 # -allowProvisioningUpdates) and installs the signed app on the connected iPhone over USB.
+# With --refresh (or MACBOX_REFRESH=1), it uses no USB cable: it finds the paired iPhone
+# over Wi-Fi, gets a fresh provisioning profile, rebuilds and signs MacBox, then installs
+# and opens it over the network.
 # With --xcode-only, the script stops after it prepares everything and makes the Xcode
 # project, then opens it in Xcode. No IPA is made and nothing is installed.
 # It uses only the account already in Xcode. It never asks for, stores or prints a
@@ -34,20 +38,27 @@ if ! command -v cargo >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1; then
 fi
 
 usage() {
-    printf 'Usage: bash tools/build_macbox.sh [--team TEAM_ID] [--device UDID] [--xcode-only]\n'
+    printf 'Usage: bash tools/build_macbox.sh [--team TEAM_ID] [--device UDID] [--refresh] [--xcode-only]\n'
     printf '  No option:    build the unsigned MacBox IPA on the Desktop, then sign MacBox with\n'
     printf '                the Apple ID team in Xcode and install it on the connected iPhone.\n'
     printf '  --team ID:    use this Apple ID team ID. Default: find the team in Xcode.\n'
     printf '  --device UDID: use this iPhone. Default: the one iPhone connected by USB.\n'
+    printf '  --refresh:    use no USB cable. Find the paired iPhone over Wi-Fi, get a fresh\n'
+    printf '                provisioning profile, rebuild, sign, install and open MacBox over the\n'
+    printf '                network. You can also set MACBOX_REFRESH=1.\n'
     printf '  --xcode-only: prepare everything, make the Xcode project, and open it in Xcode.\n'
     printf '                No IPA and no install.\n'
 }
 
 TEAM_ID="${MACBOX_TEAM_ID:-}"
 DEVICE_UDID="${MACBOX_DEVICE_UDID:-}"
+REFRESH="${MACBOX_REFRESH:-0}"
 XCODE_ONLY=false
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --refresh)
+            REFRESH=1
+            ;;
         --xcode-only)
             XCODE_ONLY=true
             ;;
@@ -87,6 +98,11 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
+case "$REFRESH" in
+    1|true|TRUE|yes|YES|on|ON) REFRESH=1 ;;
+    *) REFRESH=0 ;;
+esac
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORK="${MACBOX_BUILD_DIR:-$HOME/DeveloperOS-build}"
@@ -105,6 +121,8 @@ export MACBOX_IPA_OUT="$IPA"
 export MACBOX_SIGN_INSTALL=1
 export MACBOX_TEAM_ID="$TEAM_ID"
 export MACBOX_DEVICE_UDID="$DEVICE_UDID"
+# 1 makes install_macbox_device.sh refresh the app over Wi-Fi instead of USB.
+export MACBOX_REFRESH="$REFRESH"
 
 step() {
     printf '\n%s\n' "$*"
@@ -281,4 +299,4 @@ fi
 
 # package_ipa.sh ran tools/install_macbox_device.sh after making the unsigned IPA
 # (MACBOX_SIGN_INSTALL=1). That step signed MacBox with the Xcode team and installed
-# it on the iPhone, and printed the final lines.
+# it on the iPhone, over USB or over Wi-Fi with --refresh, and printed the final lines.

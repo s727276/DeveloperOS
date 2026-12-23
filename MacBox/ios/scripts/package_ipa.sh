@@ -7,7 +7,8 @@
 # When MACBOX_SIGN_INSTALL=1 (tools/build_macbox.sh sets it on a Mac), after the unsigned IPA
 # this script runs tools/install_macbox_device.sh. That step signs MacBox with the Apple ID
 # team already in Xcode (automatic signing, -allowProvisioningUpdates) and installs the
-# signed app on the connected iPhone over USB. GitHub Actions leaves the variable unset and
+# signed app on the connected iPhone over USB, or over Wi-Fi when MACBOX_REFRESH=1.
+# GitHub Actions leaves the variable unset and
 # only makes the unsigned IPA.
 # --trollstore strips the entitlements TrollStore bans under PPL/TXM and writes a .tipa.
 # On failure it prints the error lines, the linker lines and the last 40 lines of the xcodebuild
