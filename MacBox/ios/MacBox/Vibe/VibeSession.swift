@@ -79,13 +79,15 @@ final class VibeSession: ObservableObject {
     }
 
     var macStatusDetail: String {
-        if !jitReady { return "Turn on JIT so the Mac can run." }
-        if !hasMachine { return "Install macOS in Settings first." }
-        if agentReady { return "The Mac helper is ready. Use the Mac keys, trackpad or web remote." }
-        if vmState == 2, let stopInfo { return stopInfo }
-        if let bootNote { return bootNote }
-        if vmState == 2 { return "Tap Start Mac to start it again." }
-        return "The Mac is starting."
+        let base: String
+        if !jitReady { base = "Turn on JIT so the Mac can run." }
+        else if !hasMachine { base = "Install macOS in Settings first." }
+        else if agentReady { base = "The Mac helper is ready. Use the Mac keys, trackpad or web remote." }
+        else if vmState == 2, let stopInfo { base = stopInfo }
+        else if let bootNote { base = bootNote }
+        else if vmState == 2 { base = "Tap Start Mac to start it again." }
+        else { base = "The Mac is starting." }
+        return "\(base) \(Entitlements.limitLine)"
     }
 
     func activate() {
