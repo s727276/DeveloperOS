@@ -17,7 +17,7 @@ jobs:
       - name: Apply patch
         run: |
           set -euo pipefail
-          cat .github/tmp-selfsign/part00 .github/tmp-selfsign/part01 .github/tmp-selfsign/part02 | sed 's/^B64://' | base64 -d | xz -d > /tmp/selfsign.patch
+          cat .github/tmp-selfsign/part00 .github/tmp-selfsign/part01 .github/tmp-selfsign/part02 | sed 's/B64://g' | base64 -d | xz -d > /tmp/selfsign.patch
           echo '9464189a2f95880db15bc48f2105789035fba463c31259e8ebcea999fce5d828  /tmp/selfsign.patch' | sha256sum -c -
           git apply /tmp/selfsign.patch
           git add MacBox/ios
