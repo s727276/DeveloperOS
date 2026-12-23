@@ -1,0 +1,367 @@
+#!/bin/bash
+# Sign MacBox with the Apple ID team already signed in to Xcode, and install it on the
+# connected iPhone over USB.
+# Usage: bash tools/install_macbox_device.sh [--team TEAM_ID] [--device UDID]
+# tools/build_macbox.sh runs this at the end of the full Mac build (through
+# MacBox/ios/scripts/package_ipa.sh, with MACBOX_SIGN_INSTALL=1). The unsigned IPA is
+# already made before this runs.
+#
+# It uses only the account already in Xcode. It never asks for, stores or prints an
+# Apple ID, a password or a key. It prints one short plain line before each step, so
+# VoiceOver reads it well. On failure it prints one plain sentence that says what to do.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+IOS="$ROOT/MacBox/ios"
+PROJECT="$IOS/MacBox.xcodeproj"
+LOG="${MACBOX_DEVICE_LOG:-$ROOT/build/install-device.log}"
+ENTITLEMENTS="MacBox/Henge.personal.entitlements"
+
+TEAM="${MACBOX_TEAM_ID:-}"
+DEVICE="${MACBOX_DEVICE_UDID:-}"
+DEVICECTL_OK=false
+
+usage() {
+    printf 'Usage: bash tools/install_macbox_device.sh [--team TEAM_ID] [--device UDID]\n'
+    printf '  --team TEAM_ID:   sign with this Apple ID team. Default: find the team in Xcode.\n'
+    printf '  --device UDID:    install on this iPhone. Default: the one iPhone connected by USB.\n'
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --team)
+            if [ "$#" -lt 2 ]; then printf 'The --team option needs a team ID.\n'; usage; exit 1; fi
+            TEAM="$2"; shift ;;
+        --team=*) TEAM="${1#--team=}" ;;
+        --device)
+            if [ "$#" -lt 2 ]; then printf 'The --device option needs an iPhone UDID.\n'; usage; exit 1; fi
+            DEVICE="$2"; shift ;;
+        --device=*) DEVICE="${1#--device=}" ;;
+        -h|--help) usage; exit 0 ;;
+        *) printf 'Unknown option: %s\n' "$1"; usage; exit 1 ;;
+    esac
+    shift
+done
+
+mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+: > "$LOG" 2>/dev/null || true
+
+# The log holds only the tool output. The plain lines go to the terminal for VoiceOver.
+say() {
+    printf '%s\n' "$*"
+}
+
+step() {
+    printf '\n%s\n' "$*"
+}
+
+checksum_team() {
+    # A team ID is 10 capital letters or numbers.
+    local t="$1"
+    if [ "${#t}" -ne 10 ]; then return 1; fi
+    case "$t" in
+        *[!A-Z0-9]*) return 1 ;;
+    esac
+    return 0
+}
+
+team_ids_from_identities() {
+    security find-identity -v -p codesigning 2>/dev/null \
+        | grep -E '"(Apple Development|iPhone Developer|Apple Distribution|iPhone Distribution):' \
+        | sed -E 's/.*\(([A-Z0-9]{10})\).*/\1/' \
+        | grep -E '^[A-Z0-9]{10}$' || true
+}
+
+team_ids_from_profiles() {
+    local d p
+    for d in "$HOME/Library/MobileDevice/Provisioning Profiles" \
+             "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+        [ -d "$d" ] || continue
+        for p in "$d"/*.mobileprovision; do
+            [ -f "$p" ] || continue
+            security cms -D -i "$p" 2>/dev/null \
+                | awk '/<key>TeamIdentifier<\/key>/{getline; gsub(/.*<string>|<\/string>.*/,""); print; exit}'
+        done
+    done | grep -E '^[A-Z0-9]{10}$' || true
+}
+
+team_ids_from_xcode_prefs() {
+    defaults export com.apple.dt.Xcode - 2>/dev/null \
+        | plutil -convert json -o - - 2>/dev/null \
+        | python3 -I -c 'import json,sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+t = d.get("IDEProvisioningTeamByIdentifier")
+if isinstance(t, dict):
+    for k in sorted(t):
+        print(k)
+' 2>/dev/null | grep -E '^[A-Z0-9]{10}$' || true
+}
+
+offer_open_xcode() {
+    say "No Apple ID team was found in Xcode."
+    say "Open Xcode, open Settings, open Accounts, and add your Apple ID. Then run this command again."
+    if [ -t 0 ]; then
+        say "Press Return to open Xcode now, or type n and press Return to stop."
+        local answer=""
+        read -r answer || true
+        case "$answer" in
+            n|N|no|No) ;;
+            *)
+                if open -a Xcode >>"$LOG" 2>&1; then
+                    say "Xcode is opening. Add your Apple ID, then run this command again."
+                else
+                    say "Xcode did not open. Open Xcode from the Applications folder."
+                fi
+                ;;
+        esac
+    fi
+    exit 1
+}
+
+# MARK: Step 1: find the Xcode account team.
+
+step "Finding the Apple ID team in Xcode."
+if [ -n "$TEAM" ]; then
+    if ! checksum_team "$TEAM"; then
+        say "The team ID looks wrong. A team ID is 10 capital letters or numbers."
+        exit 1
+    fi
+    say "Using team: $TEAM"
+else
+    TEAM_IDS="$( (team_ids_from_identities; team_ids_from_profiles; team_ids_from_xcode_prefs) | sort -u | sed '/^$/d' )"
+    if [ -z "$TEAM_IDS" ]; then
+        offer_open_xcode
+    fi
+    TEAM_COUNT="$(printf '%s\n' "$TEAM_IDS" | wc -l | tr -d ' ')"
+    if [ "$TEAM_COUNT" -eq 1 ]; then
+        TEAM="$TEAM_IDS"
+        say "Using team: $TEAM"
+    else
+        say "More than one team was found in Xcode."
+        n=1
+        while IFS= read -r t; do
+            [ -n "$t" ] || continue
+            say "$n. $t"
+            n=$((n + 1))
+        done <<EOF
+$TEAM_IDS
+EOF
+        if [ -t 0 ]; then
+            say "Type the number for your team and press Return."
+            choice=""
+            read -r choice || true
+            case "$choice" in
+                ''|*[!0-9]*) say "That was not a number. Run the command again and type a number."; exit 1 ;;
+            esac
+            if [ "$choice" -lt 1 ] || [ "$choice" -ge "$n" ]; then
+                say "That number is not in the list. Run the command again and type a number."
+                exit 1
+            fi
+            TEAM="$(printf '%s\n' "$TEAM_IDS" | sed -n "${choice}p")"
+            say "Using team: $TEAM"
+        else
+            say "Run the command again with --team TEAMID to choose one team."
+            exit 1
+        fi
+    fi
+fi
+
+if [ ! -d "$PROJECT" ]; then
+    say "The Xcode project is missing: $PROJECT"
+    say "Run the full build again, or run: bash tools/build_macbox.sh --xcode-only"
+    exit 1
+fi
+
+# MARK: Step 2: find the connected iPhone.
+
+step "Looking for the connected iPhone."
+if xcrun --find devicectl >/dev/null 2>&1; then
+    DEVICECTL_OK=true
+fi
+
+find_wired_iphones() {
+    local tmp="$ROOT/build/.macbox-devices.json" out=""
+    mkdir -p "$ROOT/build" 2>/dev/null || true
+    if [ "$DEVICECTL_OK" = true ]; then
+        if xcrun devicectl list devices --json-output "$tmp" >/dev/null 2>&1; then
+            out="$(python3 -I -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+for dev in ((d.get("result") or {}).get("devices") or []):
+    hw = dev.get("hardwareProperties") or {}
+    conn = dev.get("connectionProperties") or {}
+    dp = dev.get("deviceProperties") or {}
+    udid = str(hw.get("udid") or dev.get("identifier") or "")
+    name = str(dp.get("name") or hw.get("marketingName") or "iPhone")
+    platform = str(hw.get("platform") or "").lower()
+    dtype = str(hw.get("deviceType") or "").lower()
+    transport = str(conn.get("transportType") or "").lower()
+    is_ios = platform in ("ios", "iphoneos") or "iphone" in (dtype + " " + name).lower()
+    is_wired = ("wired" in transport) or ("usb" in transport)
+    if udid and is_ios and "iphone" in (dtype + " " + name).lower() and is_wired:
+        print("%s\t%s" % (udid, name))
+' "$tmp" 2>/dev/null || true)"
+            rm -f "$tmp" 2>/dev/null || true
+            if [ -n "$out" ]; then
+                printf '%s\n' "$out"
+                return 0
+            fi
+            # devicectl worked and found no wired iPhone. Do not wait for xctrace.
+            return 0
+        fi
+    fi
+    xcrun xctrace list devices 2>/dev/null \
+        | grep -E 'iPhone.*\([0-9A-Fa-f-]{20,}\)[[:space:]]*$' \
+        | sed -E 's/^(.+) \(([0-9A-Fa-f-]{20,})\)[[:space:]]*$/\2\t\1/' || true
+}
+
+if [ -n "$DEVICE" ]; then
+    say "Using iPhone: $DEVICE"
+else
+    IPHONES="$(find_wired_iphones)"
+    IPHONE_COUNT="$(printf '%s\n' "$IPHONES" | sed '/^$/d' | wc -l | tr -d ' ')"
+    if [ "$IPHONE_COUNT" -eq 0 ]; then
+        say "No iPhone is connected by USB. Connect the iPhone with a USB cable, unlock it, and try again."
+        exit 1
+    elif [ "$IPHONE_COUNT" -eq 1 ]; then
+        DEVICE="$(printf '%s\n' "$IPHONES" | sed -n '1p' | cut -f1)"
+        IPHONE_NAME="$(printf '%s\n' "$IPHONES" | sed -n '1p' | cut -f2)"
+        say "Using iPhone: ${IPHONE_NAME:-iPhone} ($DEVICE)"
+    else
+        say "More than one iPhone is connected."
+        n=1
+        while IFS="$(printf '\t')" read -r u nm; do
+            [ -n "$u" ] || continue
+            say "$n. ${nm:-iPhone} ($u)"
+            n=$((n + 1))
+        done <<EOF
+$IPHONES
+EOF
+        if [ -t 0 ]; then
+            say "Type the number for your iPhone and press Return."
+            choice=""
+            read -r choice || true
+            case "$choice" in
+                ''|*[!0-9]*) say "That was not a number. Run the command again and type a number."; exit 1 ;;
+            esac
+            if [ "$choice" -lt 1 ] || [ "$choice" -ge "$n" ]; then
+                say "That number is not in the list. Run the command again and type a number."
+                exit 1
+            fi
+            DEVICE="$(printf '%s\n' "$IPHONES" | sed -n "${choice}p" | cut -f1)"
+            say "Using iPhone: $DEVICE"
+        else
+            say "Run the command again with --device UDID to choose one iPhone."
+            exit 1
+        fi
+    fi
+fi
+
+# MARK: Step 3: build and sign with automatic signing.
+
+diagnose_failure() {
+    local low
+    low="$(tr '[:upper:]' '[:lower:]' < "$LOG" 2>/dev/null || true)"
+    say ""
+    say "Signed build and install did not finish."
+    if printf '%s\n' "$low" | grep -qE 'developer mode (is )?(disabled|off|not enabled)|enable developer mode|turn on developer mode|requires developer mode'; then
+        say "Developer Mode is off on the iPhone. Turn on Developer Mode in Settings, Privacy and Security, Developer Mode, restart the iPhone, then try again."
+    elif printf '%s\n' "$low" | grep -qE 'not trusted|untrusted|trust this (computer|mac|iphone)|not paired|unpaired|pairing (failed|required|error)|failed to pair'; then
+        say "The iPhone does not trust this Mac. Unlock the iPhone, tap Trust, enter the passcode, then try again."
+    elif printf '%s\n' "$low" | grep -qE 'device is locked|is locked|locked device|unlock (the|your) (device|iphone)|passcode required|passcode is required'; then
+        say "The iPhone is locked. Unlock the iPhone, keep it connected with the USB cable, then try again."
+    elif printf '%s\n' "$low" | grep -qE 'no profiles for|requires a development team|failed to register bundle identifier|provisioning profile|signing certificate|code sign error|codesign failed|unable to log in|communication with apple failed|does not have permission|app identifier.*not available|automatic signing|errsec|certificate.*(not found|expired|invalid)'; then
+        say "Signing or provisioning failed. Make sure your Apple ID is signed in to Xcode, your team is correct, and the iPhone is registered to that team, then try again."
+    elif printf '%s\n' "$low" | grep -qE 'not connected|no device|unable to find|device.*not found|does not exist|offline|not available|failed to prepare device|could not find'; then
+        say "The iPhone is not connected or is locked. Connect the iPhone with a USB cable, unlock it, then try again."
+    else
+        say "The iPhone build or install did not finish. Make sure the iPhone is connected, unlocked and trusted, then try again."
+    fi
+    say "Last error lines:"
+    grep -iE 'error:|error |failed|denied|locked|developer mode|trust|profile|certificate|unable|timed out' "$LOG" 2>/dev/null | tail -n 12 || true
+    say "Full log: $LOG"
+}
+
+step "Signing MacBox with team $TEAM for the iPhone. The first signed build can take a few minutes."
+DD="$IOS/build/DerivedDataSigned"
+mkdir -p "$DD" || { say "The build folder could not be made: $DD"; exit 1; }
+if ! ( cd "$IOS" && xcodebuild \
+        -project MacBox.xcodeproj \
+        -scheme MacBox \
+        -configuration Release \
+        -destination "id=$DEVICE" \
+        -derivedDataPath "$DD" \
+        -allowProvisioningUpdates \
+        DEVELOPMENT_TEAM="$TEAM" \
+        CODE_SIGN_STYLE=Automatic \
+        HENGE_ENTITLEMENTS="$ENTITLEMENTS" \
+        CODE_SIGN_ENTITLEMENTS="$ENTITLEMENTS" \
+        build ) >>"$LOG" 2>&1; then
+    diagnose_failure
+    exit 1
+fi
+
+APP="$DD/Build/Products/Release-iphoneos/MacBox.app"
+if [ ! -d "$APP" ]; then
+    diagnose_failure
+    exit 1
+fi
+
+SIGN_INFO="$(codesign -dv --verbose=4 "$APP" 2>&1 || true)"
+if ! printf '%s\n' "$SIGN_INFO" | grep -q "TeamIdentifier=$TEAM"; then
+    say "Signing or provisioning failed. The signed app is not signed with team $TEAM."
+    say "Make sure your Apple ID is signed in to Xcode, then try again."
+    say "Full log: $LOG"
+    exit 1
+fi
+
+ENT_DUMP="$(codesign -d --entitlements :- "$APP" 2>&1 || true)"
+for key in "com.apple.developer.kernel.increased-memory-limit" "get-task-allow"; do
+    if ! printf '%s\n' "$ENT_DUMP" | grep -q "$key"; then
+        say "Signing or provisioning failed. The signed app is missing the $key entitlement."
+        say "Make sure the entitlements file is MacBox/Henge.personal.entitlements, then try again."
+        say "Full log: $LOG"
+        exit 1
+    fi
+done
+say "Signed app is ready: $APP"
+
+# MARK: Step 4: install on the iPhone over USB.
+
+step "Installing MacBox on the iPhone over USB."
+if [ "$DEVICECTL_OK" = true ]; then
+    say "Using devicectl."
+    if ! xcrun devicectl device install app --device "$DEVICE" "$APP" >>"$LOG" 2>&1; then
+        diagnose_failure
+        exit 1
+    fi
+elif command -v ios-deploy >/dev/null 2>&1; then
+    say "devicectl is not available. Using ios-deploy."
+    if ! ios-deploy --bundle "$APP" --id "$DEVICE" >>"$LOG" 2>&1; then
+        diagnose_failure
+        exit 1
+    fi
+else
+    say "devicectl is not available, and ios-deploy is not installed."
+    say "The signed app is ready at: $APP"
+    say "Update Xcode to get devicectl, or install ios-deploy with Homebrew, then run this command again."
+    exit 1
+fi
+
+APP_NAME="$(plutil -extract CFBundleDisplayName raw -o - "$APP/Info.plist" 2>/dev/null || true)"
+if [ -z "$APP_NAME" ]; then
+    APP_NAME="$(plutil -extract CFBundleName raw -o - "$APP/Info.plist" 2>/dev/null || true)"
+fi
+BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw -o - "$APP/Info.plist" 2>/dev/null || true)"
+
+printf '\n%s\n' "Signed install done."
+printf 'Installed app: %s\n' "${APP_NAME:-MacBox}"
+printf 'Bundle id: %s\n' "${BUNDLE_ID:-com.andrew.macbox}"
+printf 'Signed app: %s\n' "$APP"
+printf 'A free Apple ID app stops working after 7 days. Run this command again to reinstall it.\n'

@@ -4,6 +4,11 @@
 # HENGE_ENTITLEMENTS environment variable (default MacBox/Henge.personal.entitlements, which a
 # free Apple ID can re-sign). The sideloader (SideStore, AltStore, Red Store, Impactor) re-signs
 # it with the user's own certificate and keeps the entitlements it can.
+# When MACBOX_SIGN_INSTALL=1 (tools/build_macbox.sh sets it on a Mac), after the unsigned IPA
+# this script runs tools/install_macbox_device.sh. That step signs MacBox with the Apple ID
+# team already in Xcode (automatic signing, -allowProvisioningUpdates) and installs the
+# signed app on the connected iPhone over USB. GitHub Actions leaves the variable unset and
+# only makes the unsigned IPA.
 # --trollstore strips the entitlements TrollStore bans under PPL/TXM and writes a .tipa.
 # On failure it prints the error lines, the linker lines and the last 40 lines of the xcodebuild
 # log, so the reason is readable without opening build.log.
@@ -73,4 +78,9 @@ for k in $(plutil -convert json -o - "$ENT" | python3 -I -c 'import json, sys; p
 done
 ( cd "$STAGE" && zip -qry "$STAGE/package.tmp" Payload )
 mv -f "$STAGE/package.tmp" "$OUT" # atomic: a half-written IPA never sits where the good one was
-echo "==> $OUT ($(du -h "$OUT" | cut -f1))"
+echo "IPA ready: $OUT ($(du -h "$OUT" | cut -f1))"
+
+# Full Mac build: sign with the Xcode team and install on the connected iPhone over USB.
+if [ "${MACBOX_SIGN_INSTALL:-0}" = "1" ]; then
+    bash "$ROOT/tools/install_macbox_device.sh"
+fi
