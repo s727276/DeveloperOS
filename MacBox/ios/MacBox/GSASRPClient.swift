@@ -144,6 +144,11 @@ public final class SRPClient {
         return proof == expected
     }
 
+    /// The M2 value the client sends to Apple (needed by the idmsa SRP flow).
+    public func expectedServerProof() -> Data? {
+        return expectedM2
+    }
+
     public func sessionKey() -> Data? {
         return bnK
     }

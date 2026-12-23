@@ -47,7 +47,8 @@ enum SelfIPASigner {
             portal: portal,
             sideTeam: sideTeam,
             sideSession: sideSession,
-            teamID: team.id,
+            team: team,
+            session: session,
             profileEntitlements: contents.entitlements
         )
 
@@ -152,12 +153,21 @@ enum SelfIPASigner {
         portal: SideSign.DeveloperPortal,
         sideTeam: SideSign.Team,
         sideSession: SideSign.Session,
-        teamID: String,
+        team: DevTeam,
+        session: DeveloperSession,
         profileEntitlements: [String: Any]
     ) async throws -> SideSign.KeyStore {
-        let portalCertificates: [X509Certificate]
+        let teamID = team.id
+        let portalCertificates: [DeveloperServices.PortalCertificate]
         do {
-            portalCertificates = try await portal.fetchCertificates(for: sideTeam, session: sideSession)
+            if session.isIdmsa {
+                portalCertificates = try await DeveloperServices.portalCertificates(session: session, team: team)
+            } else {
+                let fetched = try await portal.fetchCertificates(for: sideTeam, session: sideSession)
+                portalCertificates = fetched.map {
+                    DeveloperServices.PortalCertificate(id: $0.identifier ?? $0.serialNumber, serial: $0.serialNumber, name: $0.name)
+                }
+            }
         } catch {
             log("sign: could not read the team certificates")
             throw SelfReinstall.Failure.message("MacBox could not read the Apple Development certificates for this team. \(error.localizedDescription)")
@@ -166,7 +176,7 @@ enum SelfIPASigner {
         func isCurrent(_ saved: (keyStore: SideSign.KeyStore, serial: String)) -> Bool {
             let cert = saved.keyStore.certificate
             if cert.expiryDate <= Date() { return false }
-            return portalCertificates.contains { $0.serialNumber.caseInsensitiveCompare(saved.serial) == .orderedSame }
+            return portalCertificates.contains { $0.serial.caseInsensitiveCompare(saved.serial) == .orderedSame }
         }
 
         if let saved = importedIdentity() {
@@ -198,12 +208,25 @@ enum SelfIPASigner {
 
         log("sign: creating a new Apple Development certificate")
         do {
-            let created = try await portal.addCertificate(
-                machineName: "MacBox - \(UIDevice.current.name)",
-                type: .development,
-                to: sideTeam,
-                session: sideSession
-            )
+            let machineName = "MacBox - \(UIDevice.current.name)"
+            let created: SideSign.KeyStore
+            if session.isIdmsa {
+                // idmsa cookie session: make the CSR here and submit it to the Developer Portal.
+                let request = try SideSign.CertificateRequest(machineName: machineName)
+                let csr = String(decoding: request.csrData, as: UTF8.self)
+                let issued = try await DeveloperServices.createDevelopmentCertificate(session: session, team: team, csrPEM: csr, machineName: request.machineName)
+                guard let x509 = X509Certificate(data: issued.data, metadata: [:]) else {
+                    throw SelfReinstall.Failure.message("Apple sent a certificate MacBox could not read. Try again.")
+                }
+                created = SideSign.KeyStore(certificate: x509, privateKey: request.privateKey)
+            } else {
+                created = try await portal.addCertificate(
+                    machineName: machineName,
+                    type: .development,
+                    to: sideTeam,
+                    session: sideSession
+                )
+            }
             saveMacBoxIdentity(created)
             return created
         } catch {
