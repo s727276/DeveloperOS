@@ -1,4 +1,5 @@
 name: Temp MacBox boot log patch
+# Applies the prepared MacBox boot log and frame safety patch once.
 on:
   push:
     paths:
