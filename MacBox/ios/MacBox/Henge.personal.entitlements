@@ -1,15 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<!-- For a free (personal) Apple team, selected with HENGE_ENTITLEMENTS=Henge/Henge.personal.entitlements.
+<!-- For a free (personal) Apple team, selected with HENGE_ENTITLEMENTS=MacBox/Henge.personal.entitlements.
      A personal team cannot sign extended virtual addressing or dynamic-codesigning, so this holds the
-     two keys of Henge.entitlements it can sign. Their reasons live there. -->
+     keys of Henge.entitlements it can sign. Their reasons live there. -->
 <dict>
 	<!-- Debugger attach for JIT (Henge.entitlements). -->
 	<key>get-task-allow</key>
 	<true/>
 	<!-- Room for guest RAM and the JIT region (Henge.entitlements). -->
 	<key>com.apple.developer.kernel.increased-memory-limit</key>
+	<true/>
+	<!-- More memory during development and internal testing. Apple's capability table does not list this
+	     for the free Apple Developer (personal) team, so a free-team profile may refuse it. If Xcode
+	     refuses it, the build script signs again without this key and prints what Xcode said. -->
+	<key>com.apple.developer.kernel.increased-debugging-memory-limit</key>
 	<true/>
 	<!-- Keychain groups this app may use. The first group is this app's own; the second is
 	     Red Store's default group (service com.andrew.redstore, empty Red Store entitlements),
