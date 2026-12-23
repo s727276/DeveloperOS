@@ -1,10 +1,16 @@
 #!/bin/bash
 # Sign MacBox with the Apple ID team already signed in to Xcode, and install it on the
-# connected iPhone over USB.
-# Usage: bash tools/install_macbox_device.sh [--team TEAM_ID] [--device UDID]
+# connected iPhone over USB, or refresh the installed app on the paired iPhone over Wi-Fi.
+# Usage: bash tools/install_macbox_device.sh [--team TEAM_ID] [--device UDID] [--refresh]
+# Set MACBOX_REFRESH=1 for the same Wi-Fi refresh without the option.
 # tools/build_macbox.sh runs this at the end of the full Mac build (through
 # MacBox/ios/scripts/package_ipa.sh, with MACBOX_SIGN_INSTALL=1). The unsigned IPA is
 # already made before this runs.
+#
+# --refresh uses no USB cable. It finds the iPhone that is paired with this Mac for
+# Wi-Fi, gets a fresh provisioning profile from Apple, rebuilds and signs MacBox with
+# the same team, installs the app over the network and opens it. When only USB is
+# available, or the phone is offline, it says what to do.
 #
 # It uses only the account already in Xcode. It never asks for, stores or prints an
 # Apple ID, a password or a key. It prints one short plain line before each step, so
@@ -22,12 +28,16 @@ ENTITLEMENTS="MacBox/Henge.personal.entitlements"
 
 TEAM="${MACBOX_TEAM_ID:-}"
 DEVICE="${MACBOX_DEVICE_UDID:-}"
+REFRESH="${MACBOX_REFRESH:-0}"
 DEVICECTL_OK=false
 
 usage() {
-    printf 'Usage: bash tools/install_macbox_device.sh [--team TEAM_ID] [--device UDID]\n'
+    printf 'Usage: bash tools/install_macbox_device.sh [--team TEAM_ID] [--device UDID] [--refresh]\n'
     printf '  --team TEAM_ID:   sign with this Apple ID team. Default: find the team in Xcode.\n'
-    printf '  --device UDID:    install on this iPhone. Default: the one iPhone connected by USB.\n'
+    printf '  --device UDID:    install on this iPhone. Default: the one iPhone that is ready.\n'
+    printf '  --refresh:        use no USB cable. Find the paired iPhone over Wi-Fi, sign with a\n'
+    printf '                    fresh provisioning profile, install over the network and open MacBox.\n'
+    printf '                    You can also set MACBOX_REFRESH=1.\n'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -40,11 +50,17 @@ while [ "$#" -gt 0 ]; do
             if [ "$#" -lt 2 ]; then printf 'The --device option needs an iPhone UDID.\n'; usage; exit 1; fi
             DEVICE="$2"; shift ;;
         --device=*) DEVICE="${1#--device=}" ;;
+        --refresh) REFRESH=1 ;;
         -h|--help) usage; exit 0 ;;
         *) printf 'Unknown option: %s\n' "$1"; usage; exit 1 ;;
     esac
     shift
 done
+
+case "$REFRESH" in
+    1|true|TRUE|yes|YES|on|ON) REFRESH=1 ;;
+    *) REFRESH=0 ;;
+esac
 
 mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
 : > "$LOG" 2>/dev/null || true
@@ -218,24 +234,34 @@ if [ ! -d "$PROJECT" ]; then
     exit 1
 fi
 
-# MARK: Step 2: find the connected iPhone.
+# MARK: Step 2: find the iPhone.
 
-step "Looking for the connected iPhone."
+if [ "$REFRESH" = "1" ]; then
+    step "Looking for the paired iPhone over Wi-Fi."
+else
+    step "Looking for the connected iPhone."
+fi
 if xcrun --find devicectl >/dev/null 2>&1; then
     DEVICECTL_OK=true
 fi
 
-find_usb_iphones() {
-    # Prints one line for each iPhone seen on USB: UDID<TAB>Name<TAB>state.
-    # state is ready, locked, unpaired, or offline.
-    local tmp="$ROOT/build/.macbox-devices.json" out=""
+if [ "$REFRESH" = "1" ] && [ "$DEVICECTL_OK" != true ]; then
+    say "devicectl is not available. A Wi-Fi refresh needs a newer Xcode."
+    say "Update Xcode, or connect the iPhone with a USB cable and run the command without --refresh."
+    exit 1
+fi
+
+find_iphones() {
+    # $1 is usb or wifi. Prints one line for each matching iPhone:
+    # UDID<TAB>Name<TAB>state<TAB>transport. state is ready, locked, unpaired or offline.
+    local mode="$1" tmp="$ROOT/build/.macbox-devices.json" out=""
     mkdir -p "$ROOT/build" 2>/dev/null || true
     if [ "$DEVICECTL_OK" = true ]; then
         if xcrun devicectl list devices --json-output "$tmp" >/dev/null 2>&1; then
-            out="$(python3 -I - "$tmp" <<'PY' 2>/dev/null || true
+            out="$(python3 -I - "$tmp" "$mode" <<'PY' 2>/dev/null || true
 import json, os, subprocess, sys
 
-path = sys.argv[1]
+path, mode = sys.argv[1], sys.argv[2]
 lock_path = path + ".lock.json"
 
 def field(d, *names):
@@ -308,27 +334,57 @@ for dev in ((doc.get("result") or {}).get("devices") or []):
         continue
     if "ipad" in text or not ("iphone" in text or "ios" in platform.split()):
         continue
-    if "wired" not in transport and "usb" not in transport:
+    if "wired" in transport or "usb" in transport:
+        kind = "usb"
+    elif any(w in transport for w in ("localnetwork", "local", "wifi", "wireless", "network")):
+        kind = "wifi"
+    else:
+        kind = "other"
+    if kind != mode:
         continue
     pairing = field(conn, "pairingState").lower()
     tunnel = field(conn, "tunnelState").lower()
+    boot = field(dp, "bootState").lower()
+    passcode = dp.get("passcodeLocked")
     if pairing != "paired":
-        print("%s\t%s\tunpaired" % (udid, name))
-        continue
-    lock = lock_state(udid)
-    if lock is True:
-        print("%s\t%s\tlocked" % (udid, name))
-    elif lock is False:
-        print("%s\t%s\tready" % (udid, name))
-    elif tunnel in ("connected", "available"):
-        print("%s\t%s\tready" % (udid, name))
-    # Otherwise the phone is not reachable now (it was unplugged). Skip it.
+        state = "unpaired"
+    elif mode == "wifi":
+        if tunnel in ("disconnected", "unavailable") or (boot and boot != "booted"):
+            state = "offline"
+        elif isinstance(passcode, bool):
+            state = "locked" if passcode else "ready"
+        else:
+            lock = lock_state(udid)
+            if lock is True:
+                state = "locked"
+            elif lock is False:
+                state = "ready"
+            elif tunnel in ("connected", "available"):
+                state = "ready"
+            else:
+                state = "offline"
+    else:
+        lock = lock_state(udid)
+        if lock is True:
+            state = "locked"
+        elif lock is False:
+            state = "ready"
+        elif tunnel in ("connected", "available"):
+            state = "ready"
+        else:
+            # The phone is not reachable now (it was unplugged). Skip it.
+            continue
+    print("%s\t%s\t%s\t%s" % (udid, name, state, kind))
 PY
 )"
             rm -f "$tmp" "$tmp.lock.json" 2>/dev/null || true
             printf '%s\n' "$out" | sed '/^$/d'
             return 0
         fi
+    fi
+    # xctrace only lists USB devices. There is no Wi-Fi fallback.
+    if [ "$mode" != "usb" ]; then
+        return 0
     fi
     if ! xcrun --find xctrace >/dev/null 2>&1; then
         return 0
@@ -350,35 +406,72 @@ for raw in sys.stdin:
     if "iphone" not in (name + " " + line).lower() or "ipad" in name.lower():
         continue
     state = "offline" if "offline" in section else "ready"
-    print("%s\t%s\t%s" % (udid, name.strip(), state))
+    print("%s\t%s\t%s\tusb" % (udid, name.strip(), state))
 ' 2>/dev/null || true
 }
 
-IPHONES="$(find_usb_iphones)"
+no_wifi_iphone_message() {
+    if [ "$USB_ONLY_COUNT" -gt 0 ]; then
+        say "The iPhone is connected by USB. Unplug it and keep it on the same Wi-Fi as this Mac, or run the command without --refresh to install by USB."
+    else
+        say "No paired iPhone was found over Wi-Fi. Put the iPhone on the same Wi-Fi as this Mac and unlock it, then try again."
+        say "Or connect the USB cable and run the command without --refresh."
+    fi
+}
+
+if [ "$REFRESH" = "1" ]; then
+    IPHONES="$(find_iphones wifi)"
+    USB_IPHONES="$(find_iphones usb)"
+else
+    IPHONES="$(find_iphones usb)"
+    USB_IPHONES=""
+fi
+USB_ONLY_COUNT="$(printf '%s\n' "$USB_IPHONES" | sed '/^$/d' | wc -l | tr -d ' ')"
+
 IPHONE_COUNT=0
 READY=""
 HAS_UNPAIRED=false
 HAS_LOCKED=false
-while IFS="$(printf '\t')" read -r u nm st; do
+while IFS="$(printf '\t')" read -r u nm st tr; do
     [ -n "$u" ] || continue
     IPHONE_COUNT=$((IPHONE_COUNT + 1))
-    case "$st" in
-        ready)
-            say "Connected iPhone: ${nm:-iPhone} ($u). Ready."
-            READY="${READY}${u}"$'\t'"${nm:-iPhone}"$'\n'
-            ;;
-        locked)
-            HAS_LOCKED=true
-            say "Connected iPhone: ${nm:-iPhone} ($u). Locked."
-            ;;
-        unpaired)
-            HAS_UNPAIRED=true
-            say "Connected iPhone: ${nm:-iPhone} ($u). Not trusted on this Mac yet."
-            ;;
-        *)
-            say "iPhone found: ${nm:-iPhone} ($u). Offline or not ready."
-            ;;
-    esac
+    if [ "$REFRESH" = "1" ]; then
+        case "$st" in
+            ready)
+                say "Paired iPhone on Wi-Fi: ${nm:-iPhone} ($u). Ready."
+                READY="${READY}${u}"$'\t'"${nm:-iPhone}"$'\n'
+                ;;
+            locked)
+                HAS_LOCKED=true
+                say "Paired iPhone on Wi-Fi: ${nm:-iPhone} ($u). Locked."
+                ;;
+            unpaired)
+                HAS_UNPAIRED=true
+                say "Paired iPhone on Wi-Fi: ${nm:-iPhone} ($u). Not trusted on this Mac yet."
+                ;;
+            *)
+                say "Paired iPhone: ${nm:-iPhone} ($u). Paired for Wi-Fi, but offline."
+                ;;
+        esac
+    else
+        case "$st" in
+            ready)
+                say "Connected iPhone: ${nm:-iPhone} ($u). Ready."
+                READY="${READY}${u}"$'\t'"${nm:-iPhone}"$'\n'
+                ;;
+            locked)
+                HAS_LOCKED=true
+                say "Connected iPhone: ${nm:-iPhone} ($u). Locked."
+                ;;
+            unpaired)
+                HAS_UNPAIRED=true
+                say "Connected iPhone: ${nm:-iPhone} ($u). Not trusted on this Mac yet."
+                ;;
+            *)
+                say "iPhone found: ${nm:-iPhone} ($u). Offline or not ready."
+                ;;
+        esac
+    fi
 done <<EOF
 $IPHONES
 EOF
@@ -388,7 +481,7 @@ READY_COUNT="$(printf '%s\n' "$READY" | sed '/^$/d' | wc -l | tr -d ' ')"
 if [ -n "$DEVICE" ]; then
     DEVICE_STATE=""
     DEVICE_NAME=""
-    while IFS="$(printf '\t')" read -r u nm st; do
+    while IFS="$(printf '\t')" read -r u nm st tr; do
         if [ "$u" = "$DEVICE" ]; then
             DEVICE_STATE="$st"
             DEVICE_NAME="$nm"
@@ -396,84 +489,170 @@ if [ -n "$DEVICE" ]; then
     done <<EOF
 $IPHONES
 EOF
-    case "$DEVICE_STATE" in
-        ready)
-            say "Using iPhone: ${DEVICE_NAME:-iPhone} ($DEVICE)."
-            ;;
-        locked)
-            say "The iPhone $DEVICE is connected by USB, but it is locked."
-            say "Unlock the iPhone and try again."
+    if [ "$REFRESH" = "1" ]; then
+        case "$DEVICE_STATE" in
+            ready)
+                say "Using iPhone over Wi-Fi: ${DEVICE_NAME:-iPhone} ($DEVICE)."
+                ;;
+            locked)
+                say "The iPhone $DEVICE is on Wi-Fi, but it is locked."
+                say "Unlock the iPhone and try again."
+                exit 1
+                ;;
+            unpaired)
+                say "The iPhone $DEVICE is not paired with this Mac."
+                say "Connect the USB cable once, unlock the iPhone and tap Trust, then try again."
+                exit 1
+                ;;
+            offline)
+                say "The iPhone $DEVICE is paired for Wi-Fi, but it is not reachable now."
+                say "Put the iPhone on the same Wi-Fi as this Mac and unlock it, or connect the USB cable and run the command without --refresh."
+                exit 1
+                ;;
+            '')
+                if [ "$IPHONE_COUNT" -eq 0 ]; then
+                    no_wifi_iphone_message
+                else
+                    say "The iPhone $DEVICE was not found over Wi-Fi."
+                    say "Put it on the same Wi-Fi as this Mac and unlock it, or connect the USB cable and run the command without --refresh."
+                fi
+                exit 1
+                ;;
+        esac
+    else
+        case "$DEVICE_STATE" in
+            ready)
+                say "Using iPhone: ${DEVICE_NAME:-iPhone} ($DEVICE)."
+                ;;
+            locked)
+                say "The iPhone $DEVICE is connected by USB, but it is locked."
+                say "Unlock the iPhone and try again."
+                exit 1
+                ;;
+            unpaired)
+                say "The iPhone $DEVICE is connected by USB, but this Mac is not paired with it."
+                say "Unlock the iPhone and tap Trust on it, then try again."
+                exit 1
+                ;;
+            '')
+                if [ "$IPHONE_COUNT" -eq 0 ]; then
+                    say "No iPhone is connected by USB. Connect the cable, unlock the phone and tap Trust on it."
+                else
+                    say "The iPhone $DEVICE is not connected by USB."
+                    say "Connect the cable, unlock the phone and tap Trust on it, then try again."
+                fi
+                exit 1
+                ;;
+            *)
+                say "The iPhone $DEVICE is connected by USB, but it is not ready."
+                say "Unlock the iPhone and tap Trust on it, then try again."
+                exit 1
+                ;;
+        esac
+    fi
+else
+    if [ "$REFRESH" = "1" ]; then
+        if [ "$IPHONE_COUNT" -eq 0 ]; then
+            no_wifi_iphone_message
             exit 1
-            ;;
-        unpaired)
-            say "The iPhone $DEVICE is connected by USB, but this Mac is not paired with it."
-            say "Unlock the iPhone and tap Trust on it, then try again."
-            exit 1
-            ;;
-        '')
-            if [ "$IPHONE_COUNT" -eq 0 ]; then
-                say "No iPhone is connected by USB. Connect the cable, unlock the phone and tap Trust on it."
+        fi
+        if [ "$READY_COUNT" -eq 0 ]; then
+            if [ "$HAS_UNPAIRED" = true ]; then
+                say "The iPhone is on Wi-Fi, but this Mac is not paired with it."
+                say "Connect the USB cable once, unlock the iPhone and tap Trust, then try again."
+            elif [ "$HAS_LOCKED" = true ]; then
+                say "The iPhone is on Wi-Fi, but it is locked."
+                say "Unlock the iPhone and try again."
             else
-                say "The iPhone $DEVICE is not connected by USB."
-                say "Connect the cable, unlock the phone and tap Trust on it, then try again."
+                say "The iPhone is paired for Wi-Fi, but it is not reachable now."
+                say "Put the iPhone on the same Wi-Fi as this Mac and unlock it, then try again."
+                say "Or connect the USB cable and run the command without --refresh."
             fi
             exit 1
-            ;;
-        *)
-            say "The iPhone $DEVICE is connected by USB, but it is not ready."
-            say "Unlock the iPhone and tap Trust on it, then try again."
-            exit 1
-            ;;
-    esac
-else
-    if [ "$IPHONE_COUNT" -eq 0 ]; then
-        say "No iPhone is connected by USB. Connect the cable, unlock the phone and tap Trust on it."
-        exit 1
-    fi
-    if [ "$READY_COUNT" -eq 0 ]; then
-        if [ "$HAS_UNPAIRED" = true ]; then
-            say "The iPhone is connected by USB, but this Mac is not paired with it."
-            say "Unlock the iPhone and tap Trust on it, then try again."
-        elif [ "$HAS_LOCKED" = true ]; then
-            say "The iPhone is connected by USB, but it is locked."
-            say "Unlock the iPhone and try again."
-        else
-            say "The iPhone is connected by USB, but it is not ready."
-            say "Unlock the iPhone and tap Trust on it, then try again."
         fi
-        exit 1
-    fi
-    if [ "$READY_COUNT" -eq 1 ]; then
-        DEVICE="$(printf '%s\n' "$READY" | sed -n '1p' | cut -f1)"
-        IPHONE_NAME="$(printf '%s\n' "$READY" | sed -n '1p' | cut -f2)"
-        say "Using iPhone: ${IPHONE_NAME:-iPhone} ($DEVICE)."
-    else
-        say "More than one iPhone is connected by USB and ready."
-        n=1
-        while IFS="$(printf '\t')" read -r u nm; do
-            [ -n "$u" ] || continue
-            say "$n. ${nm:-iPhone} ($u)"
-            n=$((n + 1))
-        done <<EOF
+        if [ "$READY_COUNT" -eq 1 ]; then
+            DEVICE="$(printf '%s\n' "$READY" | sed -n '1p' | cut -f1)"
+            IPHONE_NAME="$(printf '%s\n' "$READY" | sed -n '1p' | cut -f2)"
+            say "Using iPhone over Wi-Fi: ${IPHONE_NAME:-iPhone} ($DEVICE)."
+        else
+            say "More than one iPhone is paired and ready over Wi-Fi."
+            n=1
+            while IFS="$(printf '\t')" read -r u nm; do
+                [ -n "$u" ] || continue
+                say "$n. ${nm:-iPhone} ($u)"
+                n=$((n + 1))
+            done <<EOF
 $READY
 EOF
-        if [ -t 0 ]; then
-            say "Type the number for your iPhone and press Return."
-            choice=""
-            read -r choice || true
-            case "$choice" in
-                ''|*[!0-9]*) say "That was not a number. Run the command again and type a number."; exit 1 ;;
-            esac
-            if [ "$choice" -lt 1 ] || [ "$choice" -ge "$n" ]; then
-                say "That number is not in the list. Run the command again and type a number."
+            if [ -t 0 ]; then
+                say "Type the number for your iPhone and press Return."
+                choice=""
+                read -r choice || true
+                case "$choice" in
+                    ''|*[!0-9]*) say "That was not a number. Run the command again and type a number."; exit 1 ;;
+                esac
+                if [ "$choice" -lt 1 ] || [ "$choice" -ge "$n" ]; then
+                    say "That number is not in the list. Run the command again and type a number."
+                    exit 1
+                fi
+                DEVICE="$(printf '%s\n' "$READY" | sed -n "${choice}p" | cut -f1)"
+                IPHONE_NAME="$(printf '%s\n' "$READY" | sed -n "${choice}p" | cut -f2)"
+                say "Using iPhone over Wi-Fi: ${IPHONE_NAME:-iPhone} ($DEVICE)."
+            else
+                say "Run the command again with --device UDID to choose one iPhone."
                 exit 1
             fi
-            DEVICE="$(printf '%s\n' "$READY" | sed -n "${choice}p" | cut -f1)"
-            IPHONE_NAME="$(printf '%s\n' "$READY" | sed -n "${choice}p" | cut -f2)"
+        fi
+    else
+        if [ "$IPHONE_COUNT" -eq 0 ]; then
+            say "No iPhone is connected by USB. Connect the cable, unlock the phone and tap Trust on it."
+            exit 1
+        fi
+        if [ "$READY_COUNT" -eq 0 ]; then
+            if [ "$HAS_UNPAIRED" = true ]; then
+                say "The iPhone is connected by USB, but this Mac is not paired with it."
+                say "Unlock the iPhone and tap Trust on it, then try again."
+            elif [ "$HAS_LOCKED" = true ]; then
+                say "The iPhone is connected by USB, but it is locked."
+                say "Unlock the iPhone and try again."
+            else
+                say "The iPhone is connected by USB, but it is not ready."
+                say "Unlock the iPhone and tap Trust on it, then try again."
+            fi
+            exit 1
+        fi
+        if [ "$READY_COUNT" -eq 1 ]; then
+            DEVICE="$(printf '%s\n' "$READY" | sed -n '1p' | cut -f1)"
+            IPHONE_NAME="$(printf '%s\n' "$READY" | sed -n '1p' | cut -f2)"
             say "Using iPhone: ${IPHONE_NAME:-iPhone} ($DEVICE)."
         else
-            say "Run the command again with --device UDID to choose one iPhone."
-            exit 1
+            say "More than one iPhone is connected by USB and ready."
+            n=1
+            while IFS="$(printf '\t')" read -r u nm; do
+                [ -n "$u" ] || continue
+                say "$n. ${nm:-iPhone} ($u)"
+                n=$((n + 1))
+            done <<EOF
+$READY
+EOF
+            if [ -t 0 ]; then
+                say "Type the number for your iPhone and press Return."
+                choice=""
+                read -r choice || true
+                case "$choice" in
+                    ''|*[!0-9]*) say "That was not a number. Run the command again and type a number."; exit 1 ;;
+                esac
+                if [ "$choice" -lt 1 ] || [ "$choice" -ge "$n" ]; then
+                    say "That number is not in the list. Run the command again and type a number."
+                    exit 1
+                fi
+                DEVICE="$(printf '%s\n' "$READY" | sed -n "${choice}p" | cut -f1)"
+                IPHONE_NAME="$(printf '%s\n' "$READY" | sed -n "${choice}p" | cut -f2)"
+                say "Using iPhone: ${IPHONE_NAME:-iPhone} ($DEVICE)."
+            else
+                say "Run the command again with --device UDID to choose one iPhone."
+                exit 1
+            fi
         fi
     fi
 fi
@@ -484,7 +663,11 @@ diagnose_failure() {
     local low
     low="$(tr '[:upper:]' '[:lower:]' < "$LOG" 2>/dev/null || true)"
     say ""
-    say "Signed build and install did not finish."
+    if [ "$REFRESH" = "1" ]; then
+        say "Wi-Fi refresh did not finish."
+    else
+        say "Signed build and install did not finish."
+    fi
     if printf '%s\n' "$low" | grep -qE 'no account for team'; then
         xcode_accounts_help
     elif printf '%s\n' "$low" | grep -qE 'developer mode (is )?(disabled|off|not enabled)|enable developer mode|turn on developer mode|requires developer mode'; then
@@ -492,28 +675,68 @@ diagnose_failure() {
     elif printf '%s\n' "$low" | grep -qE 'not trusted|untrusted|trust this (computer|mac|iphone)|not paired|unpaired|pairing (failed|required|error)|failed to pair'; then
         say "The iPhone does not trust this Mac. Unlock the iPhone, tap Trust, enter the passcode, then try again."
     elif printf '%s\n' "$low" | grep -qE 'device is locked|is locked|locked device|unlock (the|your) (device|iphone)|passcode required|passcode is required'; then
-        say "The iPhone is locked. Unlock the iPhone, keep it connected with the USB cable, then try again."
+        if [ "$REFRESH" = "1" ]; then
+            say "The iPhone is locked. Unlock the iPhone, keep it on the same Wi-Fi as this Mac, then try again."
+        else
+            say "The iPhone is locked. Unlock the iPhone, keep it connected with the USB cable, then try again."
+        fi
     elif printf '%s\n' "$low" | grep -qE 'no profiles for|requires a development team|failed to register bundle identifier|provisioning profile|signing certificate|code sign error|codesign failed|unable to log in|communication with apple failed|does not have permission|app identifier.*not available|automatic signing|errsec|certificate.*(not found|expired|invalid)'; then
         say "Signing or provisioning failed. Team $TEAM was read from: $TEAM_SOURCE."
         say "Make sure your Apple ID is signed in to Xcode (Settings, Accounts), that the team ID matches, and that the iPhone is registered to that team, then try again."
+    elif [ "$REFRESH" = "1" ] && printf '%s\n' "$low" | grep -qE 'not connected|no device|unable to find|device.*not found|does not exist|offline|not available|failed to prepare device|could not find|timed out|timeout|unreachable|connection.*(refused|failed|lost)|network|bonjour'; then
+        say "The iPhone could not be reached over Wi-Fi."
+        say "Put the iPhone on the same Wi-Fi as this Mac and unlock it, then try again."
+        say "Or connect the USB cable and run the command without --refresh."
     elif printf '%s\n' "$low" | grep -qE 'not connected|no device|unable to find|device.*not found|does not exist|offline|not available|failed to prepare device|could not find'; then
         say "The iPhone is not connected or is locked. Connect the iPhone with a USB cable, unlock it, then try again."
     else
-        say "The iPhone build or install did not finish. Make sure the iPhone is connected, unlocked and trusted, then try again."
+        if [ "$REFRESH" = "1" ]; then
+            say "The iPhone build or install did not finish. Make sure the iPhone is on the same Wi-Fi as this Mac and unlocked, then try again."
+        else
+            say "The iPhone build or install did not finish. Make sure the iPhone is connected, unlocked and trusted, then try again."
+        fi
     fi
     say "Last error lines:"
     grep -iE 'error:|error |failed|denied|locked|developer mode|trust|profile|certificate|unable|timed out' "$LOG" 2>/dev/null | tail -n 12 || true
     say "Full log: $LOG"
 }
 
-step "Signing MacBox with team $TEAM for the iPhone. The first signed build can take a few minutes."
+remove_macbox_profiles() {
+    # Refresh asks Apple for a fresh provisioning profile. Remove only the cached
+    # MacBox profiles for this team so Xcode gets new ones.
+    local dir p text
+    for dir in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" \
+               "$HOME/Library/MobileDevice/Provisioning Profiles"; do
+        [ -d "$dir" ] || continue
+        while IFS= read -r p; do
+            [ -n "$p" ] || continue
+            text="$(security cms -D -i "$p" 2>/dev/null || true)"
+            if printf '%s\n' "$text" | grep -q "com.andrew.macbox" \
+               && printf '%s\n' "$text" | grep -q "$TEAM"; then
+                rm -f "$p" 2>/dev/null || true
+            fi
+        done <<EOF
+$(find "$dir" -maxdepth 1 -type f \( -name '*.mobileprovision' -o -name '*.provisionprofile' \) 2>/dev/null)
+EOF
+    done
+}
+
+if [ "$REFRESH" = "1" ]; then
+    step "Signing MacBox with team $TEAM for the iPhone over Wi-Fi. The first signed build can take a few minutes."
+    say "Refreshing the provisioning profile for team $TEAM."
+    remove_macbox_profiles
+    DESTINATION="generic/platform=iOS"
+else
+    step "Signing MacBox with team $TEAM for the iPhone. The first signed build can take a few minutes."
+    DESTINATION="id=$DEVICE"
+fi
 DD="$IOS/build/DerivedDataSigned"
 mkdir -p "$DD" || { say "The build folder could not be made: $DD"; exit 1; }
 if ! ( cd "$IOS" && xcodebuild \
         -project MacBox.xcodeproj \
         -scheme MacBox \
         -configuration Release \
-        -destination "id=$DEVICE" \
+        -destination "$DESTINATION" \
         -derivedDataPath "$DD" \
         -allowProvisioningUpdates \
         DEVELOPMENT_TEAM="$TEAM" \
@@ -549,11 +772,25 @@ for key in "com.apple.developer.kernel.increased-memory-limit" "get-task-allow";
 done
 say "Signed app is ready: $APP"
 
-# MARK: Step 4: install on the iPhone over USB.
+APP_NAME="$(plutil -extract CFBundleDisplayName raw -o - "$APP/Info.plist" 2>/dev/null || true)"
+if [ -z "$APP_NAME" ]; then
+    APP_NAME="$(plutil -extract CFBundleName raw -o - "$APP/Info.plist" 2>/dev/null || true)"
+fi
+BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw -o - "$APP/Info.plist" 2>/dev/null || true)"
 
-step "Installing MacBox on the iPhone over USB."
+# MARK: Step 4: install on the iPhone, over USB or over Wi-Fi for a refresh.
+
+if [ "$REFRESH" = "1" ]; then
+    step "Installing MacBox on the iPhone over Wi-Fi."
+else
+    step "Installing MacBox on the iPhone over USB."
+fi
 if [ "$DEVICECTL_OK" = true ]; then
-    say "Using devicectl."
+    if [ "$REFRESH" = "1" ]; then
+        say "Using devicectl over the network."
+    else
+        say "Using devicectl."
+    fi
     if ! xcrun devicectl device install app --device "$DEVICE" "$APP" >>"$LOG" 2>&1; then
         diagnose_failure
         exit 1
@@ -571,14 +808,20 @@ else
     exit 1
 fi
 
-APP_NAME="$(plutil -extract CFBundleDisplayName raw -o - "$APP/Info.plist" 2>/dev/null || true)"
-if [ -z "$APP_NAME" ]; then
-    APP_NAME="$(plutil -extract CFBundleName raw -o - "$APP/Info.plist" 2>/dev/null || true)"
+if [ "$REFRESH" = "1" ]; then
+    step "Opening MacBox on the iPhone over Wi-Fi."
+    if xcrun devicectl device process launch --terminate-existing --device "$DEVICE" "${BUNDLE_ID:-com.andrew.macbox}" >>"$LOG" 2>&1; then
+        say "MacBox opened on the iPhone."
+    else
+        say "MacBox is installed, but it did not open by itself."
+        say "Open MacBox on the iPhone by hand."
+    fi
+    printf '\n%s\n' "Wi-Fi refresh done."
+    printf 'Installed and opened: %s\n' "${APP_NAME:-MacBox}"
+else
+    printf '\n%s\n' "Signed install done."
+    printf 'Installed app: %s\n' "${APP_NAME:-MacBox}"
 fi
-BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw -o - "$APP/Info.plist" 2>/dev/null || true)"
-
-printf '\n%s\n' "Signed install done."
-printf 'Installed app: %s\n' "${APP_NAME:-MacBox}"
 printf 'Bundle id: %s\n' "${BUNDLE_ID:-com.andrew.macbox}"
 printf 'Signed app: %s\n' "$APP"
 printf 'A free Apple ID app stops working after 7 days. Run this command again to reinstall it.\n'
