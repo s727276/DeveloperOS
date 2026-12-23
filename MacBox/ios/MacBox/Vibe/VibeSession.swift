@@ -8,6 +8,12 @@ import UIKit
 @MainActor
 final class VibeSession: ObservableObject {
     static let shared = VibeSession()
+    private static let safeStartKey = "vibe.safeStart"
+    /// Safe mode is on for the next and later starts. MacBox turns it on by itself after a crash.
+    private static var safeStart: Bool {
+        get { UserDefaults.standard.bool(forKey: safeStartKey) }
+        set { UserDefaults.standard.set(newValue, forKey: safeStartKey) }
+    }
 
     @Published private(set) var vmState: Int32 = 0
     @Published private(set) var agentReady = false
@@ -19,6 +25,10 @@ final class VibeSession: ObservableObject {
     @Published private(set) var jitReady = false
     @Published private(set) var hasMachine = false
     @Published private(set) var errorNote: String?
+    /// Safe mode is on for the next start: 2 CPUs, a smaller screen, at most 4 GB of memory, lighter graphics.
+    @Published private(set) var safeModeOn = false
+    /// Plain reason and last guest state from the last stop, shown on the Mac tab.
+    @Published private(set) var stopInfo: String?
     let activeJobId: String? = nil
     private var pipelineJobId: String?
     private var pipelineOutput = ""
@@ -72,6 +82,7 @@ final class VibeSession: ObservableObject {
         if !jitReady { return "Turn on JIT so the Mac can run." }
         if !hasMachine { return "Install macOS in Settings first." }
         if agentReady { return "The Mac helper is ready. Use the Mac keys, trackpad or web remote." }
+        if vmState == 2, let stopInfo { return stopInfo }
         if let bootNote { return bootNote }
         if vmState == 2 { return "Tap Start Mac to start it again." }
         return "The Mac is starting."
@@ -82,6 +93,7 @@ final class VibeSession: ObservableObject {
         activated = true
         HengeLog.log("vibe", "activate: session starting")
         builtIPA = Sharing.newestIPA()
+        safeModeOn = Self.safeStart
         wantsRunning = true
         if VibeSettings.webRemoteOn { VibeWebRemote.shared.start() }
         VibeKeepAwake.shared.refresh()
@@ -128,6 +140,30 @@ final class VibeSession: ObservableObject {
         bootTask = Task { [weak self] in await self?.runHiddenMac() }
     }
 
+    /// A smaller screen for safe mode: 1280 wide, same shape, rounded to 8 pixels.
+    static func safeScreen(_ screen: (width: Int, height: Int)) -> (width: Int, height: Int) {
+        let w = 1280
+        let ratio = Double(screen.height) / Double(max(screen.width, 1))
+        let h = max(720, min(1024, Int((Double(w) * ratio / 8).rounded()) * 8))
+        return (w, h)
+    }
+
+    /// Plain words for the engine's stop reason and last guest state, for the Mac tab and VoiceOver.
+    static func plainStopReason(_ reason: String, _ detail: String) -> String {
+        let plain: String
+        switch reason {
+        case "guest panic": plain = "The Mac crashed (guest panic)"
+        case "guest shut down": plain = "The Mac shut down"
+        case "guest requested a restart": plain = "The Mac asked to restart"
+        case "stopped by host": plain = "The Mac stopped"
+        case "fault on the exception vector": plain = "The Mac stopped because the guest program faulted"
+        case "unsupported": plain = "The Mac stopped because the engine could not run a Mac instruction"
+        case "wfi with nothing to wake it": plain = "The Mac stopped because it went to sleep and nothing woke it"
+        default: plain = "The Mac stopped (\(reason))"
+        }
+        return detail.isEmpty ? plain + "." : "\(plain). \(detail)."
+    }
+
     private func runHiddenMac() async {
         HengeLog.log("vibe", "boot: runHiddenMac begin")
         defer {
@@ -151,7 +187,11 @@ final class VibeSession: ObservableObject {
         defer { UIApplication.shared.isIdleTimerDisabled = false }
         // Andrew sets up and drives the Mac himself. Start never runs the single-user account
         // setup and never types into the Mac by itself.
-        let ram = GuestMemory.prepare(mac)
+        let safe = Self.safeStart
+        safeModeOn = safe
+        stopInfo = nil
+        var ram = GuestMemory.prepare(mac)
+        if safe && ram > 4096 { ram = 4096 } // more conservative memory in safe mode
         guard ram >= 1024 else {
             errorNote = "There is not enough free storage for the Mac's memory."
             wantsRunning = false
@@ -162,11 +202,14 @@ final class VibeSession: ObservableObject {
         JITBootstrap.releaseLingeringDebugger()
         Sharing.prepare()
         EngineTuning.apply()
-        setupDisplayWidth = mac.screen.width
-        setupDisplayHeight = mac.screen.height
+        let screen = safe ? Self.safeScreen(mac.screen) : mac.screen
+        let cpus: Int32 = safe ? 2 : 4
+        setupDisplayWidth = screen.width
+        setupDisplayHeight = screen.height
         resetForNewBoot()
-        henge_vm_set_display(UInt32(mac.screen.width), UInt32(mac.screen.height))
+        henge_vm_set_display(UInt32(screen.width), UInt32(screen.height))
         henge_vm_set_display_mm(0, 0)
+        if safe { henge_vm_set_low_memory_skip(1) } // lighter graphics even with the memory entitlement
         henge_vm_set_account_compat(AccountCompatibility.engineFlag)
         if mac.reportHostIdentity != true {
             henge_vm_set_hardware_identity(mac.resolvedChipName, mac.resolvedProductName, mac.resolvedModelID,
@@ -182,12 +225,12 @@ final class VibeSession: ObservableObject {
         bootNote = "Starting the Mac. This can take a minute or two."
         bootStartedAt = Date()
         beginBootProgress()
-        HengeLog.log("vibe", "boot: engine ready, display \(mac.screen.width)x\(mac.screen.height), guest RAM \(ram) MB")
+        HengeLog.log("vibe", "boot: engine ready, display \(screen.width)x\(screen.height), guest RAM \(ram) MB, \(cpus) CPUs, safe mode \(safe ? "on" : "off")")
         HengeLog.setFootprintLogging(true) // one footprint line a minute, only while the Mac is starting
         HengeLog.logFootprint("boot-before")
         var buffer = [CChar](repeating: 0, count: 256)
         HengeLog.log("vibe", "boot: henge_vm_boot begin")
-        let rc = henge_vm_boot(mac.rom.path, mac.disk.path, mac.aux.path, mac.ecid, mac.seed, ram, 4, &buffer, buffer.count)
+        let rc = henge_vm_boot(mac.rom.path, mac.disk.path, mac.aux.path, mac.ecid, mac.seed, ram, cpus, &buffer, buffer.count)
         HengeLog.log("vibe", "boot: henge_vm_boot returned \(rc)")
         if rc != 0 {
             let why = String(cString: buffer)
@@ -235,18 +278,36 @@ final class VibeSession: ObservableObject {
                 helperSetupTask?.cancel()
                 helperSetupTask = nil
                 let outcome = henge_vm_exit_outcome()
-                HengeLog.log("vibe", "boot: Mac stopped, outcome \(outcome): \(String(cString: henge_vm_exit_reason()))")
+                let reason = String(cString: henge_vm_exit_reason())
+                let detail = String(cString: henge_vm_exit_detail())
+                HengeLog.log("vibe", "boot: Mac stopped, outcome \(outcome), reason \(reason)\(detail.isEmpty ? "" : ", state: \(detail)")")
                 if outcome == Int32(HENGE_VM_OUTCOME_RESTART.rawValue), wantsRunning {
                     note("The Mac is restarting.")
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     break
                 }
+                let crashed = outcome == Int32(HENGE_VM_OUTCOME_PANIC.rawValue) || outcome == Int32(HENGE_VM_OUTCOME_ERROR.rawValue)
+                let stopped = Self.plainStopReason(reason, detail)
+                let userStop = outcome == Int32(HENGE_VM_OUTCOME_HOST_STOP.rawValue) && !wantsRunning
+                if !userStop { stopInfo = stopped }
+                if crashed, wantsRunning, !Self.safeStart {
+                    // Try again once with safer limits so the Mac can stay running.
+                    Self.safeStart = true
+                    safeModeOn = true
+                    HengeLog.log("vibe", "boot: stopped while running; switching to safe mode and starting again")
+                    note("\(stopped) Starting again in safe mode: 2 CPUs, a smaller screen, 4 GB of memory and lighter graphics.")
+                    break
+                }
                 wantsRunning = false
                 finishBusy()
-                if outcome != Int32(HENGE_VM_OUTCOME_HOST_STOP.rawValue), wantsRunning == false, outcome != Int32(HENGE_VM_OUTCOME_RESTART.rawValue) {
-                    let why = String(cString: henge_vm_exit_reason())
-                    errorNote = "The Mac stopped: \(why)"
-                    note("The Mac stopped. \(why)")
+                if userStop {
+                    // Stopped by the person: no problem line.
+                } else if crashed {
+                    errorNote = stopped
+                    note("\(stopped) Tap Start Mac to try again\(Self.safeStart ? " in safe mode" : "").")
+                } else if outcome == Int32(HENGE_VM_OUTCOME_SHUTDOWN.rawValue) {
+                    errorNote = nil
+                    note(stopped)
                 }
                 break
             }
@@ -438,6 +499,7 @@ final class VibeSession: ObservableObject {
         HengeLog.log("vibe", "startMac requested (vm state \(henge_vm_state()))")
         wantsRunning = true
         errorNote = nil
+        stopInfo = nil
         bootStartedAt = Date()
         resetForNewBoot()
         clearBootProgress()
@@ -454,6 +516,7 @@ final class VibeSession: ObservableObject {
         helperSetupTask = nil
         wantsRunning = false
         bootNote = nil
+        stopInfo = nil
         clearBootProgress()
         resetForNewBoot()
         VibeKeepAwake.shared.setMacRunning(false)
@@ -462,6 +525,15 @@ final class VibeSession: ObservableObject {
             henge_vm_stop()
             note("Stopping the Mac.")
         }
+    }
+
+    /// Turns safe mode on or off for the next and later starts.
+    func setSafeMode(_ on: Bool) {
+        Self.safeStart = on
+        safeModeOn = on
+        HengeLog.log("vibe", "safe mode \(on ? "on" : "off")")
+        note(on ? "Safe mode is on. The next start uses 2 CPUs, a smaller screen, 4 GB of memory and lighter graphics."
+                : "Safe mode is off. The next start uses the normal settings.")
     }
 
     /// Settings, Mac account, **Set up the Mac account and skip Setup Assistant**. It runs
