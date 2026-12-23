@@ -39,7 +39,9 @@ enum Device {
         let mb = ProcessInfo.processInfo.physicalMemory >> 20
         // m4 fork: an 8 GB iPad (7.4 GB usable) thrashes and kills the Mac at 6 GB: 16 GB devices only.
         // A 6 GB device (5.7 GB usable) could not build a 4 GB Mac, and installed a 3 GB one (#70); 4 GB devices, 2.
-        return mb >= 14_000 ? 8 : mb >= 10_000 ? 6 : mb >= 7_000 ? 4 : mb >= 5_000 ? 3 : 2
+        // MacBox: 6 GB for the Mac on a 12 GB iPhone left too little for the GPU driver at boot, which aborted
+        // in IOGPUCommandBufferStorageAllocResourceAtIndex. 16 GB and more: 6 GB; 12 GB: 4 GB.
+        return mb >= 14_000 ? 6 : mb >= 10_000 ? 4 : mb >= 7_000 ? 4 : mb >= 5_000 ? 3 : 2
     }
 
     /// The choices for a Mac's memory, in GB.

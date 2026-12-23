@@ -13,6 +13,9 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
 #import <IOSurface/IOSurfaceRef.h>
 #include <string.h>
 #include <sys/utsname.h>
@@ -143,6 +146,7 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     NSMutableDictionary<NSString *, NSMutableData *> *planar_hashes; /* and what its planes held when last copied */
     NSMutableSet<NSString *> *complaints;
     uint64_t execs, draws, failed, heap_bytes, synced, remaps;
+    uint64_t passes, skipped_large, skipped_lowmem;
     /* Work the GPU has not finished. Stamps are given back in the order they came: the
        GPU's completion handlers run in the order of commit. */
     _Atomic int inflight;
@@ -231,6 +235,26 @@ static NSUInteger pixel_bytes(MTLPixelFormat f) {
     case MTLPixelFormatRGBA32Uint: case MTLPixelFormatRGBA32Sint: case MTLPixelFormatRGBA32Float: return 16;
     default: return 0;
     }
+}
+
+/* How much memory a made texture asks the GPU driver to hold: its pixels, every layer, every sample. */
+static uint64_t texture_bytes(id<MTLTexture> t) {
+    if (!t) return 0;
+    NSUInteger bpp = pixel_bytes(t.pixelFormat);
+    if (!bpp) bpp = 4; /* a compressed or unlisted format: plan for a plain one */
+    uint64_t layers = (uint64_t)MAX(t.arrayLength, (NSUInteger)1) * (uint64_t)MAX(t.depth, (NSUInteger)1);
+    if (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray) layers = (uint64_t)MAX(t.arrayLength, (NSUInteger)1) * 6;
+    uint64_t samples = t.sampleCount > 1 ? (uint64_t)t.sampleCount : 1;
+    return (uint64_t)t.width * (uint64_t)t.height * (uint64_t)bpp * layers * samples;
+}
+
+/* How much more this app may ask for before iOS ends it (0 = no answer here, as on a Mac). */
+static uint64_t host_memory_available(void) {
+#if TARGET_OS_IPHONE
+    return (uint64_t)os_proc_available_memory();
+#else
+    return 0;
+#endif
 }
 
 /* Metal aborts the app, rather than failing, on a linear texture whose rows don't hold its width or don't fit the buffer.
@@ -1365,6 +1389,67 @@ typedef struct {
         return nil;
     }
     if (!named && !d.defaultRasterSampleCount) d.defaultRasterSampleCount = 1;
+    /* Metal does not return an error when the GPU driver cannot get the memory for a render pass: AGX aborts the
+       whole app (seen at Mac boot on iPhone OS 27, in IOGPUCommandBufferStorageAllocResourceAtIndex under memory
+       pressure). Check the pass first: one that is out of range, too large, or asked for while little memory is left
+       is skipped and logged, and the Mac keeps running without that frame. */
+    passes++;
+    if (d.defaultRasterSampleCount > 4) { /* not 1, 2 or 4: a misread value; 1 asks for the least memory */
+        static int told_samples;
+        if (told_samples++ < 5) fprintf(stderr, "hengevm: pvg-metal: raster sample count %lu is not 1, 2 or 4; using 1\n", (unsigned long)d.defaultRasterSampleCount);
+        d.defaultRasterSampleCount = 1;
+    }
+    if (d.tileWidth > 4096) d.tileWidth = 0;
+    if (d.tileHeight > 4096) d.tileHeight = 0;
+    if (d.imageblockSampleLength > (16u << 20)) d.imageblockSampleLength = 0;
+    if (d.threadgroupMemoryLength > (1u << 20)) d.threadgroupMemoryLength = 0;
+    uint64_t rtw = d.renderTargetWidth, rth = d.renderTargetHeight, rt_layers = d.renderTargetArrayLength;
+    if ((rtw && rtw > 8192) || (rth && rth > 8192) || rt_layers > 1024 || (rtw && rth && rtw * rth > 4096ull * 4096ull)) {
+        skipped_large++;
+        [self complain:[NSString stringWithFormat:@"pass skipped: render target %llux%llu, %llu layers is out of range", rtw, rth, rt_layers]];
+        return nil;
+    }
+    uint64_t need = 0;
+    BOOL out_of_range = NO;
+    for (int i = -2; i < 8 && !out_of_range; i++) {
+        MTLRenderPassAttachmentDescriptor *a = i == -2 ? (MTLRenderPassAttachmentDescriptor *)d.depthAttachment
+                                             : i == -1 ? (MTLRenderPassAttachmentDescriptor *)d.stencilAttachment : d.colorAttachments[i];
+        for (int k = 0; k < 2 && !out_of_range; k++) {
+            id<MTLTexture> t = k ? a.resolveTexture : a.texture;
+            if (!t) continue;
+            if (t.width == 0 || t.height == 0 || t.width > 8192 || t.height > 8192) { out_of_range = YES; break; }
+            NSUInteger sl = MAX(t.arrayLength, (NSUInteger)1) * MAX(t.depth, (NSUInteger)1);
+            if (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray) sl = MAX(t.arrayLength, (NSUInteger)1) * 6;
+            if (a.level >= t.mipmapLevelCount || a.slice >= sl) { out_of_range = YES; break; }
+            uint64_t b = texture_bytes(t);
+            if (rtw > t.width || rth > t.height || rt_layers > 1) { /* tile render target or layered pass: count the larger one */
+                uint64_t bpp = pixel_bytes(t.pixelFormat);
+                if (!bpp) bpp = 4;
+                uint64_t s = t.sampleCount > 1 ? t.sampleCount : 1;
+                uint64_t l = MAX(sl, rt_layers);
+                b = MAX(rtw, (uint64_t)t.width) * MAX(rth, (uint64_t)t.height) * bpp * s * l;
+            }
+            need += b;
+        }
+    }
+    if (out_of_range) {
+        skipped_large++;
+        [self complain:[NSString stringWithFormat:@"pass skipped: attachment size %llux%llu, level %u or slice %u is out of range",
+                        (unsigned long)d.colorAttachments[0].texture.width, (unsigned long)d.colorAttachments[0].texture.height,
+                        (unsigned)d.colorAttachments[0].level, (unsigned)d.colorAttachments[0].slice]];
+        return nil;
+    }
+    if (need > (512ull << 20)) {
+        skipped_large++;
+        [self complain:[NSString stringWithFormat:@"pass skipped: its attachments need %llu MB, over the 512 MB limit", need >> 20]];
+        return nil;
+    }
+    uint64_t avail = host_memory_available();
+    if (avail && (avail < (256ull << 20) || need + (96ull << 20) > avail)) {
+        skipped_lowmem++;
+        [self complain:[NSString stringWithFormat:@"pass skipped: %llu MB asked, only %llu MB available before jetsam", need >> 20, avail >> 20]];
+        return nil;
+    }
     if (tracing) {
         id<MTLTexture> c0 = d.colorAttachments[0].texture;
         MTLClearColor cc = d.colorAttachments[0].clearColor;
@@ -2202,6 +2287,7 @@ typedef struct {
         static double t0;
         if (!t0) t0 = now_seconds();
         fprintf(stderr, "hengevm: pvg-metal: %llu execs, %llu draws, %llu failed, %llu synced, %llu remaps, %.0f s; encoding %.2f s, waiting for the GPU %.2f s\n", (unsigned long long)execs, (unsigned long long)draws, (unsigned long long)failed, (unsigned long long)synced, (unsigned long long)remaps, now_seconds() - t0, encode_time, gpu_wait_time);
+        fprintf(stderr, "hengevm: pvg-metal: %llu passes, %llu skipped (large %llu, low memory %llu)\n", (unsigned long long)passes, (unsigned long long)(skipped_large + skipped_lowmem), (unsigned long long)skipped_large, (unsigned long long)skipped_lowmem);
         encode_time = gpu_wait_time = 0;
     }
     return YES;
@@ -2512,6 +2598,14 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
         pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass];
+        if (!e) { /* no encoder: skip this frame, show the screen again on the next try */
+            [self complain:@"screen: no render encoder; frame skipped"];
+            os_unfair_lock_lock(&screen_lock);
+            screen_dirty = YES;
+            presenter_running = NO;
+            os_unfair_lock_unlock(&screen_lock);
+            return;
+        }
         [e setRenderPipelineState:half ? linear_pipe : screen_pipe];
         float rect[4] = {-1, -1, 2, 2};
         [e setVertexBytes:rect length:sizeof rect atIndex:0];

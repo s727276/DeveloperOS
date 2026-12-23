@@ -15,8 +15,17 @@ enum GuestMemory {
         // The address space held for Mac apps since JIT came on would otherwise leave only ~2.5 GB in one piece.
         henge_ios_release_high_hold()
         let reach = henge_largest_mapping_mb()
-        let ram = min(UInt64(mac.ramMB), room, reach > 512 ? reach - 512 : 0) / 512 * 512
-        HengeLog.log("session", "guest RAM \(ram) MB (asked \(mac.ramMB), disk room \(room), largest mapping \(reach))")
+        // MacBox: leave 1.5 GB for iOS and the GPU driver. With 6 GB for the Mac, the Metal driver ran out of
+        // memory at boot and aborted in IOGPUCommandBufferStorageAllocResourceAtIndex. Never shrink the Mac
+        // below 3 GB for this reason alone, and keep the old size when the device has room (0 = no answer).
+        let availMB = UInt64(henge_ios_available_memory()) >> 20
+        var cap = UInt64.max
+        if availMB > 0 {
+            let safe = availMB > 1536 ? (availMB - 1536) / 512 * 512 : 0
+            cap = max(safe, min(UInt64(mac.ramMB), 3072, availMB / 512 * 512))
+        }
+        let ram = min(UInt64(mac.ramMB), room, reach > 512 ? reach - 512 : 0, cap) / 512 * 512
+        HengeLog.log("session", "guest RAM \(ram) MB (asked \(mac.ramMB), disk room \(room), largest mapping \(reach), available \(availMB) MB, cap \(cap))")
         return ram
     }
 }
