@@ -1,0 +1,33 @@
+name: temp-ent
+on:
+  push:
+    paths:
+      - .github/workflows/tmp-ent.yml
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decode and apply
+        run: |
+          set -euo pipefail
+          sha256sum .github/tmp-ent/part*
+          for f in .github/tmp-ent/part*; do sed 's/^B64://' "$f"; done | tr -d '\n' | base64 -d > /tmp/ent_patch.xz
+          echo "ea34c07c4e835fe5cbbebf98fb57dec7b67b312be24ae7b407511d07933a986e  /tmp/ent_patch.xz" | sha256sum -c -
+          xz -dc /tmp/ent_patch.xz > /tmp/ent.patch
+          git apply --whitespace=nowarn /tmp/ent.patch
+      - name: Commit
+        run: |
+          set -euo pipefail
+          git config user.name "s727276"
+          git config user.email "124325048+s727276@users.noreply.github.com"
+          git add MacBox/ios/MacBox/DeveloperServices.swift MacBox/ios/MacBox/OnboardingView.swift MacBox/ios/MacBox/SelfReinstall.swift MacBox/ios/MacBox/Vibe/VibeSettingsView.swift
+          git commit -m "MacBox: match SideInstaller capability PATCH, fetch and check a fresh profile, ask for the pairing file"
+          git rm -q -r .github/tmp-ent
+          git rm -q .github/workflows/tmp-ent.yml
+          git commit -m "Temp workflow: remove the entitlements patch workflow [skip ci]"
+          git push
