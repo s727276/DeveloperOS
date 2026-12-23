@@ -45,6 +45,11 @@ cp -R "$APP" "$STAGE/Payload/"
 ENT="$STAGE/entitlements.plist"
 # HENGE_ENTITLEMENTS picks another file, as for xcodebuild (MacBox/Henge.personal.entitlements for a free team).
 cp "$IOS/${HENGE_ENTITLEMENTS:-MacBox/Henge.personal.entitlements}" "$ENT"
+# SideSign (SideStore, AltStore, Red Store) swaps the prefix before the first dot of each
+# keychain-access-groups entry for the signer's team ID. Xcode expands $(AppIdentifierPrefix)
+# itself, but the ad-hoc signing here does not, so use a placeholder that SideSign turns into
+# the real team-prefixed group when the sideloader signs the IPA.
+perl -pi -e 's/\$\(AppIdentifierPrefix\)/MBOXTEAM./g' "$ENT"
 BANNED_KEYS=("com.apple.private.cs.debugger" "dynamic-codesigning" "com.apple.private.skip-library-validation")
 if [ "$TROLLSTORE" = true ]; then for k in "${BANNED_KEYS[@]}"; do plutil -remove "$k" "$ENT" 2>/dev/null || true; done; fi
 SAPP="$STAGE/Payload/MacBox.app"
