@@ -1,0 +1,44 @@
+ror.message("MacBox could not make the request address.")
++        }
++        return url
++    }
++
+     private static func gsaHeaders(_ anisette: AnisetteHeaders, extra: [String: String] = [:]) -> [String: String] {
+-        var h = anisette.httpHeaders
++        var h = anisette.httpHeaders.filter { !$0.value.isEmpty }
+         h["Content-Type"] = "text/x-xml-plist"
+         h["Accept"] = "*/*"
+         h["X-MMe-Client-Info"] = clientInfo(anisette)
+@@ -475,9 +509,23 @@
+ 
+     /// First step: Apple ID and password. Returns a session, or a pending two-factor request with the code prompt.
+     static func signIn(appleID: String, password: String) async throws -> SignInResult {
+-        let anisette = try LocalAnisette.fetch()
++        guard !appleID.isEmpty, !password.isEmpty else {
++            throw DeveloperServicesError.message("Type your Apple ID and password first.")
++        }
++        log("sign in: start")
++        let anisette: AnisetteHeaders
++        do {
++            anisette = try LocalAnisette.fetch()
++        } catch {
++            /* AuthKit may not give anisette here. Keep going, so Apple can answer with a clear error. */
++            log("sign in: anisette not available: \(error.localizedDescription)")
++            anisette = .unavailable
++        }
++        log("sign in: SRP start")
+         let start = try AppleSRP.start()
+-        var req = URLRequest(url: URL(string: gsaBase + "/grandslam/GsService2")!)
++        log("sign in: GsService2 init request")
++        var req = URLRequest(url: try makeURL(gsaBase + "/grandslam/GsService2"))
++        req.timeoutInterval = 30
+         req.httpMethod = "POST"
+         req.httpBody = try plistData(gsaInit(appleID: appleID, A: start.A, challenge: start.challenge, anisette: anisette))
+         for (k, v) in gsaHeaders(anisette) { req.setValue(v, forHTTPHeaderField: k) }
+@@ -495,13 +543,19 @@
+         let B = dataField(body["B"])
+         let iterations = (body["i"] as? Int) ?? Int((body["i"] as? String) ?? "") ?? 0
+         let scheme = (body["protocol"] as? String) ?? (body["ps"] as? String) ?? "s2k_fo"
+-        guard let salt, let B, iterations > 0 else {
++        guard let salt, let B, !salt.isEmpty, !B.isEmpty, iterations > 0 else {
+             throw 
