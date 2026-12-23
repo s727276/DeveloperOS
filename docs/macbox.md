@@ -75,6 +75,23 @@ No IPA is made.
 8. Tap Start Mac.
 9. Open Settings to save your Mac account and other choices.
 
+## Set up the Mac yourself
+
+MacBox does not set up the Mac for you.
+Start Mac starts the Mac at Setup Assistant or the login window.
+You set up the Mac yourself with the Mac keys, trackpad or web remote.
+MacBox never reads, describes or clicks Setup Assistant on its own.
+It does not type your Mac password at login and does not open Terminal at Start.
+The Mac tab and the web remote show the live Mac picture and the Mac keys.
+
+If you want to skip Setup Assistant, open Settings, Mac account, and tap "Set up the Mac account and skip Setup Assistant".
+It runs only when you tap it.
+
+When the Mac is at the desktop, tap "Set up Mac helper" on the Mac tab or in Settings, Mac.
+It opens Terminal in the Mac and types the helper setup command.
+It runs only when you tap it.
+The Mac helper gives VoiceOver the Mac controls through the Mac accessibility tree, and gives the web remote and the Mac screen text the Mac elements.
+
 ## First steps in MacBox
 
 The Mac tab is first.
@@ -139,6 +156,8 @@ No chat screen.
 No agent.
 No model download.
 No AI settings.
+No automatic setup driver.
+No Setup Assistant screen description.
 
 ## Credits
 

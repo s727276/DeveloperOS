@@ -80,15 +80,6 @@ enum VibeSettings {
         set { UserDefaults.standard.set(newValue, forKey: returnLineBreakKey) }
     }
 
-    // Setup Assistant belongs to Andrew (1.3.0). The automatic setup driver is off by default.
-    static let setupAutoKey = "vibe.setup.auto"
-
-    /// Automatic setup driver on Setup Assistant. Off by default: the app never touches Setup Assistant.
-    static var setupAuto: Bool {
-        get { UserDefaults.standard.bool(forKey: setupAutoKey) }
-        set { UserDefaults.standard.set(newValue, forKey: setupAutoKey) }
-    }
-
     // Keep awake and the web remote (1.2.0).
     static let keepAwakeKey = "vibe.keepAwake"
     static let webRemoteOnKey = "vibe.web.remoteOn"
@@ -118,7 +109,7 @@ enum VibeSettings {
     static var applePassword: String { VibeKeychain.read(account: applePasswordAccount) }
     static var hasAppleID: Bool { !appleID.isEmpty }
     static var hasApplePassword: Bool { !applePassword.isEmpty }
-    /// Mac account details for Setup Assistant. Kept in the keychain and never shown or logged.
+    /// Mac account details for the single-user account setup. Kept in the keychain and never shown or logged.
     /// Saving the password also updates the Mac password used to unlock the Mac.
     static var setupFullName: String { VibeKeychain.read(account: setupFullNameAccount) }
     static var setupAccountName: String { VibeKeychain.read(account: setupAccountNameAccount) }

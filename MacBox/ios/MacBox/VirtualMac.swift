@@ -146,15 +146,6 @@ struct VirtualMac: Identifiable, Codable, Hashable {
     /// With reportHostIdentity: also report the device's model identifier (hw.model).
     /// Experimental — it may bring the device's icon, and may confuse macOS.
     var reportHostModelID: Bool?
-    /// 2.6.0: this disk was installed while a Mac account was saved, and its first start
-    /// still has to create that account and write .AppleSetupDone (VibeProvision.swift).
-    /// Set only by Installer for a fresh install; cleared once the setup ran or failed.
-    var vibeSetupPending: Bool?
-    /// 2.6.2: the single-user account setup (VibeProvision.swift) was tried for this Mac, or
-    /// its disk was found already set up. nil or false: the next Start with a complete saved
-    /// Mac account runs the setup once. true: Start boots macOS normally; the Settings button
-    /// Set up the Mac account and skip Setup Assistant can still run the setup on request.
-    var vibeSetupChecked: Bool?
 
     var hardwareProductName: String?
     var hardwareModelID: String?

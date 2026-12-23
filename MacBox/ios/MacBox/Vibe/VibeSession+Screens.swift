@@ -5,56 +5,33 @@ import UIKit
 extension VibeSession {
     // MARK: Reading the Mac screen
 
-    /// Reads the Mac screen once. After login with the helper running it uses the Mac
-    /// accessibility tree through the Mac helper. Before login it uses the Vision text reader.
-    /// This only reads. It never clicks or types.
+    /// Reads the Mac screen once from the Mac accessibility tree through the Mac helper.
+    /// This only reads. It never clicks or types, and it never runs on its own.
     func readLiveScreen() async -> MacScreenReading? {
-        let width = setupDisplayWidth, height = setupDisplayHeight
-        guard vmState == 1, width > 0, height > 0 else {
+        guard vmState == 1, setupDisplayWidth > 0, setupDisplayHeight > 0 else {
             lastReadDetail = "The Mac is not running."
             return nil
         }
-        var note = ""
-        if agentReady {
-            if let ax = await requestAXTree() {
-                guard vmState == 1 else { lastReadDetail = "The Mac stopped."; return nil }
-                if let view = ax.view, !view.options.isEmpty {
-                    lastReadDetail = ""
-                    return view
-                }
-                if let axView = ax.view, axView.options.isEmpty {
-                    // The accessibility tree had no controls: try the Vision reader before giving up.
-                    let screen = await Task.detached(priority: .utility) {
-                        VibeSetup.readScreen(displayWidth: width, displayHeight: height)
-                    }.value
-                    if let screen {
-                        lastReadDetail = ""
-                        return VibeScreen.fromVision(screen)
-                    }
-                    lastReadDetail = ""
-                    return axView
-                }
-                if ax.error == "not_trusted" {
-                    note = "Accessibility is off in the Mac, and the text reader found nothing."
-                } else if ax.error == "no_window" {
-                    note = "No Mac window has focus, and the text reader found nothing."
-                } else {
-                    note = "The Mac accessibility tree could not be read, and the text reader found nothing."
-                }
-            } else if busy {
-                note = "The Mac is busy with another task, and the text reader found nothing."
-            } else {
-                note = "The Mac helper did not answer, and the text reader found nothing."
+        if let ax = await requestAXTree() {
+            guard vmState == 1 else { lastReadDetail = "The Mac stopped."; return nil }
+            if let view = ax.view {
+                lastReadDetail = ""
+                return view
             }
+            if ax.error == "not_trusted" {
+                lastReadDetail = "Accessibility is off in the Mac. Open System Settings, Privacy and Security, Accessibility, and allow henge-agent."
+            } else if ax.error == "no_window" {
+                lastReadDetail = "No Mac window has focus."
+            } else {
+                lastReadDetail = "The Mac accessibility tree could not be read."
+            }
+            return nil
         }
-        let screen = await Task.detached(priority: .utility) {
-            VibeSetup.readScreen(displayWidth: width, displayHeight: height)
-        }.value
-        if let screen {
-            lastReadDetail = ""
-            return VibeScreen.fromVision(screen)
+        if busy {
+            lastReadDetail = "The Mac is busy with another task."
+        } else {
+            lastReadDetail = "The Mac helper did not answer. Set up the Mac helper first."
         }
-        lastReadDetail = note.isEmpty ? "I found no readable text on the screen." : note
         return nil
     }
 
@@ -89,22 +66,13 @@ extension VibeSession {
     }
 
     /// Clicks one Mac element at its own place, for VoiceOver exploring the Mac screen on the
-    /// Mac tab. Pauses automatic setup clicks for 30 seconds, as a tap on the web remote does.
+    /// Mac tab. It runs only when Andrew selects an element.
     func activateScreenItem(_ item: MacScreenItem) async {
         guard vmState == 1 else {
             note("The Mac is not running.")
             return
         }
-        setupAutoPausedUntil = Date().addingTimeInterval(30)
-        await VibeSetup.click(point: item.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
-    }
-
-    /// Reads the Mac accessibility tree for the Settings Mac account fill button. It is read only:
-    /// the `ax` job runs under its own id. Returns nil when the Mac is not running or the helper is
-    /// not ready; the fill then reads the screen with the Setup Assistant screen reader instead.
-    func readSetupAssistantFocus() async -> VibeScreen.AXAnswer? {
-        guard vmState == 1 else { return nil }
-        return await requestAXTree()
+        await MacPointer.click(point: item.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
     }
 
     // MARK: Web remote on the local network (1.2.0)
@@ -140,18 +108,14 @@ extension VibeSession {
     }
 
     private func webRemoteReading() async -> MacScreenReading? {
-        let width = setupDisplayWidth, height = setupDisplayHeight
-        guard vmState == 1, width > 0, height > 0 else { return nil }
+        guard vmState == 1, setupDisplayWidth > 0, setupDisplayHeight > 0 else { return nil }
         let now = Date()
         if let webView, now.timeIntervalSince(webViewAt) < 1.5 { return webView }
         let view: MacScreenReading?
         if agentReady, !busy, axJobId == nil {
             view = await readLiveScreen()
         } else {
-            let screen = await Task.detached(priority: .utility) {
-                VibeSetup.readScreen(displayWidth: width, displayHeight: height)
-            }.value
-            view = screen.map { VibeScreen.fromVision($0) }
+            view = nil
         }
         if let view {
             webView = view
@@ -166,20 +130,20 @@ extension VibeSession {
         let armed = VibeMacKey.ordered(state.armed).map(VibeMacKey.modifierName)
         let voKey = state.voiceOverKeyDown
         guard vmState == 1, setupDisplayWidth > 0, setupDisplayHeight > 0 else {
-            return WebRemoteState(running: false, line: "The Mac is not running.", items: [], voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey)
+            return WebRemoteState(running: false, line: "The Mac is not running.", items: [], armed: armed, voiceOverKeyOn: voKey)
         }
         let width = CGFloat(max(1, setupDisplayWidth)), height = CGFloat(max(1, setupDisplayHeight))
         guard let view = await webRemoteReading() else {
             return WebRemoteState(running: true,
                                   line: "I cannot read text on the Mac screen right now. Tap the picture to click.",
-                                  items: [], voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey)
+                                  items: [], armed: armed, voiceOverKeyOn: voKey)
         }
         let items = webRemoteList(view).enumerated().map { index, item in
             WebRemoteItem(id: index, label: item.label, spoken: item.spokenLabel,
                           kind: item.actionable ? "option" : "text",
                           x: Double(item.point.x / width), y: Double(item.point.y / height))
         }
-        return WebRemoteState(running: true, line: view.shortLine, items: items, voiceOverOn: macVoiceOverOn, armed: armed, voiceOverKeyOn: voKey)
+        return WebRemoteState(running: true, line: view.shortLine, items: items, armed: armed, voiceOverKeyOn: voKey)
     }
 
     /// A tap on a text or option button: click that item at its own place in the Mac.
@@ -195,8 +159,7 @@ extension VibeSession {
         let list = webRemoteList(view)
         guard index >= 0, index < list.count else { return ["ok": false, "error": "That item is not on the Mac screen now. Refresh the screen text and try again."] }
         let item = list[index]
-        setupAutoPausedUntil = Date().addingTimeInterval(30)
-        await VibeSetup.click(point: item.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
+        await MacPointer.click(point: item.point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight)
         return ["ok": true]
     }
 
@@ -206,9 +169,8 @@ extension VibeSession {
         guard vmState == 1 else { return ["ok": false, "error": "The Mac is not running."] }
         guard setupDisplayWidth > 0, setupDisplayHeight > 0 else { return ["ok": false, "error": "The Mac screen is not ready."] }
         let nx = max(0, min(1, x)), ny = max(0, min(1, y))
-        setupAutoPausedUntil = Date().addingTimeInterval(30)
         let point = CGPoint(x: nx * CGFloat(setupDisplayWidth), y: ny * CGFloat(setupDisplayHeight))
-        await VibeSetup.click(point: point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight, button: right ? 1 : 0)
+        await MacPointer.click(point: point, displayWidth: setupDisplayWidth, displayHeight: setupDisplayHeight, button: right ? 1 : 0)
         return ["ok": true]
     }
 
@@ -218,7 +180,6 @@ extension VibeSession {
     /// Mac moves the pointer, scrolls with two fingers, and takes Mac VoiceOver gestures.
     func webRemoteTouch(events: [(id: Int32, phase: Int32, x: Int32, y: Int32)], ts: UInt32, frame: Bool) -> [String: Any] {
         guard vmState == 1 else { return ["ok": false, "error": "The Mac is not running."] }
-        setupAutoPausedUntil = Date().addingTimeInterval(30)
         for e in events {
             let x = max(0, min(8134, e.x)), y = max(0, min(5206, e.y))
             henge_vm_touch(e.id, e.phase, x, y, ts)
@@ -231,7 +192,6 @@ extension VibeSession {
     /// and scroll steps (the buttons that work with iPad VoiceOver).
     func webRemotePointer(action: String, dx: Double, dy: Double, button: Int) -> [String: Any] {
         guard vmState == 1 else { return ["ok": false, "error": "The Mac is not running."] }
-        setupAutoPausedUntil = Date().addingTimeInterval(30)
         let b: Int32 = button == 1 ? 1 : 0
         switch action {
         case "move":
@@ -349,7 +309,6 @@ extension VibeSession {
             }
         }
         guard let code else { return ["ok": false, "error": "That key is not on this page."] }
-        setupAutoPausedUntil = Date().addingTimeInterval(30)
         let state = MacKeyboardState.shared
         let armedBefore = VibeMacKey.ordered(state.armed)
         if code == Keys.returnKey {
@@ -371,7 +330,6 @@ extension VibeSession {
         let clean = String(text.prefix(400))
         guard !clean.isEmpty else { return ["ok": false, "error": "Type some text in the text box first."] }
         let withReturn = pressReturn ?? VibeSettings.returnSendsLineBreak
-        setupAutoPausedUntil = Date().addingTimeInterval(30)
         let state = MacKeyboardState.shared
         let armed = VibeMacKey.ordered(state.armed)
         Task { @MainActor in

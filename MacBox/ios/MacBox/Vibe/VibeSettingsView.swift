@@ -20,8 +20,6 @@ struct VibeSettingsView: View {
     @State private var webPIN = VibeSettings.webPIN
     @State private var keepNote: String?
     @State private var webNote: String?
-    @State private var setupAutoOn = VibeSettings.setupAuto
-    @State private var setupNote: String?
     @State private var returnLineBreakOn = VibeSettings.returnSendsLineBreak
     @State private var returnKeyNote: String?
     @State private var trackpadColorName = VibeSettings.trackpadColorName
@@ -50,7 +48,6 @@ struct VibeSettingsView: View {
                 macSection
                 appleIDSection
                 setupAccountSection
-                setupSection
                 lidLockSection
                 macKeyboardSection
                 trackpadSection
@@ -110,9 +107,9 @@ struct VibeSettingsView: View {
                             .buttonStyle(VibeButtonStyle(compact: true))
                             .accessibilityHint("Starts the hidden Mac.")
                     } else {
-                        Button("Wake Mac helper") { session.wakeAgent() }
+                        Button("Set up Mac helper") { session.setUpMacHelper() }
                             .buttonStyle(VibeButtonStyle(compact: true))
-                            .accessibilityHint("Tries again to install or wake the helper inside the Mac.")
+                            .accessibilityHint("Opens Terminal in the Mac and types the helper setup command. Use it once after you finish Setup Assistant or reach the desktop.")
                         Button("Stop Mac") { session.stopMac() }
                             .buttonStyle(VibeButtonStyle(compact: true))
                             .accessibilityHint("Stops the hidden Mac.")
@@ -150,7 +147,7 @@ struct VibeSettingsView: View {
                 .font(.body.weight(.semibold))
                 .foregroundStyle(Desk.accentLight)
                 .accessibilityHint("Opens the macOS installer. This needs JIT and a large download.")
-            Text("Optional password. MacBox uses it only to sign in at the Mac's login screen and when an install needs sudo. It stays in this phone's keychain.")
+            Text("Optional password. Stored in this phone's keychain. MacBox uses it for sudo installs and as the default password for the Mac account below. The app never types it into the Mac by itself.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -239,11 +236,11 @@ struct VibeSettingsView: View {
 
     // MARK: Lid lock
 
-    // MARK: Mac account for Setup Assistant
+    // MARK: Mac account
 
     private var setupAccountSection: some View {
         Section {
-            Text("The account for the Mac that MacBox installs. These details stay in this iPhone's keychain. The password is never shown in logs, replies or errors, and the automatic account setup does not use any AI.\nThe button Set up the Mac account and skip Setup Assistant stops the Mac if it is running, boots its disk once in single-user mode, creates this account, sets the password and automatic sign-in, writes the language and region, and writes the macOS setup-done flag (.AppleSetupDone), so the Mac restarts at the desktop as this user. Setup Assistant is skipped, and nothing is typed into Setup Assistant. It works on a new Mac at its first Start and on an already installed Mac sitting at Setup Assistant. Each step is shown as the Mac status and spoken in the button's result. A new Mac with a saved account also gets this setup at its first Start. Language is English and region is United States unless you change them below. Apple ID sign-in, Siri, analytics, location, FileVault and Screen Time are skipped. If the Mac disk is already set up, nothing is changed. If setup does not finish, macOS shows Setup Assistant, and Fill Mac account in Setup Assistant still fills it from this button with no AI. The fill works before the Mac helper is ready: it reads the Mac screen with the Setup Assistant screen reader and types with the Mac keyboard.")
+            Text("The account for the Mac that MacBox installs. These details stay in this iPhone's keychain. The password is never shown in logs, replies or errors, and the account setup does not use any AI.\nMacBox never sets up the Mac for you. Start Mac starts the Mac at Setup Assistant or the login window, and you set up and drive the Mac yourself with the Mac keys, trackpad or web remote. The app never reads, describes or clicks Setup Assistant.\nIf you want to skip Setup Assistant, tap Set up the Mac account and skip Setup Assistant. It stops the Mac if it is running, boots its disk once in single-user mode, creates this account, sets the password and automatic sign-in, writes the language and region, and writes the macOS setup-done flag (.AppleSetupDone), so the Mac restarts at the desktop as this user. It runs only when you tap the button; Start Mac never runs it. Language is English and region is United States unless you change them below. Apple ID sign-in, Siri, analytics, location, FileVault and Screen Time are skipped. If the Mac disk is already set up, nothing is changed.")
                 .font(.footnote)
                 .foregroundStyle(Desk.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -295,7 +292,7 @@ struct VibeSettingsView: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
                 .accessibilityLabel("Save Mac account")
-                .accessibilityHint("Saves your full name, account name and password in the keychain. The password is also used as the Mac password and for automatic sign-in at the desktop.")
+                .accessibilityHint("Saves your full name, account name and password in the keychain. The password is also used as the Mac password.")
             if setupFullNameSaved || setupAccountNameSaved || setupPasswordSaved {
                 Button("Remove saved Mac account", role: .destructive) { removeSetupAccount() }
                     .font(.body.weight(.semibold))
@@ -306,12 +303,7 @@ struct VibeSettingsView: View {
                 .buttonStyle(VibeButtonStyle(compact: true))
                 .listRowBackground(Color.clear)
                 .accessibilityLabel("Set up the Mac account and skip Setup Assistant")
-                .accessibilityHint("Stops the Mac if it is running, creates your saved Mac account, writes the setup-done flag, and restarts the Mac at the desktop. It works on an installed Mac sitting at Setup Assistant. Nothing is typed into Setup Assistant, and the password stays in the keychain and inside macOS.")
-            Button("Fill Mac account in Setup Assistant") { fillSetupAccount() }
-                .buttonStyle(VibeButtonStyle(compact: true))
-                .listRowBackground(Color.clear)
-                .accessibilityLabel("Fill Mac account in Setup Assistant")
-                .accessibilityHint("Types your saved full name, account name and password into the Setup Assistant account screen on the Mac. It works before the Mac helper is ready: when the helper is off, the app reads the Mac screen with the Setup Assistant screen reader and types with the Mac keyboard only when the account screen shows the next field. No AI is used.")
+                .accessibilityHint("Runs only when you tap this button. Stops the Mac if it is running, creates your saved Mac account, writes the setup-done flag, and restarts the Mac at the desktop. Nothing is typed into Setup Assistant, and the password stays in the keychain and inside macOS.")
             if let setupAccountNote {
                 Text(setupAccountNote)
                     .font(.footnote)
@@ -342,7 +334,6 @@ struct VibeSettingsView: View {
     }
 
     private func saveSetupAccount() {
-        VibeAccountFill.reset()
         let name = setupFullNameField.trimmingCharacters(in: .whitespacesAndNewlines)
         let account = setupAccountNameField.trimmingCharacters(in: .whitespacesAndNewlines)
         let password = setupPasswordField
@@ -365,7 +356,6 @@ struct VibeSettingsView: View {
     }
 
     private func removeSetupAccount() {
-        VibeAccountFill.reset()
         VibeSettings.removeSetupAccount()
         setupFullNameField = ""
         setupAccountNameField = ""
@@ -374,18 +364,9 @@ struct VibeSettingsView: View {
         UIAccessibility.post(notification: .announcement, argument: setupAccountNote)
     }
 
-    /// Fills the Setup Assistant account screen from the keychain with no agent turn and no chat
-    /// message. The returned line is short, never holds the password and is spoken by VoiceOver.
-    private func fillSetupAccount() {
-        Task { @MainActor in
-            let line = await VibeAccountFill.run(session: session)
-            setupAccountNote = line
-            UIAccessibility.post(notification: .announcement, argument: line)
-        }
-    }
-
-    /// Runs the single-user account setup from Settings and restarts the Mac normally (2.6.2).
-    /// The returned line is short, never holds the password and is spoken by VoiceOver.
+    /// Runs the single-user account setup from Settings and restarts the Mac normally. It runs
+    /// only when the user taps the button. The returned line is short, never holds the password
+    /// and is spoken by VoiceOver.
     private func setUpMacAccountNow() {
         Task { @MainActor in
             let line = await session.setUpMacAccountAndRestart()
@@ -408,31 +389,6 @@ struct VibeSettingsView: View {
                 .fixedSize(horizontal: false, vertical: true)
         } header: {
             Text("Lid lock").font(.headline).foregroundStyle(Desk.text)
-        }
-        .listRowBackground(Desk.card)
-    }
-
-    // MARK: Setup Assistant
-
-    private var setupSection: some View {
-        Section {
-            Toggle("Automatic setup driver", isOn: Binding(get: { setupAutoOn }, set: { setSetupAuto($0) }))
-                .font(.body.weight(.semibold))
-                .accessibilityLabel("Automatic setup driver")
-                .accessibilityHint("Off by default. When off, the app never touches Setup Assistant. You set up the Mac yourself with the Mac keys, trackpad or web remote.")
-            Text("Off by default. Setup Assistant belongs to you: the app never clicks or types there on its own. The Mac tab shows the live Mac screen, and the web remote shows its text and options. When this switch is on, the app clicks safe setup steps for you. The helper may still set English language, region and keyboard after you finish Setup Assistant.")
-                .font(.footnote)
-                .foregroundStyle(Desk.dim)
-                .fixedSize(horizontal: false, vertical: true)
-            if let setupNote {
-                Text(setupNote)
-                    .font(.footnote)
-                    .foregroundStyle(Desk.good)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel(setupNote)
-            }
-        } header: {
-            Text("Setup Assistant").font(.headline).foregroundStyle(Desk.text)
         }
         .listRowBackground(Desk.card)
     }
@@ -704,8 +660,6 @@ struct VibeSettingsView: View {
         webPIN = VibeSettings.webPIN
         keepNote = nil
         webNote = nil
-        setupAutoOn = VibeSettings.setupAuto
-        setupNote = nil
         setupLanguage = VibeSettings.setupLanguage
         setupRegion = VibeSettings.setupRegion
         setupAccountNote = nil
@@ -733,16 +687,6 @@ struct VibeSettingsView: View {
         trackpadColorName = VibeTrackpadColor.named(name).title
         VibeSettings.trackpadColorName = trackpadColorName
         let line = "Trackpad color set to \(trackpadColorName). The Mac screen on the Mac tab now shows this color."
-        UIAccessibility.post(notification: .announcement, argument: line)
-    }
-
-    private func setSetupAuto(_ on: Bool) {
-        setupAutoOn = on
-        VibeSettings.setupAuto = on
-        let line = on
-            ? "Automatic setup driver on. The app will click safe setup steps for you."
-            : "Automatic setup driver off. The app will not touch Setup Assistant. You set up the Mac yourself with the Mac keys, trackpad or web remote."
-        setupNote = line
         UIAccessibility.post(notification: .announcement, argument: line)
     }
 

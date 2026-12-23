@@ -139,18 +139,12 @@ final class Installer: NSObject, ObservableObject {
                 phase = .preparing
                 var mac = try prepare(name: name, ramMB: ramMB, rom: rom)
                 mac.osName = release.name
-                // A fresh Mac installed while a Mac account is saved: its first start creates
-                // that account and writes .AppleSetupDone before macOS opens (VibeProvision.swift).
-                mac.vibeSetupPending = VibeSettings.hasSetupAccount ? true : false
                 made = mac
                 phase = .installing
                 try await install(mac, ipsw: ipsw, cpus: cpus)
                 if !keepImage { try? FileManager.default.removeItem(at: ipsw) }
                 HengeLog.log("install", "\(name): installed \(release.name)")
-                let accountNote = mac.vibeSetupPending == true
-                    ? " At the first Start, MacBox will create your saved Mac account before macOS opens."
-                    : ""
-                phase = .done("\(release.name) is installed on \(name). Quit Henge (swipe it away) and open it again, then tap Start.\(accountNote)")
+                phase = .done("\(release.name) is installed on \(name). Quit Henge (swipe it away) and open it again, then tap Start.")
             } catch {
                 HengeLog.log("install", "failed: \(error.localizedDescription)")
                 // A half-installed Mac is no use, and its disk can be many gigabytes. The download stays.

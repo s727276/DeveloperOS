@@ -33,7 +33,7 @@ MacBox is a second app in this repository. It is a copy of the Developer OS emul
 - No prompt handling and no agent tools.
 - No AI settings.
 
-The helper that runs inside the Mac (`tools/vibe-agent.m`) is kept. It does screen reads, Apple ID sign-in, Fill Mac account and the VoiceOver switch. It has no model in it.
+The helper that runs inside the Mac (`tools/vibe-agent.m`) is kept. It reads the Mac accessibility tree for VoiceOver on the Mac screen and the web remote text, with no model in it. MacBox never reads, describes or clicks Setup Assistant on its own. Start Mac does not type your Mac password or open Terminal. The manual **Set up Mac helper** button on the Mac tab and in Settings, Mac opens Terminal and types the helper setup command only when you tap it.
 
 ## Build on your Mac
 

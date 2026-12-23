@@ -21,7 +21,6 @@ struct WebRemoteState {
     let running: Bool
     let line: String
     let items: [WebRemoteItem]
-    let voiceOverOn: Bool
     let armed: [String]
     let voiceOverKeyOn: Bool
 }
@@ -375,7 +374,6 @@ final class VibeWebRemote: ObservableObject {
                 let object: [String: Any] = [
                     "running": state.running,
                     "line": state.line,
-                    "voiceOverOn": state.voiceOverOn,
                     "returnLineBreak": VibeSettings.returnSendsLineBreak,
                     "armed": state.armed,
                     "voiceOverKey": state.voiceOverKeyOn,
@@ -1128,7 +1126,7 @@ final class VibeWebRemote: ObservableObject {
         .then(function(r){reached();if(r.status===401){location.href='/';return null;}return r.json();})
         .then(function(s){
           if(!s){return;}
-          say(s.line+(s.voiceOverOn?' Mac VoiceOver is on.':''));
+          say(s.line);
           if(typeof s.voiceOverKey==='boolean'&&s.voiceOverKey!==voShown){showVo(s.voiceOverKey,null);}
           if(typeof s.returnLineBreak==='boolean'&&s.returnLineBreak!==typeLineShown){typeLineShown=s.returnLineBreak;showTypeLine(s.returnLineBreak);}
           if(s.armed&&s.armed.join('|')!==armedNow.join('|')){armedNow=s.armed;paintMods();}

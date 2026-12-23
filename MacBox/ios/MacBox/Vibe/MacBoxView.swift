@@ -263,7 +263,7 @@ struct MacBoxView: View {
                 if session.vmState == 0 || session.vmState == 2 {
                     overlayButton("Start Mac", hint: "Starts the hidden Mac.") { session.startMac() }
                 } else {
-                    overlayButton("Wake Mac helper", hint: "Tries again to install or wake the helper inside the Mac.") { session.wakeAgent() }
+                    overlayButton("Set up Mac helper", hint: "Opens Terminal in the Mac and types the helper setup command. Use it once after you finish Setup Assistant or reach the desktop.") { session.setUpMacHelper() }
                     overlayButton("Stop Mac", hint: "Stops the hidden Mac.") { session.stopMac() }
                 }
             }

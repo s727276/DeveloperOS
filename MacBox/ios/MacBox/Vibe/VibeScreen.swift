@@ -1,9 +1,8 @@
 import Foundation
 import CoreGraphics
 
-/// One thing on the Mac screen, for the web remote text buttons and the screen reader.
-/// Built either from the Vision text reader (before login, Setup Assistant) or from the Mac
-/// accessibility tree through the Mac helper (after login).
+/// One thing on the Mac screen, for the web remote text buttons and the VoiceOver explore layer
+/// on the Mac screen. Built only from the Mac accessibility tree through the Mac helper.
 struct MacScreenItem: Identifiable, Equatable {
     let id: String
     let label: String
@@ -18,7 +17,7 @@ struct MacScreenItem: Identifiable, Equatable {
     let isPrimary: Bool
     var focused: Bool = false
     /// Size of the item on the Mac screen, in guest display pixels. Used for the VoiceOver
-    /// touch area over the live Mac screen. The default is a small target for text read by Vision.
+    /// touch area over the live Mac screen.
     var size: CGSize = CGSize(width: 40, height: 40)
 
     var spokenLabel: String {
@@ -35,18 +34,15 @@ struct MacScreenItem: Identifiable, Equatable {
     var key: String { MacScreenReading.clean(label) }
 }
 
-/// What the Mac shows right now, as short text for VoiceOver and the web remote.
+/// What the Mac shows right now, read from the Mac accessibility tree through the Mac helper.
+/// It is used for the web remote text buttons and for VoiceOver exploring the Mac screen.
 struct MacScreenReading: Equatable {
-    enum Source: Equatable { case vision, ax }
-
-    let source: Source
-    let kind: VibeSetup.Kind
     let appName: String
     /// Every readable element in reading order, top to bottom and left to right.
     let lines: [MacScreenItem]
     /// Items Andrew can pick, in numbered order. Back is in this list, but not numbered.
     let options: [MacScreenItem]
-    /// What has keyboard focus right now (from the Mac accessibility tree, after login).
+    /// What has keyboard focus right now (from the Mac accessibility tree).
     var focusedRole: String = ""
     var focusedLabel: String = ""
 
@@ -54,30 +50,9 @@ struct MacScreenReading: Equatable {
     var back: MacScreenItem? { options.first { $0.isBack } }
     var primary: MacScreenItem? { options.first { $0.isPrimary } }
 
-    /// Where the Mac is, as a short phrase: "country screen", "Safari screen", "desktop".
+    /// Where the Mac is, as a short phrase: "Safari screen", or "Mac screen" with no app name.
     var place: String {
-        if source == .ax {
-            return appName.isEmpty ? "Mac screen" : "\(appName) screen"
-        }
-        switch kind {
-        case .hello: return "welcome screen"
-        case .language: return "language screen"
-        case .country: return "country screen"
-        case .network: return "network screen"
-        case .transfer: return "transfer screen"
-        case .appleAccount: return "Apple Account screen"
-        case .terms: return "terms screen"
-        case .account: return "computer account screen"
-        case .privacy: return "privacy screen"
-        case .location: return "location services screen"
-        case .timezone: return "time zone screen"
-        case .siri: return "Siri screen"
-        case .screenTime: return "Screen Time screen"
-        case .analytics: return "analytics screen"
-        case .appearance: return "appearance screen"
-        case .ready: return "last setup screen"
-        case .unknown: return "setup screen"
-        }
+        appName.isEmpty ? "Mac screen" : "\(appName) screen"
     }
 
     var intro: String { "The Mac is on the \(place)." }
@@ -105,7 +80,7 @@ struct MacScreenReading: Equatable {
     }
 }
 
-/// Reads the Mac accessibility tree answer and builds screen views from either source.
+/// Reads the Mac accessibility tree answer and builds screen views from it.
 /// Nothing here uses a key, a model or the network.
 enum VibeScreen {
     struct AXAnswer {
@@ -117,25 +92,6 @@ enum VibeScreen {
     }
 
     // MARK: Building the view
-
-    static func fromVision(_ screen: VibeSetup.Screen) -> MacScreenReading {
-        func make(_ item: VibeSetup.Item, actionable: Bool, isBack: Bool, isPrimary: Bool) -> MacScreenItem {
-            MacScreenItem(id: "vision-\(item.id)",
-                          label: item.label,
-                          role: item.role,
-                          value: "",
-                          selected: false,
-                          checked: nil,
-                          point: item.point,
-                          actionable: actionable,
-                          isBack: isBack,
-                          isPrimary: isPrimary)
-        }
-        let lines = screen.readingOrder.map { make($0, actionable: $0.actionable, isBack: $0.isBack, isPrimary: $0.isPrimary) }
-        let fields = screen.fields.map { make($0, actionable: true, isBack: false, isPrimary: false) }
-        let options = screen.items.map { make($0, actionable: true, isBack: $0.isBack, isPrimary: $0.isPrimary) } + fields
-        return MacScreenReading(source: .vision, kind: screen.kind, appName: "", lines: lines, options: options)
-    }
 
     /// Reads the JSON the Mac helper sends for an `ax` job. Positions are screen points and are
     /// scaled to guest display pixels so a click lands on the element's own place.
@@ -193,9 +149,7 @@ enum VibeScreen {
             if actionable { options.append(element) }
         }
         // Keep the numbered list short enough to speak comfortably.
-        let view = MacScreenReading(source: .ax,
-                                 kind: .unknown,
-                                 appName: (json["app"] as? String) ?? "",
+        let view = MacScreenReading(appName: (json["app"] as? String) ?? "",
                                  lines: Array(lines.prefix(60)),
                                  options: Array(options.prefix(20)),
                                  focusedRole: (json["focusedRole"] as? String) ?? "",

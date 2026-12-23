@@ -3,8 +3,9 @@ import UIKit
 
 /// Creates the saved Mac account on an installed macOS in single-user mode (2.6.0), so the
 /// Mac boots straight to the desktop as that person and Setup Assistant never shows. It runs
-/// before the first normal start (VibeSession.runHiddenMac) and on request from Settings, Mac
-/// account, on an already installed Mac sitting at Setup Assistant (2.6.2).
+/// only when the user taps Set up the Mac account and skip Setup Assistant in Settings, Mac
+/// account. Start Mac never runs it, and the app never reads, describes or clicks Setup
+/// Assistant.
 ///
 /// Why single-user mode: the app cannot write the installed APFS volume from the phone
 /// (Henge has no APFS driver, and the Data volume is encrypted with keys the Secure
@@ -21,7 +22,7 @@ import UIKit
 ///
 /// If the disk is already set up (.AppleSetupDone, or a user with UID 501 or higher),
 /// nothing is changed. If anything fails, the Mac is stopped and the normal start runs
-/// Setup Assistant, where Fill Mac account is still available.
+/// Setup Assistant.
 @MainActor
 enum VibeProvision {
     enum Outcome: Equatable {
