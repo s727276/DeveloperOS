@@ -15,634 +15,6 @@ enum DeveloperServicesError: LocalizedError {
     }
 }
 
-// MARK: - Anisette server settings
-
-enum AnisetteSettings {
-    /// SideStore's public anisette server. Andrew can change it in Settings.
-    static let defaultServer = "https://ani.sidestore.io"
-    static let serverKey = "macbox.anisette.server"
-    static let preferOnDeviceKey = "macbox.anisette.preferOnDevice"
-    static let identityIdentifierKey = "macbox.anisette.identifier"
-    static let identityAdiBlobKey = "macbox.anisette.adiBlob"
-
-    /// The full list SideStore syncs from its default source, https://servers.sidestore.io/servers.json.
-    /// It is kept here too, so sign-in can try every server when the list source cannot be reached.
-    static let sideStoreServers: [String] = [
-        "https://ani.sidestore.io",
-        "https://ani.sidestore.app",
-        "https://ani.sidestore.zip",
-        "https://ani.846969.xyz",
-        "https://new.ani.sidestore.io",
-        "https://mac-ani.jkcoxson.com",
-        "https://ani.jkcoxson.com",
-        "https://win.ani.sidestore.io",
-        "https://ani.npeg.us",
-        "http://5.249.163.88:6969",
-        "https://anisette.wedotstud.io",
-        "https://ani.xu30.top",
-        "https://ani.owoellen.rocks",
-        "https://ani.idevicehacked.com",
-        "https://ani.neoarz.com",
-        "https://ani3server.fly.dev",
-        "https://ani.jaydenha.uk",
-        "https://anisette.crystall1ne.dev",
-        "https://omni.ethxn.xyz",
-        "https://ani.sjwon0368.dpdns.org",
-        "https://ani.uwucloud.fun",
-        "https://anisette.lillq.me",
-    ]
-
-    /// The server from Settings first, then every server in SideStore's list, with no duplicates.
-    static var signInServers: [String] {
-        let configured = normalizedURLString(server)
-        var seen = Set<String>()
-        return ([configured] + sideStoreServers).filter { seen.insert($0.lowercased()).inserted }
-    }
-
-    static var server: String {
-        get {
-            let s = UserDefaults.standard.string(forKey: serverKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return s.isEmpty ? defaultServer : s
-        }
-        set {
-            let s = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if s.isEmpty { UserDefaults.standard.removeObject(forKey: serverKey) }
-            else { UserDefaults.standard.set(s, forKey: serverKey) }
-        }
-    }
-
-    /// Off by default. On-device AuthKit anisette is not called in this build: it crashed on release.
-    static var preferOnDevice: Bool {
-        get { UserDefaults.standard.bool(forKey: preferOnDeviceKey) }
-        set { UserDefaults.standard.set(newValue, forKey: preferOnDeviceKey) }
-    }
-
-    /// SideStore PR 1842 resetIdentity: clear both parts of the provisioned anisette identity
-    /// (identifier and ADI blob) and cached answers. The next fetch then asks for a new identity.
-    static func resetIdentity() {
-        UserDefaults.standard.removeObject(forKey: identityIdentifierKey)
-        UserDefaults.standard.removeObject(forKey: identityAdiBlobKey)
-        SideConfImport.clearAnisetteIdentity()
-        URLCache.shared.removeAllCachedResponses()
-        HTTPCookieStorage.shared.removeCookies(since: .distantPast)
-    }
-
-    static func normalizedURLString(_ raw: String) -> String {
-        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.isEmpty { return defaultServer }
-        let lower = s.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return s }
-        return "https://" + s
-    }
-}
-
-// MARK: - Anisette (from an anisette server)
-
-struct AnisetteHeaders {
-    let machineID: String
-    let oneTimePassword: String
-    let routingInfo: String
-    let deviceUniqueIdentifier: String
-    let localUserID: String
-    let serialNumber: String
-    var serverClientInfo: String = ""
-    var serverUserAgent: String = ""
-    var serverClientTime: String = ""
-    var serverTimeZone: String = ""
-    var serverLocale: String = ""
-    /// Empty headers, for when AuthKit has no anisette. The sign-in still tries, so Apple can give a clear error.
-    static let unavailable = AnisetteHeaders(machineID: "", oneTimePassword: "", routingInfo: "0",
-                                             deviceUniqueIdentifier: UUID().uuidString,
-                                             localUserID: UUID().uuidString, serialNumber: "0")
-
-    var clientTime: String {
-        if !serverClientTime.isEmpty { return serverClientTime }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
-        return f.string(from: Date())
-    }
-    var locale: String {
-        if !serverLocale.isEmpty { return serverLocale }
-        return Locale.current.identifier.replacingOccurrences(of: "-", with: "_")
-    }
-    var timeZone: String {
-        if !serverTimeZone.isEmpty { return serverTimeZone }
-        return TimeZone.current.identifier
-    }
-
-    /// The Mac client info for GrandSlam. Keep the server's identity, but Apple's edge
-    /// rejects the "macOS;" OS label and the old 10.12.6 build, so fix both.
-    var clientInfo: String {
-        let raw = serverClientInfo.trimmingCharacters(in: .whitespacesAndNewlines)
-        var base = raw.isEmpty ? DeveloperServices.gsaClientInfo : raw
-        base = base.replacingOccurrences(of: "macOS;", with: "Mac OS X;")
-        base = base.replacingOccurrences(of: "10.12.6;16G29", with: "26.6;25F84")
-        return base
-    }
-
-    /// The User-Agent from this server's own client info, with the macOS label fixed.
-    var userAgent: String {
-        let raw = serverUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = raw.isEmpty ? DeveloperServices.gsaUserAgent : raw
-        return base.replacingOccurrences(of: "macOS;", with: "Mac OS X;")
-    }
-
-    /// The `cpd` dictionary GrandSlam takes in its request body (same keys as SideSign).
-    var cpd: [String: Any] {
-        [
-            "bootstrap": true,
-            "icscrec": true,
-            "pbe": false,
-            "prkgen": true,
-            "svct": "iCloud",
-            "loc": locale,
-            "X-Apple-Locale": locale,
-            "X-Apple-I-Client-Time": clientTime,
-            "X-Apple-I-TimeZone": timeZone,
-            "X-Mme-Device-Id": deviceUniqueIdentifier,
-            "X-Apple-I-MD": oneTimePassword,
-            "X-Apple-I-MD-M": machineID,
-            "X-Apple-I-MD-LU": localUserID,
-            "X-Apple-I-MD-RINFO": routingInfo,
-            "X-Apple-I-SRL-NO": serialNumber,
-        ]
-    }
-
-    /// The anisette headers for developer services and App Store Connect requests.
-    var httpHeaders: [String: String] {
-        [
-            "X-Apple-I-MD": oneTimePassword,
-            "X-Apple-I-MD-M": machineID,
-            "X-Apple-I-MD-LU": localUserID,
-            "X-Apple-I-MD-RINFO": routingInfo,
-            "X-Mme-Device-Id": deviceUniqueIdentifier,
-            "X-MMe-Client-Info": clientInfo,
-            "User-Agent": userAgent,
-            "X-Apple-I-Client-Time": clientTime,
-            "X-Apple-I-TimeZone": timeZone,
-            "X-Apple-Locale": locale,
-            "X-Apple-I-Locale": locale,
-            "X-Apple-I-SRL-NO": serialNumber,
-        ]
-    }
-}
-
-enum RemoteAnisette {
-    /// No cache and no cookies: every call must get a newly made identity from the server.
-    private static let fetchSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        config.urlCache = nil
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        return URLSession(configuration: config)
-    }()
-
-    /// Gets anisette headers from an anisette server (the same kind SideStore and AltStore use).
-    /// AuthKit on this iPhone is not called: its XPC object release crashed the sign-in.
-    static func fetch(server: String) async throws -> AnisetteHeaders {
-        let base = AnisetteSettings.normalizedURLString(server)
-        guard let url = URL(string: base) else {
-            throw DeveloperServicesError.message("The anisette server address is not valid. Check Settings.")
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 8
-        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        let (data, response) = try await fetchSession.data(for: req)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else {
-            throw DeveloperServicesError.message("HTTP \(status) at anisette data.")
-        }
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            throw DeveloperServicesError.message("The server did not send JSON anisette data.")
-        }
-        if let result = root["result"] as? String, result == "GetHeadersError" {
-            throw DeveloperServicesError.message("The anisette server refused the request (GetHeadersError).")
-        }
-        let body = (root["result"] as? [String: Any]) ?? root
-        func field(_ key: String) -> String {
-            let v = body[key] ?? root[key]
-            if let s = v as? String { return s }
-            if let n = v as? NSNumber { return n.stringValue }
-            return ""
-        }
-        let machine = field("X-Apple-I-MD-M")
-        let otp = field("X-Apple-I-MD")
-        guard !machine.isEmpty, !otp.isEmpty else {
-            throw DeveloperServicesError.message("The server did not send the needed anisette data.")
-        }
-        var routing = field("X-Apple-I-MD-RINFO")
-        if routing.isEmpty { routing = SideSignAuth.defaultRoutingInfo }
-        let deviceID = field("X-Mme-Device-Id")
-        let localUser = field("X-Apple-I-MD-LU")
-        let serial = field("X-Apple-I-SRL-NO")
-        // SideStore servers publish their own X-MMe-Client-Info and User-Agent at /v3/client_info.
-        let serverInfo = await fetchServerInfo(base: base)
-        let rootClientInfo = field("X-MMe-Client-Info")
-        let rootUserAgent = field("User-Agent")
-        let serverClientInfo = serverInfo.clientInfo.isEmpty ? rootClientInfo : serverInfo.clientInfo
-        let serverUserAgent = serverInfo.userAgent.isEmpty ? rootUserAgent : serverInfo.userAgent
-        let serverClientTime = field("X-Apple-I-Client-Time")
-        let serverTimeZone = field("X-Apple-I-TimeZone")
-        let serverLocale = field("X-Apple-Locale")
-        HengeLog.log("onboarding", "anisette: server data ready\(serverInfo.clientInfo.isEmpty && serverInfo.userAgent.isEmpty ? " (using server response headers)" : " (using the server's own client info and user agent)")")
-        return AnisetteHeaders(machineID: machine,
-                               oneTimePassword: otp,
-                               routingInfo: routing,
-                               deviceUniqueIdentifier: deviceID.isEmpty ? UUID().uuidString.uppercased() : deviceID,
-                               localUserID: localUser.isEmpty ? SideSignAuth.defaultLocalUserID : localUser,
-                               serialNumber: serial.isEmpty ? SideSignAuth.defaultSerialNumber : serial,
-                               serverClientInfo: serverClientInfo,
-                               serverUserAgent: serverUserAgent,
-                               serverClientTime: serverClientTime,
-                               serverTimeZone: serverTimeZone,
-                               serverLocale: serverLocale)
-    }
-
-    /// Fresh anisette headers from a server for the anisette identity in an imported SideStore
-    /// account file. This is SideStore's v3 flow: POST the identifier and ADI blob to
-    /// /v3/get_headers. A server that does not know the blob answers with GetHeadersError;
-    /// signIn then tries the next server, and then new identities.
-    static func fetchImported(server: String, identity: SideConfImport.AnisetteIdentity) async throws -> AnisetteHeaders {
-        let base = AnisetteSettings.normalizedURLString(server).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: base + "/v3/get_headers") else {
-            throw DeveloperServicesError.message("The anisette server address is not valid. Check Settings.")
-        }
-        guard let uuid = SideConfImport.uuid(for: identity),
-              let blob = Data(base64Encoded: identity.adiBlob, options: .ignoreUnknownCharacters),
-              !blob.isEmpty else {
-            throw DeveloperServicesError.message("The imported SideStore anisette identity is not valid. Import the .sideconf file again.")
-        }
-        let identifierHex = withUnsafeBytes(of: uuid.uuid) { bytes in
-            bytes.map { String(format: "%02x", $0) }.joined()
-        }
-        let payload: [String: String] = ["identifier": identifierHex, "adi_pb": blob.base64EncodedString()]
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 10
-        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        do {
-            req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        } catch {
-            throw DeveloperServicesError.message("MacBox could not make the anisette request.")
-        }
-        let (data, response) = try await fetchSession.data(for: req)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else {
-            throw DeveloperServicesError.message("HTTP \(status) at anisette data for the imported identity.")
-        }
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            throw DeveloperServicesError.message("The server did not send JSON anisette data for the imported identity.")
-        }
-        if let result = root["result"] as? String, result == "GetHeadersError" {
-            throw DeveloperServicesError.message("The anisette server did not accept the imported SideStore identity (GetHeadersError).")
-        }
-        let body = (root["result"] as? [String: Any]) ?? root
-        func field(_ key: String) -> String {
-            let v = body[key] ?? root[key]
-            if let s = v as? String { return s }
-            if let n = v as? NSNumber { return n.stringValue }
-            return ""
-        }
-        let machine = field("X-Apple-I-MD-M")
-        let otp = field("X-Apple-I-MD")
-        guard !machine.isEmpty, !otp.isEmpty else {
-            throw DeveloperServicesError.message("The server did not send the needed anisette data for the imported identity.")
-        }
-        var routing = field("X-Apple-I-MD-RINFO")
-        if routing.isEmpty { routing = SideSignAuth.defaultRoutingInfo }
-        let deviceID = field("X-Mme-Device-Id")
-        let localUser = field("X-Apple-I-MD-LU")
-        let serial = field("X-Apple-I-SRL-NO")
-        let serverInfo = await fetchServerInfo(base: base)
-        let serverClientInfo = serverInfo.clientInfo.isEmpty ? field("X-MMe-Client-Info") : serverInfo.clientInfo
-        let serverUserAgent = serverInfo.userAgent.isEmpty ? field("User-Agent") : serverInfo.userAgent
-        HengeLog.log("onboarding", "anisette: fresh headers for the imported SideStore identity are ready")
-        return AnisetteHeaders(machineID: machine,
-                               oneTimePassword: otp,
-                               routingInfo: routing,
-                               deviceUniqueIdentifier: deviceID.isEmpty ? uuid.uuidString.uppercased() : deviceID,
-                               localUserID: localUser.isEmpty ? SideSignAuth.defaultLocalUserID : localUser,
-                               serialNumber: serial.isEmpty ? SideSignAuth.defaultSerialNumber : serial,
-                               serverClientInfo: serverClientInfo,
-                               serverUserAgent: serverUserAgent,
-                               serverClientTime: field("X-Apple-I-Client-Time"),
-                               serverTimeZone: field("X-Apple-I-TimeZone"),
-                               serverLocale: field("X-Apple-Locale"))
-    }
-
-    /// Fetch this server's own client info and User-Agent. Failure here is not fatal:
-    /// the root answer or the default values are used instead.
-    private static func fetchServerInfo(base: String) async -> (clientInfo: String, userAgent: String) {
-        let trimmed = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: trimmed + "/v3/client_info") else { return ("", "") }
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 5
-        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        guard let (data, response) = try? await fetchSession.data(for: req),
-              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return ("", "")
-        }
-        let body = (root["result"] as? [String: Any]) ?? root
-        func value(_ keys: [String]) -> String {
-            for key in keys {
-                for source in [body, root] {
-                    if let s = source[key] as? String, !s.isEmpty { return s }
-                }
-            }
-            return ""
-        }
-        return (value(["client_info", "clientInfo", "X-MMe-Client-Info", "X-Mme-Client-Info"]),
-                value(["user_agent", "userAgent", "User-Agent"]))
-    }
-}
-
-// MARK: - 2048-bit modular arithmetic (SRP, RFC 5054, SHA-256)
-
-private struct Mod2048 {
-    static let n = 64
-    let m: [UInt32]
-    let m0inv: UInt32
-    let r2: [UInt32]
-
-    init(modulusHex: String) {
-        let mv = Mod2048.limbs(fromHex: modulusHex)
-        m = mv
-        let first = mv.first ?? 0
-        var inv: UInt32 = 1
-        for _ in 0..<5 { inv = inv &* (2 &- first &* inv) }
-        m0inv = 0 &- inv
-        var r = [UInt32](repeating: 0, count: Mod2048.n)
-        r[0] = 1
-        for _ in 0..<(2 * Mod2048.n * 32) { r = Mod2048.doubleMod(r, m) }
-        r2 = r
-    }
-
-    static func limbs(fromHex hex: String) -> [UInt32] {
-        var s = hex.filter { !$0.isWhitespace }
-        if s.isEmpty { return [UInt32](repeating: 0, count: n) }
-        if s.count % 8 != 0 { s = String(repeating: "0", count: 8 - s.count % 8) + s }
-        if s.count > n * 8 { s = String(s.suffix(n * 8)) }
-        var out = [UInt32](repeating: 0, count: n)
-        var i = s.startIndex
-        var k = 0
-        while i < s.endIndex, k < n {
-            guard let j = s.index(i, offsetBy: 8, limitedBy: s.endIndex), j > i else { break }
-            out[k] = UInt32(s[i..<j], radix: 16) ?? 0
-            i = j
-            k += 1
-        }
-        return Array(out.reversed())
-    }
-
-    static func limbs(from bytes: Data) -> [UInt32] {
-        var b = [UInt8](bytes)
-        if b.count > n * 4 { b = Array(b.suffix(n * 4)) }
-        var out = [UInt32](repeating: 0, count: n)
-        var idx = b.count - 1
-        var k = 0
-        while idx >= 0, k < n {
-            var v: UInt32 = 0
-            for shift in 0..<4 {
-                v |= UInt32(b[idx]) << (8 * shift)
-                idx -= 1
-                if idx < 0 { break }
-            }
-            out[k] = v
-            k += 1
-        }
-        return out
-    }
-
-    static func bytes(_ a: [UInt32]) -> Data {
-        var out = Data(count: n * 4)
-        for k in 0..<n {
-            let idx = n - 1 - k
-            let v = idx >= 0 && idx < a.count ? a[idx] : 0
-            out[k * 4] = UInt8(v >> 24)
-            out[k * 4 + 1] = UInt8((v >> 16) & 0xff)
-            out[k * 4 + 2] = UInt8((v >> 8) & 0xff)
-            out[k * 4 + 3] = UInt8(v & 0xff)
-        }
-        return out
-    }
-
-    static func isZero(_ a: [UInt32]) -> Bool { a.allSatisfy { $0 == 0 } }
-
-    static func cmp(_ a: [UInt32], _ b: [UInt32]) -> Int {
-        for i in stride(from: n - 1, through: 0, by: -1) where a[i] != b[i] {
-            return a[i] < b[i] ? -1 : 1
-        }
-        return 0
-    }
-
-    static func subInPlace(_ a: inout [UInt32], _ b: [UInt32]) {
-        var borrow: Int64 = 0
-        for i in 0..<n {
-            let v = Int64(a[i]) - Int64(b[i]) - borrow
-            a[i] = UInt32(truncatingIfNeeded: v)
-            borrow = v < 0 ? 1 : 0
-        }
-    }
-
-    static func doubleMod(_ a: [UInt32], _ m: [UInt32]) -> [UInt32] {
-        var r = a
-        var carry: UInt32 = 0
-        for i in 0..<n {
-            let next = r[i] >> 31
-            r[i] = (r[i] << 1) | carry
-            carry = next
-        }
-        if carry != 0 || cmp(r, m) >= 0 { subInPlace(&r, m) }
-        return r
-    }
-
-    static func addMod(_ a: [UInt32], _ b: [UInt32], _ m: [UInt32]) -> [UInt32] {
-        var r = a
-        var carry: UInt64 = 0
-        for i in 0..<n {
-            let v = UInt64(r[i]) + UInt64(b[i]) + carry
-            r[i] = UInt32(truncatingIfNeeded: v)
-            carry = v >> 32
-        }
-        if carry != 0 || cmp(r, m) >= 0 { subInPlace(&r, m) }
-        return r
-    }
-
-    /// a * b * R^-1 mod m (CIOS Montgomery multiplication).
-    func montMul(_ a: [UInt32], _ b: [UInt32]) -> [UInt32] {
-        let n = Mod2048.n
-        var t = [UInt32](repeating: 0, count: n + 2)
-        for i in 0..<n {
-            var carry: UInt64 = 0
-            for j in 0..<n {
-                let uv = UInt64(t[j]) + UInt64(a[i]) * UInt64(b[j]) + carry
-                t[j] = UInt32(truncatingIfNeeded: uv)
-                carry = uv >> 32
-            }
-            var uv = UInt64(t[n]) + carry
-            t[n] = UInt32(truncatingIfNeeded: uv)
-            t[n + 1] = UInt32(truncatingIfNeeded: uv >> 32)
-            let u = t[0] &* m0inv
-            carry = 0
-            for j in 0..<n {
-                let uv2 = UInt64(t[j]) + UInt64(u) * UInt64(m[j]) + carry
-                t[j] = UInt32(truncatingIfNeeded: uv2)
-                carry = uv2 >> 32
-            }
-            uv = UInt64(t[n]) + carry
-            t[n] = UInt32(truncatingIfNeeded: uv)
-            t[n + 1] = t[n + 1] &+ UInt32(truncatingIfNeeded: uv >> 32)
-            for j in 0..<(n + 1) { t[j] = t[j + 1] }
-            t[n + 1] = 0
-        }
-        var r = Array(t[0..<n])
-        if t[n] != 0 || Mod2048.cmp(r, m) >= 0 { Mod2048.subInPlace(&r, m) }
-        return r
-    }
-
-    func toMont(_ a: [UInt32]) -> [UInt32] { montMul(a, r2) }
-    func fromMont(_ a: [UInt32]) -> [UInt32] {
-        var one = [UInt32](repeating: 0, count: Mod2048.n)
-        one[0] = 1
-        return montMul(a, one)
-    }
-
-    func pow(_ base: [UInt32], _ exp: [UInt32]) -> [UInt32] {
-        var one = [UInt32](repeating: 0, count: Mod2048.n)
-        one[0] = 1
-        var result = toMont(one)
-        let b = toMont(base)
-        for bit in stride(from: Mod2048.n * 32 - 1, through: 0, by: -1) {
-            result = montMul(result, result)
-            let limb = bit / 32
-            let e: UInt32 = limb >= 0 && limb < exp.count ? exp[limb] : 0
-            if (e >> UInt32(bit % 32)) & 1 == 1 { result = montMul(result, b) }
-        }
-        return fromMont(result)
-    }
-}
-
-private enum AppleSRP {
-    static let modulusHex = "AC6BDB41324A9A9BF166DE5E1389582FAF72B6651987EE07FC3192943DB56050A37329CBB4A099ED8193E0757767A13DD52312AB4B03310DCD7F48A9DA04FD50E8083969EDB767B0CF6095179A163AB3661A05FBD5FAAAE82918A9962F0B93B855F97993EC975EEAA80D740ADBF4FF747359D041D5C33EA71D281E446B14773BCA97B43A23FB801676BD207A436C6481F1D2B9078717461A5B9D32E688F87748544523B524B0D57D5EA77A2775D2ECFA032CFBDBF52FB3786160279004E57AE6AF874E7303CE53299CCC041C7BC308D82A5698F3A8D0C38271AE35F8E9DBFBB694B5C803D89F7AE435DE236D525F54759B65E372FCD68EF20FA7111F9E4AFF73"
-    static let mod = Mod2048(modulusHex: modulusHex)
-
-    static func sha(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
-    static func sha(_ string: String) -> Data { sha(Data(string.utf8)) }
-    static func xor(_ a: Data, _ b: Data) -> Data { Data(zip(a, b).map { $0 ^ $1 }) }
-    static func pad(_ data: Data) -> Data {
-        if data.count >= 256 { return data }
-        return Data(count: 256 - data.count) + data
-    }
-    static func randomExponent() -> [UInt32] {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        bytes[0] |= 0x80
-        var limbs = Mod2048.limbs(from: Data(bytes))
-        for i in 8..<Mod2048.n { limbs[i] = 0 }
-        return limbs
-    }
-    static func pbkdf2(_ password: String, salt: Data, iterations: Int, length: Int = 32) -> Data {
-        guard !password.isEmpty, !salt.isEmpty, iterations > 0, length > 0 else { return Data() }
-        var out = [UInt8](repeating: 0, count: length)
-        let pw = Array(password.utf8).map { Int8(bitPattern: $0) }
-        let s = [UInt8](salt)
-        guard !pw.isEmpty, !s.isEmpty else { return Data() }
-        let status = s.withUnsafeBufferPointer { sp in
-            pw.withUnsafeBufferPointer { pp in
-                CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), pp.baseAddress, pw.count,
-                                     sp.baseAddress, s.count, CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
-                                     UInt32(iterations), &out, length)
-            }
-        }
-        return status == kCCSuccess ? Data(out) : Data()
-    }
-
-    /// First GrandSlam request: A = g^a mod N, the challenge it asks for.
-    static func start() throws -> (a: [UInt32], A: Data, challenge: String) {
-        let a = randomExponent()
-        var g = [UInt32](repeating: 0, count: Mod2048.n)
-        g[0] = 2
-        let A = mod.pow(g, a)
-        var random = [UInt8](repeating: 0, count: 16)
-        _ = SecRandomCopyBytes(kSecRandomDefault, random.count, &random)
-        let challenge = Data(random).base64EncodedString()
-        return (a, Mod2048.bytes(A), challenge)
-    }
-
-    /// Second GrandSlam request: M1 from the server's salt s, iterations i and B.
-    static func complete(appleID: String, password: String, a: [UInt32], A: Data, salt: Data, iterations: Int, B: Data, scheme: String) throws -> (M1: Data, K: Data) {
-        guard !password.isEmpty, !salt.isEmpty, !B.isEmpty else {
-            throw DeveloperServicesError.message("Apple sent an answer MacBox could not read. Try again.")
-        }
-        guard iterations > 0, iterations <= 5_000_000 else {
-            throw DeveloperServicesError.message("Apple sent an unsupported sign-in round count (\(iterations)).")
-        }
-        let nBytes = Data(modulusHex.hexToBytes())
-        var g = [UInt32](repeating: 0, count: Mod2048.n)
-        g[0] = 2
-        let gBytes = Mod2048.bytes(g)
-        let k = Mod2048.limbs(from: sha(nBytes + pad(gBytes)))
-        let BLimbs = Mod2048.limbs(from: B)
-        let pbk = pbkdf2(password, salt: salt, iterations: iterations)
-        guard !pbk.isEmpty else {
-            throw DeveloperServicesError.message("MacBox could not make the sign-in key on this iPhone. Try again.")
-        }
-        var passwordKey = pbk
-        if scheme.lowercased().contains("s2k_fo") {
-            passwordKey = Data(pbk.map { String(format: "%02x", $0) }.joined().utf8)
-        }
-        let inner = sha(Data(appleID.utf8) + Data(":".utf8) + passwordKey)
-        let x = Mod2048.limbs(from: sha(salt + inner))
-        let u = Mod2048.limbs(from: sha(pad(A) + pad(B)))
-        let v = mod.pow(g, x)
-        let kvPlain = mod.fromMont(mod.montMul(mod.toMont(k), mod.toMont(v)))
-        var base = BLimbs
-        if Mod2048.cmp(base, kvPlain) < 0 {
-            // base + N - kv
-            var tmp = Mod2048.addMod(base, mod.m, mod.m)
-            Mod2048.subInPlace(&tmp, kvPlain)
-            base = tmp
-        } else {
-            Mod2048.subInPlace(&base, kvPlain)
-        }
-        let ux = mod.fromMont(mod.montMul(mod.toMont(u), mod.toMont(x)))
-        let exp = Mod2048.addMod(a, ux, mod.m)
-        let S = mod.pow(base, exp)
-        let SBytes = Mod2048.bytes(S)
-        let K = sha(SBytes)
-        let hn = sha(nBytes)
-        let hg = sha(gBytes)
-        let hI = sha(Data(appleID.utf8))
-        let M1 = sha(xor(hn, hg) + hI + salt + pad(A) + pad(B) + K)
-        return (M1, K)
-    }
-}
-
-private extension String {
-    func hexToBytes() -> [UInt8] {
-        var out: [UInt8] = []
-        var i = startIndex
-        while i < endIndex {
-            let j = index(i, offsetBy: 2, limitedBy: endIndex) ?? endIndex
-            if let b = UInt8(self[i..<j], radix: 16) { out.append(b) }
-            i = j
-        }
-        return out
-    }
-}
-
 // MARK: - Models
 
 struct DevTeam: Identifiable, Hashable {
@@ -662,9 +34,13 @@ struct DeveloperSession {
     let dsid: String
     let gsToken: String
     var anisette: AnisetteHeaders
+    /// Cookies from the idmsa web sign-in (name -> value). Empty for GrandSlam sessions.
+    var idmsaCookies: [String: String] = [:]
+    /// True when the developer portal uses the idmsa cookies instead of a GrandSlam token.
+    var isIdmsa: Bool { !idmsaCookies.isEmpty && gsToken.isEmpty }
 }
 
-/// A sign-in that is waiting for the two-factor code (SideSign flow).
+/// A sign-in that is waiting for the two-factor code (GrandSlam or idmsa flow).
 struct PendingTwoFactor {
     let appleID: String
     let password: String
@@ -673,6 +49,14 @@ struct PendingTwoFactor {
     let anisette: AnisetteHeaders
     let server: String
     let importedIdentity: Bool
+    // idmsa continuation state. Empty for GrandSlam sign-ins.
+    var idmsaCookies: [String: String] = [:]
+    var idmsaSessionID: String = ""
+    var idmsaScnt: String = ""
+    var idmsaServiceKey: String = ""
+    var idmsaPhoneID: Int? = nil
+    var idmsaPhoneMode: String = ""
+    var isIdmsa: Bool { !idmsaCookies.isEmpty }
 }
 
 // MARK: - GrandSlam and developer services
@@ -706,7 +90,7 @@ enum DeveloperServices {
     private static func bodyDict(_ root: [String: Any]) -> [String: Any] {
         (root["Response"] as? [String: Any]) ?? root
     }
-    private static func intValue(_ v: Any?) -> Int? {
+    static func intValue(_ v: Any?) -> Int? {
         if let n = v as? NSNumber { return n.intValue }
         if let i = v as? Int { return i }
         if let s = v as? String { return Int(s) }
@@ -729,7 +113,7 @@ enum DeveloperServices {
         return (status?["em"] as? String) ?? (body["em"] as? String) ?? (root["em"] as? String) ?? ""
     }
 
-    private static func makeURL(_ string: String) throws -> URL {
+    static func makeURL(_ string: String) throws -> URL {
         guard let url = URL(string: string) else {
             throw DeveloperServicesError.message("MacBox could not make the request address.")
         }
@@ -782,18 +166,25 @@ enum DeveloperServices {
         let message: String?
     }
 
-    /// First step: Apple ID and password. Uses the SideSign flow (SideSignAuth.swift).
+    /// First step: Apple ID and password. Uses Apple's idmsa web sign-in first (IdmsaAuth.swift).
+    /// GrandSlam (SideSignAuth.swift) is the fallback when idmsa cannot be reached.
     static func signIn(appleID: String, password: String) async throws -> SignInResult {
-        try await SideSignAuth.signIn(appleID: appleID, password: password)
+        do {
+            return try await IdmsaAuth.signIn(appleID: appleID, password: password)
+        } catch let fallback as IdmsaAuth.Fallback {
+            log("sign in: idmsa not available (\(fallback.reason)); trying GrandSlam")
+            return try await SideSignAuth.signIn(appleID: appleID, password: password)
+        }
     }
 
-    /// Second step: validate the six-digit code and get the session tokens (SideSign flow).
+    /// Second step: validate the six-digit code and get the session.
     static func submitCode(_ code: String, pending: PendingTwoFactor) async throws -> DeveloperSession {
-        try await SideSignAuth.submitCode(code, pending: pending)
+        if pending.isIdmsa { return try await IdmsaAuth.submitCode(code, pending: pending) }
+        return try await SideSignAuth.submitCode(code, pending: pending)
     }
 
 
-    private static func stringField(_ v: Any?) -> String? {
+    static func stringField(_ v: Any?) -> String? {
         if let s = v as? String { return s }
         if let n = v as? NSNumber { return n.stringValue }
         return nil
@@ -821,10 +212,10 @@ enum DeveloperServices {
         return h
     }
 
-    private static func json(_ data: Data) -> [String: Any] {
+    static func json(_ data: Data) -> [String: Any] {
         (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
-    private static func errorText(_ body: [String: Any], _ status: Int) -> String {
+    static func errorText(_ body: [String: Any], _ status: Int) -> String {
         if let errors = body["errors"] as? [[String: Any]], let first = errors.first {
             if let detail = first["detail"] as? String, !detail.isEmpty { return detail }
             if let title = first["title"] as? String, !title.isEmpty { return title }
@@ -837,6 +228,7 @@ enum DeveloperServices {
     // MARK: Teams
 
     static func teams(_ session: DeveloperSession) async throws -> [DevTeam] {
+        if session.isIdmsa { return try await idmsaTeams(session) }
         // v1 JSON:API first.
         if let teams = try? await teamsV1(session), !teams.isEmpty { return teams }
         return try await teamsLegacy(session)
@@ -902,6 +294,7 @@ enum DeveloperServices {
     // MARK: App IDs
 
     static func appIDs(_ session: DeveloperSession, team: DevTeam) async throws -> [DevAppID] {
+        if session.isIdmsa { return try await idmsaAppIDs(session, team: team) }
         var all: [DevAppID] = []
         var url = try makeURL(servicesBase + "/bundleIds?limit=200&include=bundleIdCapabilities")
         var pages = 0
@@ -983,6 +376,10 @@ enum DeveloperServices {
     /// bundleIdCapabilities entry with the INCREASED_MEMORY_LIMIT capability enabled.
     static func enableIncreasedMemory(_ appID: DevAppID, team: DevTeam, session: DeveloperSession) async throws {
         guard !appID.identifier.uppercased().hasSuffix(".JITHELPER") else { return }
+        if session.isIdmsa {
+            try await idmsaEnableIncreasedMemory(appID, team: team, session: session)
+            return
+        }
         let url = try makeURL(servicesBase + "/bundleIds/" + appID.id)
         let capability: [String: Any] = [
             "type": "bundleIdCapabilities",
@@ -1047,6 +444,9 @@ enum DeveloperServices {
     /// A fresh development provisioning profile for the App ID, from Apple's QH65B2
     /// portal, the same call isideload's download_team_provisioning_profile makes.
     static func downloadTeamProvisioningProfile(appID: DevAppID, team: DevTeam, session: DeveloperSession) async throws -> ProvisioningProfile {
+        if session.isIdmsa {
+            return try await idmsaDownloadTeamProvisioningProfile(appID: appID, team: team, session: session)
+        }
         let url = try makeURL("https://developerservices2.apple.com/services/QH65B2/ios/downloadTeamProvisioningProfile.action?clientId=XABBG36SBA")
         let body: [String: Any] = [
             "clientId": "XABBG36SBA",
