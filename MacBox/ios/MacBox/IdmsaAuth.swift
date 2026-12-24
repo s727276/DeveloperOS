@@ -13,6 +13,7 @@ import CryptoKit
 /// - asc-cli web auth (idmsa SRP, hashcash, 2FA flow, Developer Portal web session)
 /// - Skykeep quince-auth (current idmsa origins and 2FA endpoints)
 /// - XcodesLoginKit (2FA headers and trust)
+/// - rclone iclouddrive backend (auth-start, federate, full SRP headers, explicit push)
 enum IdmsaAuth {
     static let base = "https://idmsa.apple.com/appleauth/auth"
     static let icloudOrigin = "https://icloud.com/"
@@ -160,6 +161,98 @@ enum IdmsaAuth {
         return h
     }
 
+    /// Session headers Apple sends with its replies. Every reply updates these,
+    /// and every later sign-in call sends them back (rclone iclouddrive flow).
+    private struct SessionState {
+        var frameID = ""
+        var sessionID = ""
+        var scnt = ""
+        var authAttributes = ""
+        var sessionToken = ""
+        var trustToken = ""
+        var accountCountry = ""
+        var frameTag: String { "auth-" + frameID }
+
+        mutating func extract(from response: HTTPURLResponse) {
+            let headers = IdmsaAuth.normalizedHeaders(response)
+            let values: [(String, WritableKeyPath<SessionState, String>)] = [
+                ("X-Apple-ID-Session-Id", \.sessionID),
+                ("scnt", \.scnt),
+                ("X-Apple-Auth-Attributes", \.authAttributes),
+                ("X-Apple-Session-Token", \.sessionToken),
+                ("X-Apple-TwoSV-Trust-Token", \.trustToken),
+                ("X-Apple-ID-Account-Country", \.accountCountry),
+            ]
+            for (name, keyPath) in values {
+                let value = IdmsaAuth.headerValue(headers, name)
+                if !value.isEmpty { self[keyPath: keyPath] = value }
+            }
+        }
+    }
+
+    /// Full SRP header set, ported from rclone's iclouddrive getSRPAuthHeaders.
+    /// Every idmsa sign-in call sends these, plus the session headers Apple sent back.
+    private static func srpHeaders(anisette: AnisetteHeaders, serviceKey: String, state: SessionState) -> [String: String] {
+        var h = baseHeaders(anisette: anisette, serviceKey: serviceKey, srpOrigin: true)
+        h["Accept"] = "application/json"
+        h["X-Requested-With"] = "XMLHttpRequest"
+        h["X-Apple-Widget-Key"] = serviceKey
+        h["X-Apple-OAuth-Client-Id"] = serviceKey
+        h["X-Apple-OAuth-Client-Type"] = "firstPartyAuth"
+        h["X-Apple-OAuth-Redirect-URI"] = idmsaOrigin
+        h["X-Apple-OAuth-Require-Grant-Code"] = "true"
+        h["X-Apple-OAuth-Response-Mode"] = "web_message"
+        h["X-Apple-OAuth-Response-Type"] = "code"
+        h["X-Apple-OAuth-State"] = state.frameTag
+        h["X-Apple-Frame-Id"] = state.frameTag
+        h["X-Apple-Mandate-Security-Upgrade"] = "0"
+        h["X-Apple-I-Require-UE"] = "true"
+        h["X-Apple-I-FD-Client-Info"] = "{\"U\":\"\(userAgent)\",\"L\":\"en-US\",\"Z\":\"GMT-05:00\",\"V\":\"1.1\",\"F\":\"\"}"
+        if !state.authAttributes.isEmpty { h["X-Apple-Auth-Attributes"] = state.authAttributes }
+        if !state.scnt.isEmpty { h["scnt"] = state.scnt }
+        if !state.sessionID.isEmpty { h["X-Apple-ID-Session-Id"] = state.sessionID }
+        if !state.sessionToken.isEmpty { h["X-Apple-Session-Token"] = state.sessionToken }
+        return h
+    }
+
+    /// Starts the web sign-in session at Apple's authorize/signin endpoint.
+    private static func authStart(serviceKey: String, anisette: AnisetteHeaders, state: inout SessionState) async throws {
+        guard var comps = URLComponents(string: base + "/authorize/signin") else {
+            throw DeveloperServicesError.message("MacBox could not make the sign-in address.")
+        }
+        let frameTag = state.frameTag
+        comps.queryItems = [
+            URLQueryItem(name: "frame_id", value: frameTag),
+            URLQueryItem(name: "language", value: "en_US"),
+            URLQueryItem(name: "skVersion", value: "7"),
+            URLQueryItem(name: "iframeId", value: frameTag),
+            URLQueryItem(name: "client_id", value: serviceKey),
+            URLQueryItem(name: "redirect_uri", value: idmsaOrigin),
+            URLQueryItem(name: "response_type", value: "code"),
+            URLQueryItem(name: "response_mode", value: "web_message"),
+            URLQueryItem(name: "state", value: frameTag),
+            URLQueryItem(name: "authVersion", value: "latest"),
+        ]
+        guard let url = comps.url else {
+            throw DeveloperServicesError.message("MacBox could not make the sign-in address.")
+        }
+        var headers = baseHeaders(anisette: anisette, serviceKey: serviceKey, srpOrigin: true, json: false)
+        headers["Accept"] = "*/*"
+        headers["User-Agent"] = userAgent
+        let result = try await send(url, method: "GET", headers: headers, body: nil)
+        state.extract(from: result.response)
+        guard result.status == 200 else { throw appleError(result, step: "authorize/signin") }
+    }
+
+    /// Submits the account name to Apple's federate endpoint.
+    private static func authFederate(appleID: String, serviceKey: String, anisette: AnisetteHeaders, state: inout SessionState) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["accountName": appleID, "rememberMe": true])
+        let result = try await send(try makeURL(base + "/federate?isRememberMeEnabled=true"), method: "POST",
+                                    headers: srpHeaders(anisette: anisette, serviceKey: serviceKey, state: state), body: body)
+        state.extract(from: result.response)
+        guard result.status == 200 else { throw appleError(result, step: "federate") }
+    }
+
     // MARK: Entry points
 
     static func signIn(appleID rawAppleID: String, password: String, maxAttempts attemptLimit: Int = 4) async throws -> DeveloperServices.SignInResult {
@@ -270,20 +363,26 @@ enum IdmsaAuth {
             anisette = fresh
         }
 
-        var headers = baseHeaders(anisette: anisette, serviceKey: pending.idmsaServiceKey, srpOrigin: false)
-        headers["X-Apple-ID-Session-Id"] = pending.idmsaSessionID
-        headers["scnt"] = pending.idmsaScnt
-        if !pending.idmsaAuthAttributes.isEmpty {
-            headers["X-Apple-Auth-Attributes"] = pending.idmsaAuthAttributes
-        }
+        var state = SessionState(frameID: pending.idmsaFrameID.isEmpty ? UUID().uuidString.lowercased() : pending.idmsaFrameID,
+                                  sessionID: pending.idmsaSessionID, scnt: pending.idmsaScnt,
+                                  authAttributes: pending.idmsaAuthAttributes,
+                                  sessionToken: pending.idmsaSessionToken,
+                                  trustToken: pending.idmsaTrustToken,
+                                  accountCountry: pending.idmsaAccountCountry)
 
         var responseCookieJar: [String: String] = [:]
 
         let trustedURL = try makeURL(base + "/verify/trusteddevice/securitycode")
         let trustedBody = try JSONSerialization.data(withJSONObject: ["securityCode": ["code": clean]])
-        let trusted = try await send(trustedURL, method: "POST", headers: headers, body: trustedBody)
+        let trustedHeaders = srpHeaders(anisette: anisette, serviceKey: pending.idmsaServiceKey, state: state)
+        let trusted = try await send(trustedURL, method: "POST", headers: trustedHeaders, body: trustedBody)
         for (name, value) in responseCookies(trusted.response) { responseCookieJar[name] = value }
+        state.extract(from: trusted.response)
         var accepted = (200..<300).contains(trusted.status)
+            || (trusted.status == 409 && !headerValue(normalizedHeaders(trusted.response), "X-Apple-Session-Token").isEmpty)
+        if accepted && trusted.status == 409 {
+            log("two-factor: code accepted with HTTP 409 and a new X-Apple-Session-Token")
+        }
         if !accepted, let phoneID = pending.idmsaPhoneID {
             log("two-factor: trusted device refused HTTP \(trusted.status); trying phone")
             let mode = pending.idmsaPhoneMode.isEmpty ? "sms" : pending.idmsaPhoneMode
@@ -293,9 +392,16 @@ enum IdmsaAuth {
                 "mode": mode,
             ])
             let phoneURL = try makeURL(base + "/verify/phone/securitycode")
-            let phone = try await send(phoneURL, method: "POST", headers: headers, body: phoneBody)
+            let phoneHeaders = srpHeaders(anisette: anisette, serviceKey: pending.idmsaServiceKey, state: state)
+            let phone = try await send(phoneURL, method: "POST", headers: phoneHeaders, body: phoneBody)
             for (name, value) in responseCookies(phone.response) { responseCookieJar[name] = value }
-            guard (200..<300).contains(phone.status) else {
+            state.extract(from: phone.response)
+            let phoneAccepted = (200..<300).contains(phone.status)
+                || (phone.status == 409 && !headerValue(normalizedHeaders(phone.response), "X-Apple-Session-Token").isEmpty)
+            if phoneAccepted && phone.status == 409 {
+                log("two-factor: phone code accepted with HTTP 409 and a new X-Apple-Session-Token")
+            }
+            guard phoneAccepted else {
                 throw twoFactorError(phone)
             }
             accepted = true
@@ -308,8 +414,10 @@ enum IdmsaAuth {
         guard let trustURL = URL(string: base + "/2sv/trust") else {
             throw DeveloperServicesError.message("MacBox could not make the trust address.")
         }
-        let trust = try await send(trustURL, method: "GET", headers: headers, body: nil)
+        let trustHeaders = srpHeaders(anisette: anisette, serviceKey: pending.idmsaServiceKey, state: state)
+        let trust = try await send(trustURL, method: "GET", headers: trustHeaders, body: nil)
         for (name, value) in responseCookies(trust.response) { responseCookieJar[name] = value }
+        state.extract(from: trust.response)
         guard (200..<300).contains(trust.status) else {
             let fields = serviceFields(trust)
             let detail = fields.message.isEmpty ? "" : ": \(String(fields.message.prefix(200)))"
@@ -334,22 +442,22 @@ enum IdmsaAuth {
         guard let srp = SRPClient(), let a = srp.startAuthentication() else {
             throw DeveloperServicesError.message("MacBox could not start sign-in. Try again.")
         }
+        var state = SessionState(frameID: UUID().uuidString.lowercased())
+        log("auth start")
+        try await authStart(serviceKey: serviceKey, anisette: anisette, state: &state)
+        log("federate")
+        try await authFederate(appleID: appleID, serviceKey: serviceKey, anisette: anisette, state: &state)
         log("SRP init")
         let initBody: [String: Any] = [
             "a": a.base64EncodedString(),
             "accountName": appleID,
             "protocols": ["s2k", "s2k_fo"],
         ]
-        var initHeaders = baseHeaders(anisette: anisette, serviceKey: serviceKey, srpOrigin: true)
-        initHeaders["X-Requested-With"] = "XMLHttpRequest"
+        let initHeaders = srpHeaders(anisette: anisette, serviceKey: serviceKey, state: state)
         let initResult = try await send(try makeURL(base + "/signin/init"), method: "POST",
                                         headers: initHeaders, body: try JSONSerialization.data(withJSONObject: initBody))
+        state.extract(from: initResult.response)
         guard initResult.status == 200 else { throw appleError(initResult, step: "signin/init") }
-        // Apple returns the session headers on signin/init. Keep them for signin/complete
-        // so Apple can tie the SRP answer to the same sign-in session.
-        let initResponseHeaders = normalizedHeaders(initResult.response)
-        let initSessionID = headerValue(initResponseHeaders, "X-Apple-ID-Session-Id")
-        let initScnt = headerValue(initResponseHeaders, "scnt")
         guard let initJSON = (try? JSONSerialization.jsonObject(with: initResult.data)) as? [String: Any],
               let saltB64 = initJSON["salt"] as? String, let salt = Data(base64Encoded: saltB64),
               let bB64 = initJSON["b"] as? String, let serverB = Data(base64Encoded: bB64),
@@ -376,19 +484,19 @@ enum IdmsaAuth {
 
         let hc = await hashcash(serviceKey: serviceKey, anisette: anisette)
         log("SRP complete")
+        var trustTokens: [String] = []
+        if !state.trustToken.isEmpty { trustTokens = [state.trustToken] }
         let completeBody: [String: Any] = [
             "accountName": appleID,
             "c": challenge,
             "m1": m1.base64EncodedString(),
             "m2": m2.base64EncodedString(),
-            "rememberMe": false,
+            "rememberMe": true,
+            "trustTokens": trustTokens,
         ]
-        var completeHeaders = baseHeaders(anisette: anisette, serviceKey: serviceKey, srpOrigin: true)
-        completeHeaders["X-Requested-With"] = "XMLHttpRequest"
+        var completeHeaders = srpHeaders(anisette: anisette, serviceKey: serviceKey, state: state)
         if let hc { completeHeaders["X-Apple-HC"] = hc }
-        if !initSessionID.isEmpty { completeHeaders["X-Apple-ID-Session-Id"] = initSessionID }
-        if !initScnt.isEmpty { completeHeaders["scnt"] = initScnt }
-        let complete = try await send(try makeURL(base + "/signin/complete?isRememberMeEnabled=false"), method: "POST",
+        let complete = try await send(try makeURL(base + "/signin/complete?isRememberMeEnabled=true"), method: "POST",
                                       headers: completeHeaders, body: try JSONSerialization.data(withJSONObject: completeBody))
 
         if (200..<300).contains(complete.status) {
@@ -403,14 +511,15 @@ enum IdmsaAuth {
         }
         guard complete.status == 409 else { throw appleError(complete, step: "signin/complete") }
 
-        let challengeHeaders = normalizedHeaders(complete.response)
-        var sessionID = headerValue(challengeHeaders, "X-Apple-ID-Session-Id")
-        var scnt = headerValue(challengeHeaders, "scnt")
-        let authAttributes = headerValue(challengeHeaders, "X-Apple-Auth-Attributes")
+        let completeSeen = normalizedHeaders(complete.response)
+        let completeHadSessionID = !headerValue(completeSeen, "X-Apple-ID-Session-Id").isEmpty
+        let completeHadScnt = !headerValue(completeSeen, "scnt").isEmpty
+        state.extract(from: complete.response)
+        let sessionID = state.sessionID
+        let scnt = state.scnt
+        let authAttributes = state.authAttributes
         let challengeCookies = responseCookies(complete.response)
-        // Some answers omit the session headers. Use the signin/init values in that case.
-        if sessionID.isEmpty { sessionID = initSessionID }
-        if scnt.isEmpty { scnt = initScnt }
+        // Some answers omit the session headers. Use the values captured from earlier replies.
         if sessionID.isEmpty || scnt.isEmpty {
             let missing = [
                 sessionID.isEmpty ? "X-Apple-ID-Session-Id" : nil,
@@ -420,21 +529,31 @@ enum IdmsaAuth {
             let detail = responseDetail(complete)
             throw DeveloperServicesError.message("Apple asked for a verification code but sent no session headers (\(statusText(complete))\(detail.isEmpty ? "" : ": \(detail)")).")
         }
-        if headerValue(challengeHeaders, "X-Apple-ID-Session-Id").isEmpty || headerValue(challengeHeaders, "scnt").isEmpty {
-            log("two-factor: 409 headers missing; using signin/init session headers")
+        if !completeHadSessionID || !completeHadScnt {
+            log("two-factor: 409 headers missing; using earlier session headers")
         }
         log("two-factor required")
 
+        // Apple no longer pushes the code on the 409 (iOS 26.4+). Ask for the push explicitly.
+        // The code field is still shown if this fails, because a code can come from a trusted device.
+        do {
+            let push = try await send(try makeURL(base + "/verify/trusteddevice/securitycode"), method: "PUT",
+                                      headers: srpHeaders(anisette: anisette, serviceKey: serviceKey, state: state), body: nil)
+            state.extract(from: push.response)
+            log("two-factor: push request HTTP \(push.status)")
+        } catch {
+            log("two-factor: push request failed; code field is still shown")
+        }
+
         var phoneID: Int? = nil
         var phoneMode = ""
-        if let options = try? await authOptions(sessionID: sessionID, scnt: scnt, authAttributes: authAttributes,
-                                                serviceKey: serviceKey, anisette: anisette),
+        if let options = try? await authOptions(state: &state, serviceKey: serviceKey, anisette: anisette),
            options.noTrustedDevices, let phone = options.phones.first, let id = intValue(phone["id"]) {
             var mode = "sms"
             if let pushMode = phone["pushMode"] as? String, !pushMode.isEmpty { mode = pushMode }
             do {
-                try await requestPhoneCode(phoneID: id, mode: mode, sessionID: sessionID, scnt: scnt,
-                                           authAttributes: authAttributes, serviceKey: serviceKey, anisette: anisette)
+                try await requestPhoneCode(phoneID: id, mode: mode, state: &state,
+                                           serviceKey: serviceKey, anisette: anisette)
                 phoneID = id
                 phoneMode = mode
                 log("two-factor: SMS code requested")
@@ -451,7 +570,9 @@ enum IdmsaAuth {
                                        anisette: anisette, server: server, importedIdentity: importedIdentity,
                                        idmsaCookies: pendingCookies, idmsaSessionID: sessionID, idmsaScnt: scnt,
                                        idmsaServiceKey: serviceKey, idmsaPhoneID: phoneID, idmsaPhoneMode: phoneMode,
-                                       idmsaAuthAttributes: authAttributes)
+                                       idmsaAuthAttributes: authAttributes, idmsaFrameID: state.frameID,
+                                       idmsaSessionToken: state.sessionToken, idmsaTrustToken: state.trustToken,
+                                       idmsaAccountCountry: state.accountCountry)
         let message = phoneID != nil
             ? "Apple sent a six-digit code by SMS to your trusted phone number. Type it below."
             : "Apple sent a six-digit code to your trusted devices. Type it below."
@@ -460,14 +581,11 @@ enum IdmsaAuth {
                                               anisetteSource: anisetteSource(server: server, imported: importedIdentity))
     }
 
-    private static func authOptions(sessionID: String, scnt: String, authAttributes: String, serviceKey: String,
+    private static func authOptions(state: inout SessionState, serviceKey: String,
                                     anisette: AnisetteHeaders) async throws -> (phones: [[String: Any]], noTrustedDevices: Bool) {
-        var headers = baseHeaders(anisette: anisette, serviceKey: serviceKey, srpOrigin: false)
-        headers["Accept"] = "application/json"
-        headers["X-Apple-ID-Session-Id"] = sessionID
-        headers["scnt"] = scnt
-        if !authAttributes.isEmpty { headers["X-Apple-Auth-Attributes"] = authAttributes }
+        let headers = srpHeaders(anisette: anisette, serviceKey: serviceKey, state: state)
         let result = try await send(try makeURL(base), method: "GET", headers: headers, body: nil)
+        state.extract(from: result.response)
         guard result.status == 200, let json = (try? JSONSerialization.jsonObject(with: result.data)) as? [String: Any] else {
             throw appleError(result, step: "auth options")
         }
@@ -476,15 +594,13 @@ enum IdmsaAuth {
         return (phones, noTrusted)
     }
 
-    private static func requestPhoneCode(phoneID: Int, mode: String, sessionID: String, scnt: String,
-                                         authAttributes: String, serviceKey: String, anisette: AnisetteHeaders) async throws {
-        var headers = baseHeaders(anisette: anisette, serviceKey: serviceKey, srpOrigin: false)
-        headers["X-Apple-ID-Session-Id"] = sessionID
-        headers["scnt"] = scnt
-        if !authAttributes.isEmpty { headers["X-Apple-Auth-Attributes"] = authAttributes }
+    private static func requestPhoneCode(phoneID: Int, mode: String, state: inout SessionState,
+                                         serviceKey: String, anisette: AnisetteHeaders) async throws {
+        let headers = srpHeaders(anisette: anisette, serviceKey: serviceKey, state: state)
         let payload: [String: Any] = ["phoneNumber": ["id": phoneID], "mode": mode]
         let result = try await send(try makeURL(base + "/verify/phone"), method: "PUT",
                                     headers: headers, body: try JSONSerialization.data(withJSONObject: payload))
+        state.extract(from: result.response)
         guard (200..<300).contains(result.status) else { throw appleError(result, step: "verify/phone") }
     }
 
