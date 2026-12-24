@@ -449,7 +449,16 @@ final class ExtraCapabilitiesModel: ObservableObject {
                     : session.anisetteSource
                 append("Two-factor code: ok. Sign in (\(method)): ok. Anisette: \(source).")
                 log("two-factor ok")
-                await requestAndReinstall(session: session)
+                let team: DevTeam
+                do {
+                    team = try await ExtraCapabilities.resolveTeam(session: session)
+                } catch {
+                    let signedInMethod = session.isIdmsa ? "idmsa cookies" : "GrandSlam fallback"
+                    finish("List teams (\(signedInMethod)): failed: \(error.localizedDescription)")
+                    return
+                }
+                append("Signed in as \(team.name) (\(team.id)).")
+                await requestAndReinstall(session: session, team: team)
             } catch {
                 busy = false
                 append("Two-factor code: failed: \(error.localizedDescription)")
@@ -543,7 +552,7 @@ final class ExtraCapabilitiesModel: ObservableObject {
         return nil
     }
 
-    private func requestAndReinstall(session initial: DeveloperSession) async {
+    private func requestAndReinstall(session initial: DeveloperSession, team: DevTeam) async {
         var session = initial
         status = "Listing App IDs…"
         let selection: ExtraCapabilities.AppIDSelection
