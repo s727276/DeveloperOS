@@ -345,6 +345,11 @@ enum IdmsaAuth {
         let initResult = try await send(try makeURL(base + "/signin/init"), method: "POST",
                                         headers: initHeaders, body: try JSONSerialization.data(withJSONObject: initBody))
         guard initResult.status == 200 else { throw appleError(initResult, step: "signin/init") }
+        // Apple returns the session headers on signin/init. Keep them for signin/complete
+        // so Apple can tie the SRP answer to the same sign-in session.
+        let initResponseHeaders = normalizedHeaders(initResult.response)
+        let initSessionID = headerValue(initResponseHeaders, "X-Apple-ID-Session-Id")
+        let initScnt = headerValue(initResponseHeaders, "scnt")
         guard let initJSON = (try? JSONSerialization.jsonObject(with: initResult.data)) as? [String: Any],
               let saltB64 = initJSON["salt"] as? String, let salt = Data(base64Encoded: saltB64),
               let bB64 = initJSON["b"] as? String, let serverB = Data(base64Encoded: bB64),
@@ -381,6 +386,8 @@ enum IdmsaAuth {
         var completeHeaders = baseHeaders(anisette: anisette, serviceKey: serviceKey, srpOrigin: true)
         completeHeaders["X-Requested-With"] = "XMLHttpRequest"
         if let hc { completeHeaders["X-Apple-HC"] = hc }
+        if !initSessionID.isEmpty { completeHeaders["X-Apple-ID-Session-Id"] = initSessionID }
+        if !initScnt.isEmpty { completeHeaders["scnt"] = initScnt }
         let complete = try await send(try makeURL(base + "/signin/complete?isRememberMeEnabled=false"), method: "POST",
                                       headers: completeHeaders, body: try JSONSerialization.data(withJSONObject: completeBody))
 
@@ -397,10 +404,13 @@ enum IdmsaAuth {
         guard complete.status == 409 else { throw appleError(complete, step: "signin/complete") }
 
         let challengeHeaders = normalizedHeaders(complete.response)
-        let sessionID = headerValue(challengeHeaders, "X-Apple-ID-Session-Id")
-        let scnt = headerValue(challengeHeaders, "scnt")
+        var sessionID = headerValue(challengeHeaders, "X-Apple-ID-Session-Id")
+        var scnt = headerValue(challengeHeaders, "scnt")
         let authAttributes = headerValue(challengeHeaders, "X-Apple-Auth-Attributes")
         let challengeCookies = responseCookies(complete.response)
+        // Some answers omit the session headers. Use the signin/init values in that case.
+        if sessionID.isEmpty { sessionID = initSessionID }
+        if scnt.isEmpty { scnt = initScnt }
         if sessionID.isEmpty || scnt.isEmpty {
             let missing = [
                 sessionID.isEmpty ? "X-Apple-ID-Session-Id" : nil,
@@ -408,7 +418,10 @@ enum IdmsaAuth {
             ].compactMap { $0 }.joined(separator: ", ")
             log("two-factor: HTTP \(complete.status), missing \(missing); headers seen: \(headerNames(complete.response))")
             let detail = responseDetail(complete)
-            throw DeveloperServicesError.message("Apple asked for a verification code but sent no session headers (HTTP \(complete.status)\(detail.isEmpty ? "" : ": \(detail)")).")
+            throw DeveloperServicesError.message("Apple asked for a verification code but sent no session headers (\(statusText(complete))\(detail.isEmpty ? "" : ": \(detail)")).")
+        }
+        if headerValue(challengeHeaders, "X-Apple-ID-Session-Id").isEmpty || headerValue(challengeHeaders, "scnt").isEmpty {
+            log("two-factor: 409 headers missing; using signin/init session headers")
         }
         log("two-factor required")
 
@@ -549,6 +562,12 @@ enum IdmsaAuth {
         if message.isEmpty { message = (json["error"] as? String) ?? (json["userString"] as? String) ?? "" }
         let authType = (json["authType"] as? String) ?? ""
         return (code, message, authType)
+    }
+
+    /// HTTP status for result lines. Adds Apple's authType when Apple sends one (for example hsa2).
+    private static func statusText(_ result: HTTPResult) -> String {
+        let authType = serviceFields(result).authType
+        return authType.isEmpty ? "HTTP \(result.status)" : "HTTP \(result.status) (\(authType))"
     }
 
     private static func appleError(_ result: HTTPResult, step: String) -> Error {
