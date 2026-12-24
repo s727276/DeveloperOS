@@ -37,28 +37,47 @@ struct CapabilityResult {
     let status: Int?
     let detail: String
 
-    /// One plain short line for VoiceOver. Each line names its step and shows
-    /// Apple's HTTP status and short detail when the request failed.
+    /// One plain short line for VoiceOver. Each line starts with the request
+    /// name and ok/failed, then Apple's HTTP status and short detail on failure.
     var line: String {
-        if ok { return "\(capability.title) request: enabled by Apple" }
+        let name = "\(capability.title) request"
+        if ok { return "\(name): ok" }
         let reason = detail.trimmingCharacters(in: .whitespacesAndNewlines)
         let why = reason.isEmpty ? "Apple did not say why." : reason
         if let status, status > 0 {
-            return "\(capability.title) request: failed: HTTP \(status): \(why)"
+            return "\(name): failed. HTTP \(status): \(why)"
         }
-        return "\(capability.title) request: failed: \(why)"
+        return "\(name): failed. \(why)"
     }
 }
 
-/// The saved Apple ID session for the Developer Portal: only the idmsa cookies.
-/// The password never goes in this store and is never logged.
+/// The saved Apple ID session for the Developer Portal: idmsa cookies or a
+/// GrandSlam developer token. The password never goes in this store and is never logged.
 enum DeveloperSessionStore {
     private static let cookiesAccount = "macbox.dev.cookies"
+    private static let grandSlamAccount = "macbox.dev.grandslam"
+
+    struct GrandSlamSession: Codable {
+        let appleID: String
+        let dsid: String
+        let gsToken: String
+    }
 
     static func save(_ session: DeveloperSession) {
-        guard !session.idmsaCookies.isEmpty,
-              let data = try? JSONEncoder().encode(session.idmsaCookies) else { return }
-        VibeKeychain.saveData(data, account: cookiesAccount)
+        if !session.idmsaCookies.isEmpty,
+           let data = try? JSONEncoder().encode(session.idmsaCookies) {
+            VibeKeychain.saveData(data, account: cookiesAccount)
+        } else {
+            VibeKeychain.saveData(Data(), account: cookiesAccount)
+        }
+        if !session.dsid.isEmpty, !session.gsToken.isEmpty,
+           let data = try? JSONEncoder().encode(GrandSlamSession(appleID: session.appleID,
+                                                                 dsid: session.dsid,
+                                                                 gsToken: session.gsToken)) {
+            VibeKeychain.saveData(data, account: grandSlamAccount)
+        } else {
+            VibeKeychain.saveData(Data(), account: grandSlamAccount)
+        }
     }
 
     static func cookies() -> [String: String] {
@@ -67,6 +86,12 @@ enum DeveloperSessionStore {
             return [:]
         }
         return cookies
+    }
+
+    static func grandSlam() -> GrandSlamSession? {
+        guard let data = VibeKeychain.readData(account: grandSlamAccount),
+              let saved = try? JSONDecoder().decode(GrandSlamSession.self, from: data) else { return nil }
+        return saved
     }
 }
 
@@ -93,7 +118,7 @@ enum ExtraCapabilities {
     struct SavedSessionOutcome {
         let session: DeveloperSession?
         let teams: [DevTeam]
-        let note: String
+        let lines: [String]
     }
 
     /// The Apple ID and password the user already saved in MacBox. Onboarding
@@ -133,6 +158,21 @@ enum ExtraCapabilities {
             : "server \(host)"
     }
 
+    static func methodName(isIdmsa: Bool) -> String { isIdmsa ? "idmsa" : "GrandSlam" }
+
+    static func sentence(_ text: String) -> String {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return "" }
+        if clean.hasSuffix(".") || clean.hasSuffix("!") || clean.hasSuffix("?") { return clean }
+        return clean + "."
+    }
+
+    static func signInLine(method: String, status: String, detail: String = "") -> String {
+        let base = "\(method): \(status)."
+        let extra = sentence(detail)
+        return extra.isEmpty ? base : "\(base) \(extra)"
+    }
+
     /// A newly fetched anisette header set. The one-time password expires, so the
     /// caller gets a new one for every capability request. The source text names
     /// the server or the imported on-device SideStore identity, for result lines.
@@ -166,36 +206,69 @@ enum ExtraCapabilities {
         throw DeveloperServicesError.message("No anisette server answered. Last error: \(lastFailure). On-device anisette is off in this build.")
     }
 
-    /// Reuse the saved idmsa cookies when Apple still accepts them. Returns the
-    /// team list from the same request so no extra team request is needed. The
-    /// app's live Apple cookies from the onboarding sign-in count too.
+    /// Reuse the saved GrandSlam token or idmsa cookies when Apple still accepts
+    /// them. A GrandSlam-only session counts as signed in. Returns the team list
+    /// from the same request so no extra team request is needed. The app's live
+    /// Apple cookies from the onboarding sign-in count too.
     static func reuseSavedSession(appleID: String) async -> SavedSessionOutcome {
+        if let saved = DeveloperSessionStore.grandSlam(),
+           saved.appleID.caseInsensitiveCompare(appleID) == .orderedSame,
+           !saved.dsid.isEmpty, !saved.gsToken.isEmpty {
+            let anisette: AnisetteResult
+            do {
+                anisette = try await freshAnisette()
+            } catch {
+                HengeLog.log("onboarding", "capabilities: saved GrandSlam session skipped, no anisette")
+                return SavedSessionOutcome(session: nil, teams: [],
+                                           lines: [signInLine(method: "GrandSlam", status: "failed", detail: error.localizedDescription),
+                                                   "Signing in again."])
+            }
+            var session = DeveloperSession(appleID: appleID, dsid: saved.dsid, gsToken: saved.gsToken,
+                                           anisette: anisette.headers)
+            session.authMethod = "GrandSlam"
+            session.anisetteSource = anisette.source
+            do {
+                let teams = try await DeveloperServices.teams(session)
+                HengeLog.log("onboarding", "capabilities: saved GrandSlam session is still good")
+                return SavedSessionOutcome(session: session, teams: teams,
+                                           lines: [signInLine(method: "GrandSlam", status: "successfully authenticated"),
+                                                   "Saved session accepted. Anisette: \(anisette.source)."])
+            } catch {
+                HengeLog.log("onboarding", "capabilities: saved GrandSlam session was not accepted, signing in again")
+                return SavedSessionOutcome(session: nil, teams: [],
+                                           lines: [signInLine(method: "GrandSlam", status: "failed", detail: error.localizedDescription),
+                                                   "Signing in again."])
+            }
+        }
         var cookies = DeveloperSessionStore.cookies()
         let fromStore = !cookies.isEmpty
         if cookies.isEmpty { cookies = IdmsaAuth.appleCookies() }
-        guard !cookies.isEmpty else { return SavedSessionOutcome(session: nil, teams: [], note: "") }
+        guard !cookies.isEmpty else { return SavedSessionOutcome(session: nil, teams: [], lines: []) }
         let anisette: AnisetteResult
         do {
             anisette = try await freshAnisette()
         } catch {
             HengeLog.log("onboarding", "capabilities: saved session skipped, no anisette")
             return SavedSessionOutcome(session: nil, teams: [],
-                                      note: "Saved session: failed: \(error.localizedDescription) Signing in again.")
+                                       lines: [signInLine(method: "idmsa", status: "failed", detail: error.localizedDescription),
+                                               "Signing in again."])
         }
         var session = DeveloperSession(appleID: appleID, dsid: "", gsToken: "",
                                        anisette: anisette.headers, idmsaCookies: cookies)
-        session.authMethod = "idmsa cookies"
+        session.authMethod = "idmsa"
         session.anisetteSource = anisette.source
         do {
             let teams = try await DeveloperServices.teams(session)
             let which = fromStore ? "saved idmsa cookies" : "Apple cookies from this app"
             HengeLog.log("onboarding", "capabilities: saved developer session is still good")
             return SavedSessionOutcome(session: session, teams: teams,
-                                      note: "Saved session: ok (\(which)). Anisette: \(anisette.source)")
+                                       lines: [signInLine(method: "idmsa", status: "successfully authenticated"),
+                                               "Saved session accepted (\(which)). Anisette: \(anisette.source)."])
         } catch {
             HengeLog.log("onboarding", "capabilities: saved developer session was not accepted, signing in again")
             return SavedSessionOutcome(session: nil, teams: [],
-                                      note: "Saved session: failed: \(error.localizedDescription) Signing in again.")
+                                       lines: [signInLine(method: "idmsa", status: "failed", detail: error.localizedDescription),
+                                               "Signing in again."])
         }
     }
 
@@ -433,7 +506,7 @@ final class ExtraCapabilitiesModel: ObservableObject {
             announce(status)
             return
         }
-        let method = p.isIdmsa ? "idmsa cookies" : "GrandSlam fallback"
+        let method = ExtraCapabilities.methodName(isIdmsa: p.isIdmsa)
         busy = true
         status = "Checking the code…"
         announce(status)
@@ -447,21 +520,21 @@ final class ExtraCapabilitiesModel: ObservableObject {
                 let source = session.anisetteSource.isEmpty
                     ? ExtraCapabilities.anisetteSource(server: p.server, imported: p.importedIdentity)
                     : session.anisetteSource
-                append("Two-factor code: ok. Sign in (\(method)): ok. Anisette: \(source).")
+                append(ExtraCapabilities.signInLine(method: method, status: "successfully authenticated"))
+                append("Anisette: \(source.isEmpty ? "not recorded" : source).")
                 log("two-factor ok")
                 let team: DevTeam
                 do {
                     team = try await ExtraCapabilities.resolveTeam(session: session)
                 } catch {
-                    let signedInMethod = session.isIdmsa ? "idmsa cookies" : "GrandSlam fallback"
-                    finish("List teams (\(signedInMethod)): failed: \(error.localizedDescription)")
+                    finish("List teams: failed. \(ExtraCapabilities.sentence(error.localizedDescription))")
                     return
                 }
-                append("Signed in as \(team.name) (\(team.id)).")
+                append("List teams: ok. Team \(team.name) (\(team.id)).")
                 await requestAndReinstall(session: session, team: team)
             } catch {
                 busy = false
-                append("Two-factor code: failed: \(error.localizedDescription)")
+                append(ExtraCapabilities.signInLine(method: method, status: "failed", detail: error.localizedDescription))
                 log("two-factor failed")
             }
         }
@@ -469,29 +542,28 @@ final class ExtraCapabilitiesModel: ObservableObject {
 
     private func run() async {
         guard let credentials = ExtraCapabilities.savedCredentials() else {
-            finish("Sign in: failed: Save your Apple ID and password in Settings first.")
+            finish("Sign in: failed. Save your Apple ID and password in Settings first.")
             return
         }
         let saved = await ExtraCapabilities.reuseSavedSession(appleID: credentials.appleID)
-        if !saved.note.isEmpty { append(saved.note) }
+        for line in saved.lines { append(line) }
         if let savedSession = saved.session {
             do {
                 let team = try ExtraCapabilities.chooseTeam(from: saved.teams)
-                append("Signed in as \(team.name) (\(team.id)).")
+                append("List teams: ok. Team \(team.name) (\(team.id)).")
                 await requestAndReinstall(session: savedSession, team: team)
             } catch {
-                finish("Choose team: failed: \(error.localizedDescription)")
+                finish("Choose team: failed. \(ExtraCapabilities.sentence(error.localizedDescription))")
             }
             return
         }
         guard let session = await signIn(credentials: credentials) else { return }
         do {
             let team = try await ExtraCapabilities.resolveTeam(session: session)
-            append("Signed in as \(team.name) (\(team.id)).")
+            append("List teams: ok. Team \(team.name) (\(team.id)).")
             await requestAndReinstall(session: session, team: team)
         } catch {
-            let method = session.isIdmsa ? "idmsa cookies" : "GrandSlam fallback"
-            finish("List teams (\(method)): failed: \(error.localizedDescription)")
+            finish("List teams: failed. \(ExtraCapabilities.sentence(error.localizedDescription))")
         }
     }
 
@@ -500,38 +572,50 @@ final class ExtraCapabilitiesModel: ObservableObject {
     private func signIn(credentials: ExtraCapabilities.Credentials) async -> DeveloperSession? {
         var result: DeveloperServices.SignInResult?
         var usedFallback = false
+        var fallbackReason: String?
         do {
             result = try await IdmsaAuth.signIn(appleID: credentials.appleID,
                                                 password: credentials.password,
                                                 maxAttempts: 1)
         } catch let fallback as IdmsaAuth.Fallback {
-            append("Sign in (idmsa cookies): failed: \(fallback.reason) Trying GrandSlam fallback once.")
-            log("sign in idmsa unavailable: \(fallback.reason)")
+            fallbackReason = fallback.reason
+        } catch {
+            let message = error.localizedDescription
+            let lower = message.lowercased()
+            if lower.contains("unable to sign you in") || lower.contains("try again later") {
+                // Apple refused the web sign-in service for now. That is not a wrong password.
+                fallbackReason = message
+            } else {
+                finish(ExtraCapabilities.signInLine(method: "idmsa", status: "failed", detail: message))
+                log("idmsa sign in failed")
+                return nil
+            }
+        }
+        if let reason = fallbackReason {
+            append(ExtraCapabilities.signInLine(method: "idmsa", status: "failed", detail: reason))
+            log("sign in idmsa unavailable: \(reason)")
             do {
                 result = try await SideSignAuth.signIn(appleID: credentials.appleID,
                                                        password: credentials.password,
                                                        maxAttempts: 1)
                 usedFallback = true
             } catch {
-                finish("Sign in (GrandSlam fallback): failed: \(error.localizedDescription)")
+                finish(ExtraCapabilities.signInLine(method: "GrandSlam", status: "failed", detail: error.localizedDescription))
                 log("GrandSlam sign in failed")
                 return nil
             }
-        } catch {
-            finish("Sign in (idmsa cookies): failed: \(error.localizedDescription)")
-            log("idmsa sign in failed")
-            return nil
         }
         guard let result else { return nil }
         return handleSignInResult(result, usedFallback: usedFallback)
     }
 
     private func handleSignInResult(_ result: DeveloperServices.SignInResult, usedFallback: Bool) -> DeveloperSession? {
-        let method = usedFallback ? "GrandSlam fallback" : "idmsa cookies"
+        let method = usedFallback ? "GrandSlam" : "idmsa"
         if let signedIn = result.session {
             DeveloperSessionStore.save(signedIn)
             let source = !signedIn.anisetteSource.isEmpty ? signedIn.anisetteSource : result.anisetteSource
-            append("Sign in (\(method)): ok. Anisette: \(source.isEmpty ? "not recorded" : source).")
+            append(ExtraCapabilities.signInLine(method: method, status: "successfully authenticated"))
+            append("Anisette: \(source.isEmpty ? "not recorded" : source).")
             log("sign in ok with \(method)")
             return signedIn
         }
@@ -542,13 +626,14 @@ final class ExtraCapabilitiesModel: ObservableObject {
             let source = !result.anisetteSource.isEmpty
                 ? result.anisetteSource
                 : ExtraCapabilities.anisetteSource(server: p.server, imported: p.importedIdentity)
-            append("Sign in (\(method)): code needed. Anisette: \(source).")
+            append(ExtraCapabilities.signInLine(method: method, status: "enter authentication code"))
+            append("Anisette: \(source.isEmpty ? "not recorded" : source).")
             status = result.message ?? "Apple sent a six-digit code. Type it, then tap Continue."
             announce(status)
             log("two-factor required")
             return nil
         }
-        finish("Sign in (\(method)): failed: Apple did not finish the sign in.")
+        finish(ExtraCapabilities.signInLine(method: method, status: "failed", detail: "Apple did not finish the sign in."))
         return nil
     }
 
@@ -559,12 +644,12 @@ final class ExtraCapabilitiesModel: ObservableObject {
         do {
             selection = try await ExtraCapabilities.resolveAppID(session: session, team: team)
         } catch {
-            finish("List App IDs: failed: \(error.localizedDescription)")
+            finish("List App IDs: failed. \(ExtraCapabilities.sentence(error.localizedDescription))")
             return
         }
         let appID = selection.appID
         append("List App IDs: ok. Using \(appID.identifier)\(selection.isHelperOnly ? " (JIT helper)" : "").")
-        let method = session.isIdmsa ? "idmsa cookies" : "GrandSlam fallback"
+        let method = ExtraCapabilities.methodName(isIdmsa: session.isIdmsa)
         append("Request auth: \(method).")
         status = "Asking Apple about \(appID.identifier)…"
         announce(status)
@@ -575,7 +660,7 @@ final class ExtraCapabilitiesModel: ObservableObject {
             do {
                 fresh = try await ExtraCapabilities.freshAnisette()
             } catch {
-                append("Anisette (\(capability.title) request): failed: \(error.localizedDescription)")
+                append("\(capability.title) request: failed. \(ExtraCapabilities.sentence(error.localizedDescription))")
                 log("\(capability.rawValue): no anisette")
                 continue
             }
@@ -617,7 +702,7 @@ final class ExtraCapabilitiesModel: ObservableObject {
             append(line)
             log("reinstall failed: \(line)")
         } catch {
-            let line = "Re-sign: failed: \(error.localizedDescription)"
+            let line = "Re-sign: failed. \(ExtraCapabilities.sentence(error.localizedDescription))"
             append(line)
             log("reinstall failed: \(error.localizedDescription)")
         }
