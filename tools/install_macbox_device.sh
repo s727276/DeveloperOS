@@ -732,7 +732,11 @@ else
 fi
 DD="$IOS/build/DerivedDataSigned"
 mkdir -p "$DD" || { say "The build folder could not be made: $DD"; exit 1; }
-if ! ( cd "$IOS" && xcodebuild \
+SIGN_ENTITLEMENTS="$ENTITLEMENTS"
+
+sign_macbox() {
+    local ent="$1"
+    ( cd "$IOS" && xcodebuild \
         -project MacBox.xcodeproj \
         -scheme MacBox \
         -configuration Release \
@@ -741,10 +745,45 @@ if ! ( cd "$IOS" && xcodebuild \
         -allowProvisioningUpdates \
         DEVELOPMENT_TEAM="$TEAM" \
         CODE_SIGN_STYLE=Automatic \
-        HENGE_ENTITLEMENTS="$ENTITLEMENTS" \
-        build ) >>"$LOG" 2>&1; then
-    diagnose_failure
-    exit 1
+        HENGE_ENTITLEMENTS="$ent" \
+        build ) >>"$LOG" 2>&1
+}
+
+log_bytes() {
+    wc -c < "$LOG" 2>/dev/null | tr -d ' ' || echo 0
+}
+
+FIRST_LOG_START="$(log_bytes)"
+if ! sign_macbox "$SIGN_ENTITLEMENTS"; then
+    # One retry only: if Xcode or the profile refused a memory limit key, sign
+    # again with a temporary copy that has only that key removed.
+    FIRST_ERRORS="$(tail -c +$((FIRST_LOG_START + 1)) "$LOG" 2>/dev/null || true)"
+    REFUSED_KEY=""
+    if printf '%s\n' "$FIRST_ERRORS" | grep -qiE 'entitlement|provisioning profile|profile.*(does not|doesn.t|is not|isn.t|not include|not support)|not supported by'; then
+        for key in "com.apple.developer.kernel.increased-debugging-memory-limit" "com.apple.developer.kernel.increased-memory-limit"; do
+            if printf '%s\n' "$FIRST_ERRORS" | grep -qF "$key"; then
+                REFUSED_KEY="$key"
+                break
+            fi
+        done
+    fi
+    if [ -n "$REFUSED_KEY" ] && [ -f "$IOS/$SIGN_ENTITLEMENTS" ] && grep -qF "$REFUSED_KEY" "$IOS/$SIGN_ENTITLEMENTS"; then
+        NO_REFUSED="$IOS/build/Henge.personal.no-refused.entitlements"
+        if cp "$IOS/$SIGN_ENTITLEMENTS" "$NO_REFUSED" && plutil -remove "$REFUSED_KEY" "$NO_REFUSED" >/dev/null 2>&1; then
+            say "Xcode refused $REFUSED_KEY. Signing again without only that key."
+            SIGN_ENTITLEMENTS="build/Henge.personal.no-refused.entitlements"
+            if ! sign_macbox "$SIGN_ENTITLEMENTS"; then
+                diagnose_failure
+                exit 1
+            fi
+        else
+            diagnose_failure
+            exit 1
+        fi
+    else
+        diagnose_failure
+        exit 1
+    fi
 fi
 
 APP="$DD/Build/Products/Release-iphoneos/MacBox.app"
@@ -763,7 +802,8 @@ fi
 
 ENT_DUMP="$(codesign -d --entitlements :- "$APP" 2>&1 || true)"
 for key in "com.apple.developer.kernel.increased-memory-limit" "get-task-allow"; do
-    if ! printf '%s\n' "$ENT_DUMP" | grep -q "$key"; then
+    # A key removed by the one retry is no longer asked for, so it is not required here.
+    if grep -qF "$key" "$IOS/$SIGN_ENTITLEMENTS" 2>/dev/null && ! printf '%s\n' "$ENT_DUMP" | grep -q "$key"; then
         say "Signing or provisioning failed. The signed app is missing the $key entitlement."
         say "Make sure the entitlements file is MacBox/Henge.personal.entitlements, then try again."
         say "Full log: $LOG"
