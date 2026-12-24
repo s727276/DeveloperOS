@@ -31,6 +31,11 @@ enum IdmsaAuth {
     /// Apple refused the anisette identity itself (for example code -29004).
     private struct IdentityRefused: Error {
         let code: Int
+        let status: Int
+        let detail: String
+        var summary: String {
+            "code \(code), HTTP \(status)\(detail.isEmpty ? "" : ": \(detail)")"
+        }
     }
 
     static func log(_ line: String) { HengeLog.log("onboarding", "idmsa: \(line)") }
@@ -134,7 +139,8 @@ enum IdmsaAuth {
         } catch let fallback as Fallback {
             throw fallback
         } catch {
-            throw Fallback(reason: "Could not reach Apple's sign-in service.")
+            let host = url.host ?? "idmsa.apple.com"
+            throw Fallback(reason: "Could not reach Apple's sign-in service (\(host)). Check the network and try again.")
         }
     }
 
@@ -156,7 +162,7 @@ enum IdmsaAuth {
 
     // MARK: Entry points
 
-    static func signIn(appleID rawAppleID: String, password: String) async throws -> DeveloperServices.SignInResult {
+    static func signIn(appleID rawAppleID: String, password: String, maxAttempts attemptLimit: Int = 4) async throws -> DeveloperServices.SignInResult {
         let appleID = rawAppleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !appleID.isEmpty, !password.isEmpty else {
             throw DeveloperServicesError.message("Type your Apple ID and password first.")
@@ -165,7 +171,7 @@ enum IdmsaAuth {
         clearAppleCookies()
         let serviceKey = await serviceKey()
         let servers = AnisetteSettings.signInServers
-        let maxAttempts = 4
+        let maxAttempts = max(1, attemptLimit)
         var attempts = 0
         var nextServer = 0
         var lastError: Error?
@@ -238,9 +244,9 @@ enum IdmsaAuth {
         }
         if let refused = lastError as? IdentityRefused {
             if refused.code == SideSignAuth.anisetteIdentityRefusedCode {
-                throw DeveloperServicesError.message("Apple refused the anisette identity (code -29004) with web sign-in. Check the anisette server in Settings, or tap Skip for now.")
+                throw DeveloperServicesError.message("Apple refused the anisette identity (\(refused.summary)) with web sign-in. Check the anisette server in Settings, or tap Skip for now.")
             }
-            throw DeveloperServicesError.message("Apple refused the anisette data (\(refused.code)) with web sign-in. Check the anisette server in Settings, or tap Skip for now.")
+            throw DeveloperServicesError.message("Apple refused the anisette data (\(refused.summary)) with web sign-in. Check the anisette server in Settings, or tap Skip for now.")
         }
         if let error = lastError {
             throw DeveloperServicesError.message("Could not sign in. \(error.localizedDescription)")
@@ -290,15 +296,19 @@ enum IdmsaAuth {
         }
         let trust = try await send(trustURL, method: "GET", headers: headers, body: nil)
         guard (200..<300).contains(trust.status) else {
+            let fields = serviceFields(trust)
+            let detail = fields.message.isEmpty ? "" : ": \(String(fields.message.prefix(200)))"
             log("two-factor: trust answered HTTP \(trust.status)")
-            throw DeveloperServicesError.message("Apple accepted the code but did not finish the session (HTTP \(trust.status)). Sign in again.")
+            throw DeveloperServicesError.message("Apple accepted the code but did not finish the session (HTTP \(trust.status)\(detail)). Sign in again.")
         }
         let cookies = appleCookies()
         guard !cookies.isEmpty else {
             throw DeveloperServicesError.message("Apple accepted the code but sent no session. Sign in again.")
         }
         log("two-factor: ok")
-        return DeveloperSession(appleID: pending.appleID, dsid: "", gsToken: "", anisette: anisette, idmsaCookies: cookies)
+        return DeveloperSession(appleID: pending.appleID, dsid: "", gsToken: "", anisette: anisette, idmsaCookies: cookies,
+                                authMethod: "idmsa cookies",
+                                anisetteSource: anisetteSource(server: pending.server, imported: pending.importedIdentity))
     }
 
     // MARK: SRP and two-factor
@@ -362,8 +372,11 @@ enum IdmsaAuth {
             let cookies = appleCookies()
             guard !cookies.isEmpty else { throw Fallback(reason: "Apple's web sign-in sent no session cookie.") }
             log("sign in: ok")
-            return DeveloperServices.SignInResult(session: DeveloperSession(appleID: appleID, dsid: "", gsToken: "", anisette: anisette, idmsaCookies: cookies),
-                                                  pending: nil, message: nil)
+            let source = anisetteSource(server: server, imported: importedIdentity)
+            return DeveloperServices.SignInResult(session: DeveloperSession(appleID: appleID, dsid: "", gsToken: "", anisette: anisette, idmsaCookies: cookies,
+                                                                            authMethod: "idmsa cookies", anisetteSource: source),
+                                                  pending: nil, message: nil,
+                                                  method: "idmsa cookies", anisetteSource: source)
         }
         guard complete.status == 409 else { throw appleError(complete, step: "signin/complete") }
 
@@ -398,7 +411,9 @@ enum IdmsaAuth {
         let message = phoneID != nil
             ? "Apple sent a six-digit code by SMS to your trusted phone number. Type it below."
             : "Apple sent a six-digit code to your trusted devices. Type it below."
-        return DeveloperServices.SignInResult(session: nil, pending: pending, message: message)
+        return DeveloperServices.SignInResult(session: nil, pending: pending, message: message,
+                                              method: "idmsa cookies",
+                                              anisetteSource: anisetteSource(server: server, imported: importedIdentity))
     }
 
     private static func authOptions(sessionID: String, scnt: String, serviceKey: String,
@@ -506,48 +521,51 @@ enum IdmsaAuth {
     private static func appleError(_ result: HTTPResult, step: String) -> Error {
         let fields = serviceFields(result)
         log("\(step): HTTP \(result.status), code \(fields.code.isEmpty ? "none" : fields.code)")
+        let detail = String(fields.message.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        let summary = detail.isEmpty ? "HTTP \(result.status)" : "HTTP \(result.status): \(detail)"
         if result.status == 412 || ["sa", "hsa", "non-sa", "hsa2"].contains(fields.authType) {
-            return DeveloperServicesError.message("Apple asks you to sign in at appleid.apple.com or developer.apple.com and accept the Apple ID and Privacy statement, then try again.")
+            return DeveloperServicesError.message("Apple asks you to sign in at appleid.apple.com or developer.apple.com and accept the Apple ID and Privacy statement, then try again (\(summary)).")
         }
         if ["-29004", "-80043", "-80045", "-80046", "-22410", "-22421", "-23782"].contains(fields.code) {
-            return IdentityRefused(code: Int(fields.code) ?? 0)
+            return IdentityRefused(code: Int(fields.code) ?? 0, status: result.status, detail: detail)
         }
         if fields.code == "-20751" || fields.message.lowercased().contains("locked") {
-            return DeveloperServicesError.message("Apple locked this Apple ID. Unlock it at iforgot.apple.com and try again.")
+            return DeveloperServicesError.message("Apple locked this Apple ID (\(summary)). Unlock it at iforgot.apple.com and try again.")
         }
         if result.status == 429 || ["-21668", "-20102", "-22411"].contains(fields.code) || fields.message.lowercased().contains("too many") {
-            return DeveloperServicesError.message("Too many attempts. Wait a few minutes and try again.")
+            return DeveloperServicesError.message("Too many attempts (\(summary)). Wait a few minutes and try again.")
         }
         if result.status == 401 || result.status == 403 || ["-20101", "-22406", "-20970", "-20209", "-20301"].contains(fields.code) {
-            let extra = fields.message.isEmpty ? "" : " Apple says: \(fields.message)"
-            return DeveloperServicesError.message("Apple did not accept the Apple ID or password. Check them and try again.\(extra)")
+            return DeveloperServicesError.message("Apple did not accept the Apple ID or password (\(summary)). Check them and try again.")
         }
         if result.status == 404 || result.status == 408 || result.status >= 500 {
-            return Fallback(reason: "Apple's web sign-in service answered HTTP \(result.status).")
+            return Fallback(reason: "Apple's web sign-in service answered \(summary).")
         }
-        if !fields.message.isEmpty {
-            return DeveloperServicesError.message("Apple did not sign in: \(fields.message)")
+        if !detail.isEmpty {
+            return DeveloperServicesError.message("Apple did not sign in (\(summary)).")
         }
-        return Fallback(reason: "Apple's web sign-in service answered HTTP \(result.status).")
+        return Fallback(reason: "Apple's web sign-in service answered HTTP \(result.status) and no detail.")
     }
 
     private static func twoFactorError(_ result: HTTPResult) -> Error {
         let fields = serviceFields(result)
         log("two-factor: HTTP \(result.status), code \(fields.code.isEmpty ? "none" : fields.code)")
         let lower = fields.message.lowercased()
+        let detail = String(fields.message.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        let summary = detail.isEmpty ? "HTTP \(result.status)" : "HTTP \(result.status): \(detail)"
         if result.status == 429 || ["-21668", "-20102", "-22411"].contains(fields.code) || lower.contains("too many") {
-            return DeveloperServicesError.message("Too many attempts. Wait a few minutes and try again.")
+            return DeveloperServicesError.message("Too many attempts (\(summary)). Wait a few minutes and try again.")
         }
         if lower.contains("incorrect") || lower.contains("invalid code") || result.status == 400 || fields.code == "-21669" {
-            return DeveloperServicesError.message("That code was not right. Try again.")
+            return DeveloperServicesError.message("That code was not right (\(summary)). Try again.")
         }
         if result.status == 401 || result.status == 403 {
-            return DeveloperServicesError.message("Apple did not accept the code because the sign-in expired. Sign in again to get a new code.")
+            return DeveloperServicesError.message("Apple did not accept the code because the sign-in expired (\(summary)). Sign in again to get a new code.")
         }
-        if !fields.message.isEmpty {
-            return DeveloperServicesError.message("Apple did not accept the code: \(fields.message)")
+        if !detail.isEmpty {
+            return DeveloperServicesError.message("Apple did not accept the code (\(summary)).")
         }
-        return DeveloperServicesError.message("Apple did not accept the code (HTTP \(result.status)). Try again.")
+        return DeveloperServicesError.message("Apple did not accept the code (HTTP \(result.status)) and no detail. Try again.")
     }
 
     // MARK: Helpers
@@ -562,6 +580,12 @@ enum IdmsaAuth {
     private static func hostName(_ server: String) -> String {
         if let host = URL(string: AnisetteSettings.normalizedURLString(server))?.host, !host.isEmpty { return host }
         return server
+    }
+
+    private static func anisetteSource(server: String, imported: Bool) -> String {
+        if server == "none" { return "no anisette headers (on-device anisette is off in this build)" }
+        let host = hostName(server)
+        return imported ? "imported SideStore identity on this iPhone, headers from server \(host)" : "server \(host)"
     }
 
     private static func intValue(_ value: Any?) -> Int? {
