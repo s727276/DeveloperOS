@@ -60,7 +60,8 @@ struct PendingTwoFactor {
     var idmsaServiceKey: String = ""
     var idmsaPhoneID: Int? = nil
     var idmsaPhoneMode: String = ""
-    var isIdmsa: Bool { !idmsaCookies.isEmpty }
+    var idmsaAuthAttributes: String = ""
+    var isIdmsa: Bool { !idmsaSessionID.isEmpty }
 }
 
 // MARK: - GrandSlam and developer services
