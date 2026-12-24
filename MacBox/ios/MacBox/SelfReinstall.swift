@@ -7,8 +7,19 @@ import Foundation
 enum SelfReinstall {
     enum Failure: LocalizedError {
         case message(String)
+        /// A named step and the plain reason it failed. `reportLine` adds "failed:".
+        case step(String, String)
         var errorDescription: String? {
-            switch self { case .message(let m): return m }
+            switch self {
+            case .message(let m): return m
+            case .step(_, let m): return m
+            }
+        }
+        var reportLine: String {
+            switch self {
+            case .message(let m): return m
+            case .step(let name, let m): return "\(name): failed: \(m)"
+            }
         }
     }
 
@@ -26,19 +37,41 @@ enum SelfReinstall {
     static func prepareProfile(appID: DevAppID, team: DevTeam, session: DeveloperSession,
                                extraEntitlementKeys: [String] = []) async throws -> Prepared {
         log("reinstall: checking the App ID and capability")
-        let ids = try await DeveloperServices.appIDs(session, team: team)
+        let ids: [DevAppID]
+        do {
+            ids = try await DeveloperServices.appIDs(session, team: team)
+        } catch {
+            log("reinstall: App ID check failed: \(error.localizedDescription)")
+            throw Failure.step("Check App ID", error.localizedDescription)
+        }
         guard let fresh = ids.first(where: { $0.identifier.caseInsensitiveCompare(appID.identifier) == .orderedSame }) else {
-            throw Failure.message("MacBox did not find its App ID (\(appID.identifier)) in this team any more. Sign in again and try again.")
+            throw Failure.step("Check App ID", "MacBox did not find its App ID (\(appID.identifier)) in this team any more. Sign in again and try again.")
         }
         if !fresh.hasIncreasedMemory {
             log("reinstall: capability is off, asking Apple to enable it")
-            try await DeveloperServices.enableIncreasedMemory(fresh, team: team, session: session)
+            do {
+                try await DeveloperServices.enableIncreasedMemory(fresh, team: team, session: session)
+            } catch {
+                log("reinstall: increased memory request failed: \(error.localizedDescription)")
+                throw Failure.step("Increased Memory Limit request", error.localizedDescription)
+            }
         } else {
             log("reinstall: capability is already on for the App ID")
         }
         log("reinstall: downloading a fresh provisioning profile")
-        let profile = try await DeveloperServices.downloadTeamProvisioningProfile(appID: fresh, team: team, session: session)
-        let contents = try DeveloperServices.inspectProfile(profile.data)
+        let profile: DeveloperServices.ProvisioningProfile
+        do {
+            profile = try await DeveloperServices.downloadTeamProvisioningProfile(appID: fresh, team: team, session: session)
+        } catch {
+            log("reinstall: profile download failed: \(error.localizedDescription)")
+            throw Failure.step("Download profile", error.localizedDescription)
+        }
+        let contents: DeveloperServices.ProfileContents
+        do {
+            contents = try DeveloperServices.inspectProfile(profile.data)
+        } catch {
+            throw Failure.step("Download profile", "Apple's profile could not be read. \(error.localizedDescription)")
+        }
         let expiryText: String
         if let expires = profile.expires {
             expiryText = ISO8601DateFormatter().string(from: expires)
@@ -51,24 +84,24 @@ enum SelfReinstall {
             .filter { seenKeys.insert($0).inserted }
         let missingKeys = requiredKeys.filter { !contents.grants($0) }
         if missingKeys.contains("com.apple.developer.kernel.increased-memory-limit") {
-            throw Failure.message("The new provisioning profile from Apple does not include the Increased Memory Limit permission yet. Wait a minute, then tap Reinstall MacBox again.")
+            throw Failure.step("Profile check", "The new provisioning profile from Apple does not include the Increased Memory Limit permission yet. Wait a minute, then tap Reinstall MacBox again.")
         }
         if !missingKeys.isEmpty {
             let names = missingKeys.map { displayName(forEntitlementKey: $0) }.joined(separator: ", ")
-            throw Failure.message("The new provisioning profile from Apple does not include \(names) yet. Wait a minute, then tap Request extra memory capabilities from Apple again.")
+            throw Failure.step("Profile check", "The new provisioning profile from Apple does not include \(names) yet. Wait a minute, then tap Request extra memory capabilities from Apple again.")
         }
         let suffix = "." + fresh.identifier
         guard contents.applicationIdentifier.isEmpty || contents.applicationIdentifier.hasSuffix(suffix) else {
-            throw Failure.message("Apple sent a provisioning profile for another App ID (\(contents.applicationIdentifier)). Try again.")
+            throw Failure.step("Profile check", "Apple sent a provisioning profile for another App ID (\(contents.applicationIdentifier)). Try again.")
         }
         if let expires = contents.expirationDate ?? profile.expires, expires < Date() {
-            throw Failure.message("Apple sent a provisioning profile that has run out. Try again.")
+            throw Failure.step("Profile check", "Apple sent a provisioning profile that has run out. Try again.")
         }
         let material: VibePairingMaterial
         if let saved = VibePairingFileStore.material {
             material = saved
         } else {
-            throw Failure.message("No pairing file is saved. Import your pairing file from Files first, then tap Reinstall MacBox again.")
+            throw Failure.step("Pairing file", "No pairing file is saved. Import your pairing file from Files first, then tap Reinstall MacBox again.")
         }
         return Prepared(appID: fresh, profile: profile, contents: contents, pairing: material)
     }
@@ -85,11 +118,13 @@ enum SelfReinstall {
     /// Returns the installed bundle identifier.
     static func reinstall(appID: DevAppID, team: DevTeam, session: DeveloperSession,
                           extraEntitlementKeys: [String] = [],
+                          progress: (@MainActor (String) -> Void)? = nil,
                           onStage: @escaping @MainActor (VibeInstallStage) -> Void) async throws -> String {
         let prepared = try await prepareProfile(appID: appID, team: team, session: session,
                                                 extraEntitlementKeys: extraEntitlementKeys)
+        if let progress { await progress("Download profile: ok") }
         guard let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty else {
-            throw Failure.message("MacBox does not know its own bundle identifier, so it cannot install itself again.")
+            throw Failure.step("Re-sign", "MacBox does not know its own bundle identifier, so it cannot install itself again.")
         }
         log("reinstall: pairing file is ready, starting sign")
         let signed: URL
@@ -103,15 +138,17 @@ enum SelfReinstall {
                                                             extraEntitlementKeys: extraEntitlementKeys)
         } catch {
             log("reinstall: sign failed: \(error.localizedDescription)")
-            throw Failure.message("MacBox could not sign itself again. \(error.localizedDescription)")
+            throw Failure.step("Re-sign", error.localizedDescription)
         }
+        if let progress { await progress("Re-sign: ok") }
         log("reinstall: signed IPA is ready, installing with the pairing file")
         do {
             try await VibePairingInstall.shared.install(ipa: signed, bundleID: bundleID, pairing: prepared.pairing, onStage: onStage)
         } catch {
             log("reinstall: install failed: \(error.localizedDescription)")
-            throw Failure.message("MacBox could not install itself again. \(error.localizedDescription)")
+            throw Failure.step("Install", "MacBox could not install itself again. \(error.localizedDescription)")
         }
+        if let progress { await progress("Install: ok") }
         log("reinstall: install finished")
         return bundleID
     }
