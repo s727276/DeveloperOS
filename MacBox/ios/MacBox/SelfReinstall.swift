@@ -23,7 +23,8 @@ enum SelfReinstall {
 
     /// Step 1: make sure the capability is on for this App ID and fetch a fresh profile.
     /// Step 2: read the profile and check that it really includes the entitlement.
-    static func prepareProfile(appID: DevAppID, team: DevTeam, session: DeveloperSession) async throws -> Prepared {
+    static func prepareProfile(appID: DevAppID, team: DevTeam, session: DeveloperSession,
+                               extraEntitlementKeys: [String] = []) async throws -> Prepared {
         log("reinstall: checking the App ID and capability")
         let ids = try await DeveloperServices.appIDs(session, team: team)
         guard let fresh = ids.first(where: { $0.identifier.caseInsensitiveCompare(appID.identifier) == .orderedSame }) else {
@@ -44,9 +45,17 @@ enum SelfReinstall {
         } else {
             expiryText = "not reported"
         }
-        log("reinstall: profile has increased memory limit \(contents.hasIncreasedMemory ? "yes" : "no"), devices \(contents.provisionedDevices.count), certificates \(contents.developerCertificateCount), expiry \(expiryText)")
-        guard contents.hasIncreasedMemory else {
+        log("reinstall: profile has increased memory limit \(contents.hasIncreasedMemory ? "yes" : "no"), extended virtual addressing \(contents.hasExtendedAddressing ? "yes" : "no"), debugging memory limit \(contents.hasIncreasedDebuggingMemory ? "yes" : "no"), devices \(contents.provisionedDevices.count), certificates \(contents.developerCertificateCount), expiry \(expiryText)")
+        var seenKeys = Set<String>()
+        let requiredKeys = (["com.apple.developer.kernel.increased-memory-limit"] + extraEntitlementKeys)
+            .filter { seenKeys.insert($0).inserted }
+        let missingKeys = requiredKeys.filter { !contents.grants($0) }
+        if missingKeys.contains("com.apple.developer.kernel.increased-memory-limit") {
             throw Failure.message("The new provisioning profile from Apple does not include the Increased Memory Limit permission yet. Wait a minute, then tap Reinstall MacBox again.")
+        }
+        if !missingKeys.isEmpty {
+            let names = missingKeys.map { displayName(forEntitlementKey: $0) }.joined(separator: ", ")
+            throw Failure.message("The new provisioning profile from Apple does not include \(names) yet. Wait a minute, then tap Request extra memory capabilities from Apple again.")
         }
         let suffix = "." + fresh.identifier
         guard contents.applicationIdentifier.isEmpty || contents.applicationIdentifier.hasSuffix(suffix) else {
@@ -64,11 +73,21 @@ enum SelfReinstall {
         return Prepared(appID: fresh, profile: profile, contents: contents, pairing: material)
     }
 
+    private static func displayName(forEntitlementKey key: String) -> String {
+        if let capability = MemoryCapability.allCases.first(where: { $0.entitlementKey == key }) {
+            return capability.title
+        }
+        if key == "com.apple.developer.kernel.increased-memory-limit" { return "Increased Memory Limit" }
+        return key
+    }
+
     /// Step 3: sign the MacBox IPA with the fresh profile and install it over this app.
     /// Returns the installed bundle identifier.
     static func reinstall(appID: DevAppID, team: DevTeam, session: DeveloperSession,
+                          extraEntitlementKeys: [String] = [],
                           onStage: @escaping @MainActor (VibeInstallStage) -> Void) async throws -> String {
-        let prepared = try await prepareProfile(appID: appID, team: team, session: session)
+        let prepared = try await prepareProfile(appID: appID, team: team, session: session,
+                                                extraEntitlementKeys: extraEntitlementKeys)
         guard let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty else {
             throw Failure.message("MacBox does not know its own bundle identifier, so it cannot install itself again.")
         }
@@ -80,7 +99,8 @@ enum SelfReinstall {
                                                             contents: prepared.contents,
                                                             bundleID: bundleID,
                                                             team: team,
-                                                            session: session)
+                                                            session: session,
+                                                            extraEntitlementKeys: extraEntitlementKeys)
         } catch {
             log("reinstall: sign failed: \(error.localizedDescription)")
             throw Failure.message("MacBox could not sign itself again. \(error.localizedDescription)")

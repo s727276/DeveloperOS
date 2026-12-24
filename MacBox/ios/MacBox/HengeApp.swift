@@ -76,6 +76,7 @@ struct RootView: View {
                     .tabItem { Label("Projects", systemImage: "folder.fill") }
                     .tag(Tab.projects)
                 VibeSettingsView(session: vibe)
+                    .safeAreaInset(edge: .bottom) { ExtraCapabilitiesSettingsBar() }
                     .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                     .tag(Tab.settings)
             }

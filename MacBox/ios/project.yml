@@ -32,6 +32,11 @@ packages:
   SideSign:
     url: https://github.com/SideStore/SideSign.git
     revision: 752d1ef602aa792a432ffa1e71646dc1ecf7363c
+  # SideSign's signer (CodeSigner). Used by MacBox to put newly accepted
+  # capability entitlements into the staged app before SideSign signs it.
+  CodeSignKit:
+    url: https://github.com/mahee96/CodeSignKit.git
+    branch: main
 
 targets:
   MacBox:
@@ -125,6 +130,7 @@ targets:
       - package: Minimuxer
       # On-device signing for MacBox self-reinstall, taken from Red Store.
       - package: SideSign
+      - package: CodeSignKit
     preBuildScripts:
       - name: Build the engine
         script: |
