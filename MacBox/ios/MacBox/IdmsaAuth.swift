@@ -257,11 +257,11 @@ enum IdmsaAuth {
     static func submitCode(_ code: String, pending: PendingTwoFactor) async throws -> DeveloperSession {
         let clean = code.filter { $0.isNumber }
         guard clean.count == 6 else { throw DeveloperServicesError.message("The code has six digits. Type them all.") }
-        guard !pending.idmsaCookies.isEmpty, !pending.idmsaSessionID.isEmpty else {
-            throw DeveloperServicesError.message("Apple did not start a verification session. Sign in again to get a new code.")
+        guard !pending.idmsaSessionID.isEmpty, !pending.idmsaScnt.isEmpty else {
+            throw DeveloperServicesError.message("Apple did not keep a verification session. Sign in again to get a new code.")
         }
         log("two-factor: check code")
-        restoreCookies(pending.idmsaCookies)
+        if !pending.idmsaCookies.isEmpty { restoreCookies(pending.idmsaCookies) }
         var anisette = pending.anisette
         if pending.importedIdentity, let imported = SideConfImport.anisetteIdentity(),
            let fresh = try? await RemoteAnisette.fetchImported(server: pending.server, identity: imported) {
@@ -273,21 +273,35 @@ enum IdmsaAuth {
         var headers = baseHeaders(anisette: anisette, serviceKey: pending.idmsaServiceKey, srpOrigin: false)
         headers["X-Apple-ID-Session-Id"] = pending.idmsaSessionID
         headers["scnt"] = pending.idmsaScnt
-
-        let verifyURL: URL
-        let payload: [String: Any]
-        if let phoneID = pending.idmsaPhoneID {
-            let mode = pending.idmsaPhoneMode.isEmpty ? "sms" : pending.idmsaPhoneMode
-            payload = ["securityCode": ["code": clean], "phoneNumber": ["id": phoneID], "mode": mode]
-            verifyURL = try makeURL(base + "/verify/phone/securitycode")
-        } else {
-            payload = ["securityCode": ["code": clean]]
-            verifyURL = try makeURL(base + "/verify/trusteddevice/securitycode")
+        if !pending.idmsaAuthAttributes.isEmpty {
+            headers["X-Apple-Auth-Attributes"] = pending.idmsaAuthAttributes
         }
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        let result = try await send(verifyURL, method: "POST", headers: headers, body: body)
-        guard (200..<300).contains(result.status) else {
-            throw twoFactorError(result)
+
+        var responseCookieJar: [String: String] = [:]
+
+        let trustedURL = try makeURL(base + "/verify/trusteddevice/securitycode")
+        let trustedBody = try JSONSerialization.data(withJSONObject: ["securityCode": ["code": clean]])
+        let trusted = try await send(trustedURL, method: "POST", headers: headers, body: trustedBody)
+        for (name, value) in responseCookies(trusted.response) { responseCookieJar[name] = value }
+        var accepted = (200..<300).contains(trusted.status)
+        if !accepted, let phoneID = pending.idmsaPhoneID {
+            log("two-factor: trusted device refused HTTP \(trusted.status); trying phone")
+            let mode = pending.idmsaPhoneMode.isEmpty ? "sms" : pending.idmsaPhoneMode
+            let phoneBody = try JSONSerialization.data(withJSONObject: [
+                "securityCode": ["code": clean],
+                "phoneNumber": ["id": phoneID],
+                "mode": mode,
+            ])
+            let phoneURL = try makeURL(base + "/verify/phone/securitycode")
+            let phone = try await send(phoneURL, method: "POST", headers: headers, body: phoneBody)
+            for (name, value) in responseCookies(phone.response) { responseCookieJar[name] = value }
+            guard (200..<300).contains(phone.status) else {
+                throw twoFactorError(phone)
+            }
+            accepted = true
+        }
+        guard accepted else {
+            throw twoFactorError(trusted)
         }
 
         log("two-factor: trust")
@@ -295,13 +309,15 @@ enum IdmsaAuth {
             throw DeveloperServicesError.message("MacBox could not make the trust address.")
         }
         let trust = try await send(trustURL, method: "GET", headers: headers, body: nil)
+        for (name, value) in responseCookies(trust.response) { responseCookieJar[name] = value }
         guard (200..<300).contains(trust.status) else {
             let fields = serviceFields(trust)
             let detail = fields.message.isEmpty ? "" : ": \(String(fields.message.prefix(200)))"
             log("two-factor: trust answered HTTP \(trust.status)")
             throw DeveloperServicesError.message("Apple accepted the code but did not finish the session (HTTP \(trust.status)\(detail)). Sign in again.")
         }
-        let cookies = appleCookies()
+        var cookies = responseCookieJar
+        for (name, value) in appleCookies() { cookies[name] = value }
         guard !cookies.isEmpty else {
             throw DeveloperServicesError.message("Apple accepted the code but sent no session. Sign in again.")
         }
@@ -380,22 +396,32 @@ enum IdmsaAuth {
         }
         guard complete.status == 409 else { throw appleError(complete, step: "signin/complete") }
 
-        let sessionID = complete.response.value(forHTTPHeaderField: "X-Apple-ID-Session-Id") ?? ""
-        let scnt = complete.response.value(forHTTPHeaderField: "scnt") ?? ""
-        guard !sessionID.isEmpty, !scnt.isEmpty else {
-            throw Fallback(reason: "Apple asked for a verification code but sent no session headers.")
+        let challengeHeaders = normalizedHeaders(complete.response)
+        let sessionID = headerValue(challengeHeaders, "X-Apple-ID-Session-Id")
+        let scnt = headerValue(challengeHeaders, "scnt")
+        let authAttributes = headerValue(challengeHeaders, "X-Apple-Auth-Attributes")
+        let challengeCookies = responseCookies(complete.response)
+        if sessionID.isEmpty || scnt.isEmpty {
+            let missing = [
+                sessionID.isEmpty ? "X-Apple-ID-Session-Id" : nil,
+                scnt.isEmpty ? "scnt" : nil,
+            ].compactMap { $0 }.joined(separator: ", ")
+            log("two-factor: HTTP \(complete.status), missing \(missing); headers seen: \(headerNames(complete.response))")
+            let detail = responseDetail(complete)
+            throw DeveloperServicesError.message("Apple asked for a verification code but sent no session headers (HTTP \(complete.status)\(detail.isEmpty ? "" : ": \(detail)")).")
         }
         log("two-factor required")
 
         var phoneID: Int? = nil
         var phoneMode = ""
-        if let options = try? await authOptions(sessionID: sessionID, scnt: scnt, serviceKey: serviceKey, anisette: anisette),
+        if let options = try? await authOptions(sessionID: sessionID, scnt: scnt, authAttributes: authAttributes,
+                                                serviceKey: serviceKey, anisette: anisette),
            options.noTrustedDevices, let phone = options.phones.first, let id = intValue(phone["id"]) {
             var mode = "sms"
             if let pushMode = phone["pushMode"] as? String, !pushMode.isEmpty { mode = pushMode }
             do {
                 try await requestPhoneCode(phoneID: id, mode: mode, sessionID: sessionID, scnt: scnt,
-                                           serviceKey: serviceKey, anisette: anisette)
+                                           authAttributes: authAttributes, serviceKey: serviceKey, anisette: anisette)
                 phoneID = id
                 phoneMode = mode
                 log("two-factor: SMS code requested")
@@ -404,10 +430,15 @@ enum IdmsaAuth {
             }
         }
 
+        var pendingCookies = appleCookies()
+        for (name, value) in challengeCookies where pendingCookies[name] == nil {
+            pendingCookies[name] = value
+        }
         let pending = PendingTwoFactor(appleID: appleID, password: password, dsid: "", idmsToken: "",
                                        anisette: anisette, server: server, importedIdentity: importedIdentity,
-                                       idmsaCookies: appleCookies(), idmsaSessionID: sessionID, idmsaScnt: scnt,
-                                       idmsaServiceKey: serviceKey, idmsaPhoneID: phoneID, idmsaPhoneMode: phoneMode)
+                                       idmsaCookies: pendingCookies, idmsaSessionID: sessionID, idmsaScnt: scnt,
+                                       idmsaServiceKey: serviceKey, idmsaPhoneID: phoneID, idmsaPhoneMode: phoneMode,
+                                       idmsaAuthAttributes: authAttributes)
         let message = phoneID != nil
             ? "Apple sent a six-digit code by SMS to your trusted phone number. Type it below."
             : "Apple sent a six-digit code to your trusted devices. Type it below."
@@ -416,12 +447,13 @@ enum IdmsaAuth {
                                               anisetteSource: anisetteSource(server: server, imported: importedIdentity))
     }
 
-    private static func authOptions(sessionID: String, scnt: String, serviceKey: String,
+    private static func authOptions(sessionID: String, scnt: String, authAttributes: String, serviceKey: String,
                                     anisette: AnisetteHeaders) async throws -> (phones: [[String: Any]], noTrustedDevices: Bool) {
         var headers = baseHeaders(anisette: anisette, serviceKey: serviceKey, srpOrigin: false)
         headers["Accept"] = "application/json"
         headers["X-Apple-ID-Session-Id"] = sessionID
         headers["scnt"] = scnt
+        if !authAttributes.isEmpty { headers["X-Apple-Auth-Attributes"] = authAttributes }
         let result = try await send(try makeURL(base), method: "GET", headers: headers, body: nil)
         guard result.status == 200, let json = (try? JSONSerialization.jsonObject(with: result.data)) as? [String: Any] else {
             throw appleError(result, step: "auth options")
@@ -432,10 +464,11 @@ enum IdmsaAuth {
     }
 
     private static func requestPhoneCode(phoneID: Int, mode: String, sessionID: String, scnt: String,
-                                         serviceKey: String, anisette: AnisetteHeaders) async throws {
+                                         authAttributes: String, serviceKey: String, anisette: AnisetteHeaders) async throws {
         var headers = baseHeaders(anisette: anisette, serviceKey: serviceKey, srpOrigin: false)
         headers["X-Apple-ID-Session-Id"] = sessionID
         headers["scnt"] = scnt
+        if !authAttributes.isEmpty { headers["X-Apple-Auth-Attributes"] = authAttributes }
         let payload: [String: Any] = ["phoneNumber": ["id": phoneID], "mode": mode]
         let result = try await send(try makeURL(base + "/verify/phone"), method: "PUT",
                                     headers: headers, body: try JSONSerialization.data(withJSONObject: payload))
@@ -566,6 +599,57 @@ enum IdmsaAuth {
             return DeveloperServicesError.message("Apple did not accept the code (\(summary)).")
         }
         return DeveloperServicesError.message("Apple did not accept the code (HTTP \(result.status)) and no detail. Try again.")
+    }
+
+    // MARK: Response headers and cookies
+
+    private static func normalizedHeaders(_ response: HTTPURLResponse) -> [String: String] {
+        var out: [String: String] = [:]
+        for (k, v) in response.allHeaderFields {
+            guard let key = k as? String else { continue }
+            out[key] = "\(v)"
+        }
+        return out
+    }
+
+    /// Case-insensitive header lookup. Apple's header names can arrive in any case.
+    private static func headerValue(_ headers: [String: String], _ name: String) -> String {
+        for (key, value) in headers where key.caseInsensitiveCompare(name) == .orderedSame {
+            let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty { return clean }
+        }
+        return ""
+    }
+
+    private static func headerNames(_ response: HTTPURLResponse) -> String {
+        response.allHeaderFields.keys.compactMap { $0 as? String }
+            .map { $0.lowercased() }.sorted().joined(separator: ",")
+    }
+
+    /// Short, non-secret detail from Apple's body for error lines.
+    private static func responseDetail(_ result: HTTPResult) -> String {
+        let fields = serviceFields(result)
+        if !fields.message.isEmpty {
+            return String(fields.message.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
+        }
+        guard let raw = String(data: result.data, encoding: .utf8) else { return "" }
+        let clean = raw.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(clean.prefix(160))
+    }
+
+    /// Read Set-Cookie headers even when the shared cookie store drops them.
+    private static func responseCookies(_ response: HTTPURLResponse) -> [String: String] {
+        guard let url = response.url else { return [:] }
+        var out: [String: String] = [:]
+        for (k, v) in response.allHeaderFields {
+            guard let key = k as? String, key.caseInsensitiveCompare("Set-Cookie") == .orderedSame else { continue }
+            for cookie in HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": "\(v)"], for: url) {
+                HTTPCookieStorage.shared.setCookie(cookie)
+                out[cookie.name] = cookie.value
+            }
+        }
+        return out
     }
 
     // MARK: Helpers
