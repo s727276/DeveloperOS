@@ -618,7 +618,7 @@ final class ExtraCapabilitiesModel: ObservableObject {
         busy = true
         status = "Signing in to Apple…"
         announce(status)
-        log("web sign in: captured \(cookies.count) cookies")
+        log("web sign in: captured \(cookies.count) cookies: \(cookies.keys.sorted().joined(separator: ", "))")
         Task {
             do {
                 let fresh = try await ExtraCapabilities.freshAnisette()
@@ -627,7 +627,6 @@ final class ExtraCapabilitiesModel: ObservableObject {
                                                anisette: fresh.headers, idmsaCookies: cookies)
                 session.authMethod = "web sign in"
                 session.anisetteSource = fresh.source
-                DeveloperSessionStore.save(session)
                 append(ExtraCapabilities.signInLine(method: "web sign in", status: "successfully authenticated"))
                 append("Anisette: \(fresh.source).")
                 log("web sign in ok")
@@ -638,6 +637,8 @@ final class ExtraCapabilitiesModel: ObservableObject {
                     finish("List teams: failed. \(ExtraCapabilities.sentence(error.localizedDescription))")
                     return
                 }
+                // Save the session only after Apple accepted it for the team list.
+                DeveloperSessionStore.save(session)
                 append("List teams: ok. Team \(team.name) (\(team.id)).")
                 await requestAndReinstall(session: session, team: team)
             } catch {
