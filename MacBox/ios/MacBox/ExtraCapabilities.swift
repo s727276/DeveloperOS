@@ -460,6 +460,7 @@ final class ExtraCapabilitiesModel: ObservableObject {
     @Published var needsCode = false
     @Published var code = ""
     @Published var showPanel = false
+    @Published var showWebSignIn = false
     private var pending: PendingTwoFactor?
 
     private func log(_ line: String) { HengeLog.log("onboarding", "capabilities: \(line)") }
@@ -482,9 +483,18 @@ final class ExtraCapabilitiesModel: ObservableObject {
         busy = false
     }
 
-    /// Starts from the Settings button. The password stays in local variables and
-    /// is never shown, published or logged.
+    /// The main button. Reuses a saved session when Apple still accepts it;
+    /// when there is no saved session it opens the in-app Apple sign-in page.
     func start() {
+        begin(preferWebSignIn: true)
+    }
+
+    /// The scripted idmsa sign-in (and GrandSlam fallback), kept as a second button.
+    func startScripted() {
+        begin(preferWebSignIn: false)
+    }
+
+    private func begin(preferWebSignIn: Bool) {
         showPanel = true
         guard !busy else { return }
         busy = true
@@ -493,9 +503,25 @@ final class ExtraCapabilitiesModel: ObservableObject {
         needsCode = false
         code = ""
         pending = nil
+        showWebSignIn = false
         log("start")
         announce("Requesting extra memory capabilities from Apple.")
-        Task { await run() }
+        Task { await run(preferWebSignIn: preferWebSignIn) }
+    }
+
+    /// Opens the in-app Apple sign-in page directly.
+    func startWebSignIn() {
+        showPanel = true
+        guard !busy else { return }
+        lines = []
+        needsCode = false
+        code = ""
+        pending = nil
+        busy = false
+        status = "Sign in to Apple in the app window."
+        showWebSignIn = true
+        log("web sign in: open")
+        announce("Apple sign in page. Sign in to Apple in the app window.")
     }
 
     func submitCode() {
@@ -540,21 +566,32 @@ final class ExtraCapabilitiesModel: ObservableObject {
         }
     }
 
-    private func run() async {
-        guard let credentials = ExtraCapabilities.savedCredentials() else {
-            finish("Sign in: failed. Save your Apple ID and password in Settings first.")
+    private func run(preferWebSignIn: Bool) async {
+        let credentials = ExtraCapabilities.savedCredentials()
+        if let credentials {
+            let saved = await ExtraCapabilities.reuseSavedSession(appleID: credentials.appleID)
+            for line in saved.lines { append(line) }
+            if let savedSession = saved.session {
+                do {
+                    let team = try ExtraCapabilities.chooseTeam(from: saved.teams)
+                    append("List teams: ok. Team \(team.name) (\(team.id)).")
+                    await requestAndReinstall(session: savedSession, team: team)
+                } catch {
+                    finish("Choose team: failed. \(ExtraCapabilities.sentence(error.localizedDescription))")
+                }
+                return
+            }
+        }
+        if preferWebSignIn {
+            busy = false
+            status = "Sign in to Apple in the app window."
+            showWebSignIn = true
+            log("web sign in: open")
+            announce("Apple sign in page. Sign in to Apple in the app window.")
             return
         }
-        let saved = await ExtraCapabilities.reuseSavedSession(appleID: credentials.appleID)
-        for line in saved.lines { append(line) }
-        if let savedSession = saved.session {
-            do {
-                let team = try ExtraCapabilities.chooseTeam(from: saved.teams)
-                append("List teams: ok. Team \(team.name) (\(team.id)).")
-                await requestAndReinstall(session: savedSession, team: team)
-            } catch {
-                finish("Choose team: failed. \(ExtraCapabilities.sentence(error.localizedDescription))")
-            }
+        guard let credentials else {
+            finish("Sign in: failed. Save your Apple ID and password in Settings first.")
             return
         }
         guard let session = await signIn(credentials: credentials) else { return }
@@ -565,6 +602,56 @@ final class ExtraCapabilitiesModel: ObservableObject {
         } catch {
             finish("List teams: failed. \(ExtraCapabilities.sentence(error.localizedDescription))")
         }
+    }
+
+    /// Called with the apple.com cookies from the in-app Apple sign-in page.
+    /// Saves them as the idmsa session and runs the existing portal and capability flow.
+    func handleWebCookies(_ cookies: [String: String]) {
+        showWebSignIn = false
+        guard !cookies.isEmpty else {
+            guard !busy else { return }
+            finish(ExtraCapabilities.signInLine(method: "web sign in", status: "failed", detail: "Apple sent no session cookies. Try again."))
+            log("web sign in: no cookies")
+            return
+        }
+        guard !busy else { return }
+        busy = true
+        status = "Signing in to Apple…"
+        announce(status)
+        log("web sign in: captured \(cookies.count) cookies")
+        Task {
+            do {
+                let fresh = try await ExtraCapabilities.freshAnisette()
+                let appleID = ExtraCapabilities.savedCredentials()?.appleID ?? ""
+                var session = DeveloperSession(appleID: appleID, dsid: "", gsToken: "",
+                                               anisette: fresh.headers, idmsaCookies: cookies)
+                session.authMethod = "web sign in"
+                session.anisetteSource = fresh.source
+                DeveloperSessionStore.save(session)
+                append(ExtraCapabilities.signInLine(method: "web sign in", status: "successfully authenticated"))
+                append("Anisette: \(fresh.source).")
+                log("web sign in ok")
+                let team: DevTeam
+                do {
+                    team = try await ExtraCapabilities.resolveTeam(session: session)
+                } catch {
+                    finish("List teams: failed. \(ExtraCapabilities.sentence(error.localizedDescription))")
+                    return
+                }
+                append("List teams: ok. Team \(team.name) (\(team.id)).")
+                await requestAndReinstall(session: session, team: team)
+            } catch {
+                finish(ExtraCapabilities.signInLine(method: "web sign in", status: "failed", detail: error.localizedDescription))
+                log("web sign in failed")
+            }
+        }
+    }
+
+    func handleWebSignInFailure(_ detail: String) {
+        showWebSignIn = false
+        guard !busy else { return }
+        finish(ExtraCapabilities.signInLine(method: "web sign in", status: "failed", detail: detail))
+        log("web sign in failed")
     }
 
     /// Sign in once with idmsa. If idmsa is unavailable (not a wrong password or
@@ -750,6 +837,21 @@ struct ExtraCapabilitiesPanel: View {
     var body: some View {
         NavigationStack {
             Form {
+                if !model.needsCode {
+                    Section {
+                        Button("Sign in to Apple in the app") {
+                            model.startWebSignIn()
+                        }
+                        .disabled(model.busy)
+                        .foregroundStyle(Desk.accentLight)
+                        .accessibilityLabel("Sign in to Apple in the app")
+                        .accessibilityHint("Opens Apple's sign-in page inside MacBox. Sign in there, then MacBox asks Apple for the extra capabilities.")
+                    } header: {
+                        Text("Web sign in").font(.headline).foregroundStyle(Desk.text)
+                    }
+                    .listRowBackground(Desk.card)
+                }
+
                 if model.needsCode {
                     Section {
                         TextField("Verification code from Apple", text: $model.code)
@@ -777,6 +879,12 @@ struct ExtraCapabilitiesPanel: View {
                     .disabled(model.busy)
                     .accessibilityLabel("Request extra memory capabilities from Apple")
                     .accessibilityHint("Asks Apple for the extra capabilities, then signs and installs MacBox again if Apple accepts one.")
+                    Button("Sign in with scripted Apple web sign-in") {
+                        model.startScripted()
+                    }
+                    .disabled(model.busy)
+                    .accessibilityLabel("Sign in with scripted Apple web sign-in")
+                    .accessibilityHint("Uses MacBox's own Apple sign-in steps instead of the in-app browser page. Try this only if the in-app page does not work.")
                     if model.busy {
                         HStack(spacing: 10) {
                             ProgressView().tint(Desk.accentLight)
@@ -833,6 +941,10 @@ struct ExtraCapabilitiesPanel: View {
             }
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $model.showWebSignIn) {
+            AppleWebSignInView(onCookies: { model.handleWebCookies($0) },
+                               onFailure: { model.handleWebSignInFailure($0) })
+        }
         .onChange(of: model.needsCode) { needs in
             if needs {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
