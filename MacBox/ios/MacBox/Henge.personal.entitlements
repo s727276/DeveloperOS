@@ -11,11 +11,6 @@
 	<!-- Room for guest RAM and the JIT region (Henge.entitlements). -->
 	<key>com.apple.developer.kernel.increased-memory-limit</key>
 	<true/>
-	<!-- More memory during development and internal testing. Apple's capability table does not list this
-	     for the free Apple Developer (personal) team, so a free-team profile may refuse it. If Xcode
-	     refuses it, the build script signs again without this key and prints what Xcode said. -->
-	<key>com.apple.developer.kernel.increased-debugging-memory-limit</key>
-	<true/>
 	<!-- Keychain groups this app may use. The first group is this app's own; the second is
 	     Red Store's default group (service com.andrew.redstore, empty Red Store entitlements),
 	     so MacBox can read the existing Red Store signing certificate and key from the keychain. -->

@@ -83,41 +83,5 @@ echo "IPA ready: $OUT ($(du -h "$OUT" | cut -f1))"
 
 # Full Mac build: sign with the Xcode team and install on the connected iPhone over USB.
 if [ "${MACBOX_SIGN_INSTALL:-0}" = "1" ]; then
-    sign_rc=0
-    bash "$ROOT/tools/install_macbox_device.sh" || sign_rc=$?
-    if [ "$sign_rc" -eq 0 ]; then
-        exit 0
-    fi
-    # A free Personal Team profile may refuse the debugging memory limit. If so, sign
-    # again without that key so the build still works, and show what Xcode said.
-    ILOG="${MACBOX_DEVICE_LOG:-$ROOT/build/install-device.log}"
-    ENT_FILE="$IOS/MacBox/Henge.personal.entitlements"
-    DEBUG_KEY="com.apple.developer.kernel.increased-debugging-memory-limit"
-    refused=false
-    if [ -f "$ILOG" ] && grep -qiE "increased-debugging-memory-limit|entitlement|provisioning profile" "$ILOG" 2>/dev/null; then
-        refused=true
-    fi
-    if [ "$refused" = true ] && [ -f "$ENT_FILE" ] && grep -q "$DEBUG_KEY" "$ENT_FILE" 2>/dev/null; then
-        echo "Xcode refused the debugging memory limit. Xcode said:"
-        grep -iE "error:|increased-debugging-memory-limit|entitlement|provisioning profile" "$ILOG" 2>/dev/null | tail -n 10 || true
-        mkdir -p "$IOS/build"
-        saved_ent="$(mktemp "$IOS/build/Henge.personal.saved.XXXXXX")"
-        if cp "$ENT_FILE" "$saved_ent" && plutil -remove "$DEBUG_KEY" "$ENT_FILE" >/dev/null 2>&1; then
-            echo "Removing $DEBUG_KEY for this signing and trying again without it."
-            if bash "$ROOT/tools/install_macbox_device.sh"; then
-                retry_rc=0
-            else
-                retry_rc=$?
-            fi
-            cp "$saved_ent" "$ENT_FILE"
-            rm -f "$saved_ent"
-            if [ "$retry_rc" -eq 0 ]; then
-                echo "Signed without the debugging memory limit. The normal increased memory limit is still on, and the build still works."
-                exit 0
-            fi
-            exit "$retry_rc"
-        fi
-        rm -f "$saved_ent"
-    fi
-    exit "$sign_rc"
+    bash "$ROOT/tools/install_macbox_device.sh"
 fi
