@@ -4,10 +4,14 @@ import UIKit
 
 /// In-app Apple sign-in: Apple's own accessible sign-in page in a WKWebView.
 /// The user types their Apple ID, password and two-factor code directly in
-/// Apple's page. MacBox never reads or logs them. When the page returns to the
-/// developer.apple.com account home, or a myacinfo cookie appears for apple.com,
-/// MacBox reads the apple.com cookies from the web view's persistent cookie
-/// store and hands them over.
+/// Apple's page. MacBox never reads or logs them.
+///
+/// When the page lands on the developer.apple.com account area (not the
+/// sign-in page) and that page has finished loading, or when myacinfo and the
+/// developer session cookies (dqsid, itctx, DES...) are present, MacBox loads
+/// the developer portal identifiers page in the same web view. When that page
+/// finishes, MacBox waits one second for Apple to set all cookies, reads the
+/// apple.com cookies from the persistent cookie store again and hands them over.
 struct AppleWebSignInView: View {
     let onCookies: ([String: String]) -> Void
     let onFailure: (String) -> Void
@@ -87,15 +91,31 @@ private struct AppleWebContainerView: UIViewRepresentable {
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         coordinator.stopPolling()
+        coordinator.cancelWork()
         webView.stopLoading()
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
+        private enum Phase {
+            case account
+            case portal
+            case settling
+            case done
+        }
+
         let onCookies: ([String: String]) -> Void
         let onFailure: (String) -> Void
         weak var webView: WKWebView?
+        private var phase: Phase = .account
         private var finished = false
         private var timer: Timer?
+        private var portalTimeout: DispatchWorkItem?
+        private var accountPageFinished = false
+        private var portalPageFinished = false
+
+        private static let identifiersURL = "https://developer.apple.com/account/resources/identifiers/list"
+        private static let portalWaitSeconds: TimeInterval = 12
+        private static let cookieWaitSeconds: TimeInterval = 1
 
         init(onCookies: @escaping ([String: String]) -> Void, onFailure: @escaping (String) -> Void) {
             self.onCookies = onCookies
@@ -104,6 +124,7 @@ private struct AppleWebContainerView: UIViewRepresentable {
 
         deinit {
             timer?.invalidate()
+            portalTimeout?.cancel()
         }
 
         func startPolling() {
@@ -119,8 +140,20 @@ private struct AppleWebContainerView: UIViewRepresentable {
             timer = nil
         }
 
+        func cancelWork() {
+            portalTimeout?.cancel()
+            portalTimeout = nil
+        }
+
+        // MARK: Navigation
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            check(webView: webView, url: webView.url)
+            let url = webView.url
+            if !finished {
+                if phase == .account && Self.isDeveloperAccountPage(url) { accountPageFinished = true }
+                if phase == .portal && Self.isDeveloperAccountPage(url) { portalPageFinished = true }
+            }
+            check(webView: webView, url: url)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -135,32 +168,136 @@ private struct AppleWebContainerView: UIViewRepresentable {
             let ns = error as NSError
             if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
             guard !finished else { return }
+            if phase == .portal {
+                // The identifiers page did not load. The account page cookies are still usable.
+                HengeLog.log("onboarding", "web sign in: identifiers page failed (\(ns.domain) \(ns.code))")
+                beginSettle()
+                return
+            }
             finished = true
+            phase = .done
             stopPolling()
+            cancelWork()
             DispatchQueue.main.async { self.onFailure(error.localizedDescription) }
         }
 
-        /// Success when a myacinfo cookie for apple.com exists, or the page is
-        /// back on the developer.apple.com account home (not the sign-in page).
+        // MARK: Readiness
+
         private func check(webView: WKWebView, url: URL?) {
-            guard !finished else { return }
+            guard !finished, phase == .account || phase == .portal else { return }
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
-                guard let self = self, !self.finished else { return }
-                var map: [String: String] = [:]
-                for cookie in cookies where cookie.domain.lowercased().hasSuffix("apple.com") {
-                    if !cookie.value.isEmpty { map[cookie.name] = cookie.value }
+                DispatchQueue.main.async {
+                    guard let self = self, !self.finished else { return }
+                    self.handleCookies(cookies, url: url)
                 }
+            }
+        }
+
+        private func handleCookies(_ cookies: [HTTPCookie], url: URL?) {
+            let current = webView?.url ?? url
+            switch phase {
+            case .account:
+                let map = Self.cookieMap(from: cookies)
                 let hasMyacinfo = map.keys.contains { $0.caseInsensitiveCompare("myacinfo") == .orderedSame }
-                let host = url?.host?.lowercased() ?? ""
-                let path = url?.path.lowercased() ?? ""
-                let onAccount = (host == "developer.apple.com" || host.hasSuffix(".developer.apple.com"))
-                    && path.hasPrefix("/account")
-                    && !path.contains("signin") && !path.contains("login")
-                guard hasMyacinfo || onAccount, !map.isEmpty else { return }
-                self.finished = true
-                self.stopPolling()
+                let hasDeveloperCookie = map.keys.contains { Self.isDeveloperSessionCookie($0) }
+                let pageReady = accountPageFinished && Self.isDeveloperAccountPage(current)
+                if pageReady || (hasMyacinfo && hasDeveloperCookie && !map.isEmpty) {
+                    HengeLog.log("onboarding", "web sign in: account ready (page \(pageReady), myacinfo \(hasMyacinfo), developer cookies \(hasDeveloperCookie))")
+                    beginPortalLoad()
+                }
+            case .portal:
+                if portalPageFinished && Self.isDeveloperAccountPage(current) {
+                    HengeLog.log("onboarding", "web sign in: identifiers page ready")
+                    beginSettle()
+                }
+            case .settling, .done:
+                break
+            }
+        }
+
+        private func beginPortalLoad() {
+            guard !finished, phase == .account, let webView = self.webView else { return }
+            phase = .portal
+            portalPageFinished = false
+            HengeLog.log("onboarding", "web sign in: loading identifiers page")
+            if let url = URL(string: Self.identifiersURL) {
+                webView.load(URLRequest(url: url))
+            }
+            let timeout = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.finished, self.phase == .portal else { return }
+                HengeLog.log("onboarding", "web sign in: identifiers page timeout, using cookies now")
+                self.beginSettle()
+            }
+            portalTimeout?.cancel()
+            portalTimeout = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.portalWaitSeconds, execute: timeout)
+        }
+
+        private func beginSettle() {
+            guard !finished, phase == .account || phase == .portal else { return }
+            phase = .settling
+            stopPolling()
+            cancelWork()
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.cookieWaitSeconds) { [weak self] in
+                guard let self = self, !self.finished, self.phase == .settling, let webView = self.webView else { return }
+                self.finishWithCookies(webView: webView)
+            }
+        }
+
+        private func finishWithCookies(webView: WKWebView) {
+            guard !finished else { return }
+            phase = .done
+            finished = true
+            stopPolling()
+            cancelWork()
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+                guard let self = self else { return }
+                let map = Self.cookieMap(from: cookies)
+                HengeLog.log("onboarding", "web sign in: read \(map.count) cookies after page finish")
                 DispatchQueue.main.async { self.onCookies(map) }
             }
+        }
+
+        // MARK: Cookies and pages
+
+        /// True for a developer.apple.com page in the account area, never the sign-in page.
+        static func isDeveloperAccountPage(_ url: URL?) -> Bool {
+            let host = url?.host?.lowercased() ?? ""
+            let path = url?.path.lowercased() ?? ""
+            guard host == "developer.apple.com" || host.hasSuffix(".developer.apple.com") else { return false }
+            guard path.hasPrefix("/account") else { return false }
+            return !path.contains("signin") && !path.contains("login")
+        }
+
+        /// Developer session cookies Apple sets after sign-in: dqsid, itctx and the DES trust cookie.
+        static func isDeveloperSessionCookie(_ name: String) -> Bool {
+            let lower = name.lowercased()
+            if lower == "dqsid" || lower == "itctx" { return true }
+            return name.contains("DES")
+        }
+
+        /// One cookie map for the cookie header. Cookies from developer.apple.com and
+        /// developerservices2.apple.com win over same-named cookies from other apple.com
+        /// hosts, so nothing set for the developer portal is lost.
+        static func cookieMap(from cookies: [HTTPCookie]) -> [String: String] {
+            var map: [String: String] = [:]
+            var ranks: [String: Int] = [:]
+            for cookie in cookies {
+                let domain = cookie.domain.lowercased()
+                guard domain.hasSuffix("apple.com"), !cookie.value.isEmpty else { continue }
+                let rank = domainRank(cookie.domain)
+                if let old = ranks[cookie.name], old > rank { continue }
+                map[cookie.name] = cookie.value
+                ranks[cookie.name] = rank
+            }
+            return map
+        }
+
+        private static func domainRank(_ domain: String) -> Int {
+            let d = domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            if d == "developer.apple.com" || d == "developerservices2.apple.com" { return 3 }
+            if d == "apple.com" { return 2 }
+            return 1
         }
     }
 }
