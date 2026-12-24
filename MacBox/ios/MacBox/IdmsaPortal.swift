@@ -158,24 +158,89 @@ extension DeveloperServices {
 
     // MARK: Teams
 
+    private static func parsePortalTeams(_ items: [[String: Any]]) -> [DevTeam] {
+        var out: [DevTeam] = []
+        for t in items {
+            let attrs = t["attributes"] as? [String: Any] ?? [:]
+            let id = stringField(t["teamId"]) ?? stringField(attrs["teamId"]) ?? stringField(t["id"]) ?? ""
+            let name = stringField(t["name"]) ?? stringField(attrs["name"]) ?? stringField(attrs["teamName"]) ?? id
+            if !id.isEmpty { out.append(DevTeam(id: id, name: name)) }
+        }
+        return out
+    }
+
+    private static func portalTeams(_ root: [String: Any]) -> [DevTeam] {
+        var items = root["data"] as? [[String: Any]] ?? []
+        if items.isEmpty { items = root["teams"] as? [[String: Any]] ?? [] }
+        if items.isEmpty, let data = root["data"] as? [String: Any] {
+            items = data["teams"] as? [[String: Any]] ?? []
+        }
+        return parsePortalTeams(items)
+    }
+
+    /// Up to 300 characters of a response body for a failure line, with whitespace collapsed.
+    private static func bodyExcerpt(_ data: Data, limit: Int = 300) -> String {
+        let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        let collapsed = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return String(collapsed.prefix(limit))
+    }
+
     static func idmsaTeams(_ session: DeveloperSession) async throws -> [DevTeam] {
         let url = try makeURL(portalLegacyBase + "/account/listTeams.action")
         let headers = portalHeaders(session, accept: "application/json, text/javascript, */*; q=0.01", contentType: "application/x-www-form-urlencoded")
         let response = try await portalSend(method: "POST", url: url, headers: headers, body: Data())
         guard response.status == 200 else { throw portalError(response, what: "team list") }
         let root = json(response.data)
+        let legacyKeys = root.keys.sorted().joined(separator: ", ")
         var list = root["teams"] as? [[String: Any]] ?? []
         if list.isEmpty, let data = root["data"] as? [String: Any] { list = data["teams"] as? [[String: Any]] ?? [] }
-        if list.isEmpty, let rc = intValue(root["resultCode"]), rc != 0 {
-            throw portalError(response, what: "team list")
+        log("teams (idmsa): listTeams.action HTTP \(response.status), keys [\(legacyKeys)], teams \(list.count)")
+        var out = parsePortalTeams(list)
+        var notes: [String] = ["HTTP \(response.status), keys: \(legacyKeys.isEmpty ? "none" : legacyKeys), teams: \(list.count)"]
+        var excerpt = bodyExcerpt(response.data)
+
+        if out.isEmpty {
+            // The v1 portal read: POST services-account/v1/teams with X-HTTP-Method-Override: GET.
+            if let proxy = try? await idmsaProxyRead(session, teamID: "", path: "/teams", query: "") {
+                let body = json(proxy.data)
+                let keys = body.keys.sorted().joined(separator: ", ")
+                let teams = portalTeams(body)
+                log("teams (idmsa): v1 teams proxy read HTTP \(proxy.status), keys [\(keys)], teams \(teams.count)")
+                notes.append("v1 proxy read HTTP \(proxy.status), keys: \(keys.isEmpty ? "none" : keys), teams: \(teams.count)")
+                if !teams.isEmpty { out = teams }
+                if proxy.status == 200 || excerpt.isEmpty { excerpt = bodyExcerpt(proxy.data) }
+            } else {
+                log("teams (idmsa): v1 teams proxy read request failed")
+                notes.append("v1 proxy read request failed")
+            }
         }
-        let out = list.compactMap { t -> DevTeam? in
-            let id = (t["teamId"] as? String) ?? ""
-            let name = (t["name"] as? String) ?? id
-            return id.isEmpty ? nil : DevTeam(id: id, name: name)
+
+        if out.isEmpty {
+            // The same v1 endpoint as a plain POST with method override and an empty JSON body.
+            if let directURL = try? makeURL(portalBase + "/v1/teams") {
+                let directHeaders = portalHeaders(session, accept: "application/vnd.api+json, application/json",
+                                                  contentType: "application/vnd.api+json", override: "GET")
+                if let direct = try? await portalSend(method: "POST", url: directURL, headers: directHeaders, body: Data("{}".utf8)) {
+                    let body = json(direct.data)
+                    let keys = body.keys.sorted().joined(separator: ", ")
+                    let teams = portalTeams(body)
+                    log("teams (idmsa): v1 teams direct POST HTTP \(direct.status), keys [\(keys)], teams \(teams.count)")
+                    notes.append("v1 POST HTTP \(direct.status), keys: \(keys.isEmpty ? "none" : keys), teams: \(teams.count)")
+                    if !teams.isEmpty { out = teams }
+                    if direct.status == 200 || excerpt.isEmpty { excerpt = bodyExcerpt(direct.data) }
+                } else {
+                    log("teams (idmsa): v1 teams direct POST request failed")
+                    notes.append("v1 POST request failed")
+                }
+            }
         }
-        guard !out.isEmpty else {
-            throw DeveloperServicesError.message("No developer team was found for this Apple ID.")
+
+        if out.isEmpty {
+            if let rc = intValue(root["resultCode"]), rc != 0 {
+                throw portalError(response, what: "team list")
+            }
+            let bodyPart = excerpt.isEmpty ? "" : "; body: \(excerpt)"
+            throw DeveloperServicesError.message("No developer team was found for this Apple ID (\(notes.joined(separator: "; "))\(bodyPart)).")
         }
         log("teams (idmsa): \(out.count) found")
         return out
@@ -185,10 +250,15 @@ extension DeveloperServices {
 
     private static func idmsaProxyRead(_ session: DeveloperSession, team: DevTeam, path: String,
                                        query: String, referer: String? = nil) async throws -> PortalResponse {
+        return try await idmsaProxyRead(session, teamID: team.id, path: path, query: query, referer: referer)
+    }
+
+    private static func idmsaProxyRead(_ session: DeveloperSession, teamID: String, path: String,
+                                       query: String, referer: String? = nil) async throws -> PortalResponse {
         let url = try makeURL(portalBase + "/v1" + path)
         let headers = portalHeaders(session, accept: "application/vnd.api+json, application/json",
                                     contentType: "application/vnd.api+json", referer: referer, override: "GET")
-        let payload: [String: Any] = ["urlEncodedQueryParams": query, "teamId": team.id]
+        let payload: [String: Any] = ["urlEncodedQueryParams": query, "teamId": teamID]
         return try await portalSend(method: "POST", url: url, headers: headers, body: try JSONSerialization.data(withJSONObject: payload))
     }
 
