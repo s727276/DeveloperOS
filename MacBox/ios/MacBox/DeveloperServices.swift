@@ -61,6 +61,10 @@ struct PendingTwoFactor {
     var idmsaPhoneID: Int? = nil
     var idmsaPhoneMode: String = ""
     var idmsaAuthAttributes: String = ""
+    var idmsaFrameID: String = ""
+    var idmsaSessionToken: String = ""
+    var idmsaTrustToken: String = ""
+    var idmsaAccountCountry: String = ""
     var isIdmsa: Bool { !idmsaSessionID.isEmpty }
 }
 
