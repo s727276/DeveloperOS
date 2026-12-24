@@ -34,14 +34,19 @@ enum MemoryCapability: String, CaseIterable, Identifiable {
 struct CapabilityResult {
     let capability: MemoryCapability
     let ok: Bool
+    let status: Int?
     let detail: String
 
-    /// One plain short line for VoiceOver, for example
-    /// "Extended Virtual Addressing: enabled by Apple" or "refused: ...".
+    /// One plain short line for VoiceOver. Each line names its step and shows
+    /// Apple's HTTP status and short detail when the request failed.
     var line: String {
-        if ok { return "\(capability.title): enabled by Apple" }
+        if ok { return "\(capability.title) request: enabled by Apple" }
         let reason = detail.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(capability.title): refused: \(reason.isEmpty ? "Apple did not say why." : reason)"
+        let why = reason.isEmpty ? "Apple did not say why." : reason
+        if let status, status > 0 {
+            return "\(capability.title) request: failed: HTTP \(status): \(why)"
+        }
+        return "\(capability.title) request: failed: \(why)"
     }
 }
 
@@ -80,6 +85,17 @@ enum ExtraCapabilities {
         let isHelperOnly: Bool
     }
 
+    struct AnisetteResult {
+        let headers: AnisetteHeaders
+        let source: String
+    }
+
+    struct SavedSessionOutcome {
+        let session: DeveloperSession?
+        let teams: [DevTeam]
+        let note: String
+    }
+
     /// The Apple ID and password the user already saved in MacBox. Onboarding
     /// saves its developer sign-in separately from the Settings Apple ID fields.
     static func savedCredentials() -> Credentials? {
@@ -102,50 +118,88 @@ enum ExtraCapabilities {
         return nil
     }
 
+    static func anisetteHost(_ server: String) -> String {
+        if let host = URL(string: AnisetteSettings.normalizedURLString(server))?.host, !host.isEmpty {
+            return host
+        }
+        return server
+    }
+
+    static func anisetteSource(server: String, imported: Bool) -> String {
+        if server == "none" { return "no anisette headers (on-device anisette is off in this build)" }
+        let host = anisetteHost(server)
+        return imported
+            ? "imported SideStore identity on this iPhone, headers from server \(host)"
+            : "server \(host)"
+    }
+
     /// A newly fetched anisette header set. The one-time password expires, so the
-    /// caller gets a new one for every capability request.
-    static func freshAnisette() async throws -> AnisetteHeaders {
+    /// caller gets a new one for every capability request. The source text names
+    /// the server or the imported on-device SideStore identity, for result lines.
+    static func freshAnisette() async throws -> AnisetteResult {
         let servers = AnisetteSettings.signInServers
+        var lastFailure = ""
         if let imported = SideConfImport.anisetteIdentity() {
             for server in servers {
-                if let headers = try? await RemoteAnisette.fetchImported(server: server, identity: imported) {
-                    return headers
+                let host = anisetteHost(server)
+                do {
+                    let headers = try await RemoteAnisette.fetchImported(server: server, identity: imported)
+                    return AnisetteResult(headers: headers,
+                                          source: "imported SideStore identity on this iPhone, headers from server \(host)")
+                } catch {
+                    lastFailure = "server \(host): \(error.localizedDescription)"
                 }
             }
         }
-        var lastError: Error = DeveloperServicesError.message("No anisette server answered.")
         for server in servers {
+            let host = anisetteHost(server)
             do {
-                return try await RemoteAnisette.fetch(server: server)
+                let headers = try await RemoteAnisette.fetch(server: server)
+                return AnisetteResult(headers: headers, source: "server \(host)")
             } catch {
-                lastError = error
+                lastFailure = "server \(host): \(error.localizedDescription)"
             }
         }
-        throw lastError
+        if lastFailure.isEmpty {
+            throw DeveloperServicesError.message("No anisette server answered. On-device anisette is off in this build.")
+        }
+        throw DeveloperServicesError.message("No anisette server answered. Last error: \(lastFailure). On-device anisette is off in this build.")
     }
 
-    /// Reuse the saved idmsa cookies when Apple still accepts them. Returns nil
-    /// when there are no cookies or Apple no longer accepts the session. The
+    /// Reuse the saved idmsa cookies when Apple still accepts them. Returns the
+    /// team list from the same request so no extra team request is needed. The
     /// app's live Apple cookies from the onboarding sign-in count too.
-    static func reuseSavedSession(appleID: String) async -> DeveloperSession? {
+    static func reuseSavedSession(appleID: String) async -> SavedSessionOutcome {
         var cookies = DeveloperSessionStore.cookies()
+        let fromStore = !cookies.isEmpty
         if cookies.isEmpty { cookies = IdmsaAuth.appleCookies() }
-        guard !cookies.isEmpty else { return nil }
+        guard !cookies.isEmpty else { return SavedSessionOutcome(session: nil, teams: [], note: "") }
+        let anisette: AnisetteResult
         do {
-            let anisette = try await freshAnisette()
-            let session = DeveloperSession(appleID: appleID, dsid: "", gsToken: "",
-                                           anisette: anisette, idmsaCookies: cookies)
-            _ = try await DeveloperServices.teams(session)
+            anisette = try await freshAnisette()
+        } catch {
+            HengeLog.log("onboarding", "capabilities: saved session skipped, no anisette")
+            return SavedSessionOutcome(session: nil, teams: [],
+                                      note: "Saved session: failed: \(error.localizedDescription) Signing in again.")
+        }
+        var session = DeveloperSession(appleID: appleID, dsid: "", gsToken: "",
+                                       anisette: anisette.headers, idmsaCookies: cookies)
+        session.authMethod = "idmsa cookies"
+        session.anisetteSource = anisette.source
+        do {
+            let teams = try await DeveloperServices.teams(session)
+            let which = fromStore ? "saved idmsa cookies" : "Apple cookies from this app"
             HengeLog.log("onboarding", "capabilities: saved developer session is still good")
-            return session
+            return SavedSessionOutcome(session: session, teams: teams,
+                                      note: "Saved session: ok (\(which)). Anisette: \(anisette.source)")
         } catch {
             HengeLog.log("onboarding", "capabilities: saved developer session was not accepted, signing in again")
-            return nil
+            return SavedSessionOutcome(session: nil, teams: [],
+                                      note: "Saved session: failed: \(error.localizedDescription) Signing in again.")
         }
     }
 
-    static func resolveTeam(session: DeveloperSession) async throws -> DevTeam {
-        let teams = try await DeveloperServices.teams(session)
+    static func chooseTeam(from teams: [DevTeam]) throws -> DevTeam {
         if let saved = UserDefaults.standard.string(forKey: OnboardingState.teamKey),
            let match = teams.first(where: { $0.id == saved }) {
             return match
@@ -156,6 +210,11 @@ enum ExtraCapabilities {
         }
         if teams.count == 1, let only = teams.first { return only }
         throw DeveloperServicesError.message("MacBox found more than one developer team for this Apple ID. Run onboarding again and choose your team, then tap the button again.")
+    }
+
+    static func resolveTeam(session: DeveloperSession) async throws -> DevTeam {
+        let teams = try await DeveloperServices.teams(session)
+        return try chooseTeam(from: teams)
     }
 
     static func resolveAppID(session: DeveloperSession, team: DevTeam) async throws -> AppIDSelection {
@@ -205,8 +264,9 @@ extension DeveloperServices {
     }()
 
     /// PATCH one capability on the App ID, the same body SideInstaller sends.
-    /// Never throws: Apple's answer (accepted or refused with its detail) comes
-    /// back as one CapabilityResult, so one refusal does not stop the next one.
+    /// Never throws: Apple's answer (accepted or refused with its HTTP status
+    /// and detail) comes back as one CapabilityResult, so one refusal does not
+    /// stop the next one.
     static func requestCapability(_ capability: MemoryCapability, appID: DevAppID, team: DevTeam,
                                   session: DeveloperSession) async -> CapabilityResult {
         let capabilityEntry: [String: Any] = [
@@ -239,7 +299,8 @@ extension DeveloperServices {
         ]
         let encodedID = appID.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? appID.id
         guard let url = URL(string: servicesBase + "/bundleIds/" + encodedID) else {
-            return CapabilityResult(capability: capability, ok: false, detail: "MacBox could not make the request address.")
+            return CapabilityResult(capability: capability, ok: false, status: nil,
+                                    detail: "MacBox could not make the request address.")
         }
         var req = URLRequest(url: url)
         req.httpMethod = "PATCH"
@@ -247,7 +308,8 @@ extension DeveloperServices {
         do {
             req.httpBody = try JSONSerialization.data(withJSONObject: payload)
         } catch {
-            return CapabilityResult(capability: capability, ok: false, detail: "MacBox could not make the request.")
+            return CapabilityResult(capability: capability, ok: false, status: nil,
+                                    detail: "MacBox could not make the request.")
         }
         for (k, v) in capabilityHeaders(session, team: team, appID: appID) {
             req.setValue(v, forHTTPHeaderField: k)
@@ -258,16 +320,18 @@ extension DeveloperServices {
             (data, response) = try await capabilityURLSession.data(for: req)
         } catch {
             log("capability request: \(capability.rawValue) network failed")
-            return CapabilityResult(capability: capability, ok: false,
-                                    detail: "Could not reach Apple. Check the network and try again.")
+            let host = url.host ?? "developerservices2.apple.com"
+            return CapabilityResult(capability: capability, ok: false, status: nil,
+                                    detail: "Could not reach Apple (\(host)): \(error.localizedDescription)")
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let body = json(data)
         log("capability request: \(capability.rawValue) HTTP \(status)")
         if (200..<300).contains(status) {
-            return CapabilityResult(capability: capability, ok: true, detail: "")
+            return CapabilityResult(capability: capability, ok: true, status: status, detail: "")
         }
-        return CapabilityResult(capability: capability, ok: false, detail: capabilityDetail(body, status))
+        return CapabilityResult(capability: capability, ok: false, status: status,
+                                detail: capabilityDetail(body))
     }
 
     private static func capabilityHeaders(_ session: DeveloperSession, team: DevTeam, appID: DevAppID) -> [String: String] {
@@ -299,7 +363,7 @@ extension DeveloperServices {
         return h
     }
 
-    private static func capabilityDetail(_ body: [String: Any], _ status: Int) -> String {
+    private static func capabilityDetail(_ body: [String: Any]) -> String {
         if let errors = body["errors"] as? [[String: Any]] {
             var parts: [String] = []
             for error in errors {
@@ -308,7 +372,10 @@ extension DeveloperServices {
             }
             if !parts.isEmpty { return String(parts.joined(separator: "; ").prefix(240)) }
         }
-        return String(errorText(body, status).prefix(240))
+        if let e = body["error"] as? String, !e.isEmpty { return String(e.prefix(240)) }
+        if let e = body["userString"] as? String, !e.isEmpty { return String(e.prefix(240)) }
+        if let e = body["detail"] as? String, !e.isEmpty { return String(e.prefix(240)) }
+        return ""
     }
 }
 
@@ -329,11 +396,17 @@ final class ExtraCapabilitiesModel: ObservableObject {
         UIAccessibility.post(notification: .announcement, argument: text)
     }
 
+    private func append(_ line: String) {
+        let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        lines.append(clean)
+        status = clean
+        announce(clean)
+    }
+
     private func finish(_ line: String) {
-        lines.append(line)
-        status = line
+        append(line)
         busy = false
-        announce(line)
     }
 
     /// Starts from the Settings button. The password stays in local variables and
@@ -360,6 +433,7 @@ final class ExtraCapabilitiesModel: ObservableObject {
             announce(status)
             return
         }
+        let method = p.isIdmsa ? "idmsa cookies" : "GrandSlam fallback"
         busy = true
         status = "Checking the code…"
         announce(status)
@@ -370,12 +444,15 @@ final class ExtraCapabilitiesModel: ObservableObject {
                 needsCode = false
                 code = ""
                 DeveloperSessionStore.save(session)
+                let source = session.anisetteSource.isEmpty
+                    ? ExtraCapabilities.anisetteSource(server: p.server, imported: p.importedIdentity)
+                    : session.anisetteSource
+                append("Two-factor code: ok. Sign in (\(method)): ok. Anisette: \(source).")
                 log("two-factor ok")
                 await requestAndReinstall(session: session)
             } catch {
                 busy = false
-                status = error.localizedDescription
-                announce(status)
+                append("Two-factor code: failed: \(error.localizedDescription)")
                 log("two-factor failed")
             }
         }
@@ -383,112 +460,159 @@ final class ExtraCapabilitiesModel: ObservableObject {
 
     private func run() async {
         guard let credentials = ExtraCapabilities.savedCredentials() else {
-            finish("Save your Apple ID and password in Settings first.")
+            finish("Sign in: failed: Save your Apple ID and password in Settings first.")
             return
         }
-        var session: DeveloperSession?
-        session = await ExtraCapabilities.reuseSavedSession(appleID: credentials.appleID)
-        if session == nil {
+        let saved = await ExtraCapabilities.reuseSavedSession(appleID: credentials.appleID)
+        if !saved.note.isEmpty { append(saved.note) }
+        if let savedSession = saved.session {
             do {
-                let result = try await DeveloperServices.signIn(appleID: credentials.appleID,
-                                                                  password: credentials.password)
-                if let signedIn = result.session {
-                    DeveloperSessionStore.save(signedIn)
-                    session = signedIn
-                } else if let p = result.pending {
-                    pending = p
-                    needsCode = true
-                    busy = false
-                    status = result.message ?? "Apple sent a six-digit code. Type it, then tap Continue."
-                    announce(status)
-                    log("two-factor required")
-                    return
-                } else {
-                    finish("Apple did not finish the sign in. Try again.")
-                    return
-                }
+                let team = try ExtraCapabilities.chooseTeam(from: saved.teams)
+                append("Signed in as \(team.name) (\(team.id)).")
+                await requestAndReinstall(session: savedSession, team: team)
             } catch {
-                finish("Could not sign in to Apple. \(error.localizedDescription)")
-                log("sign in failed")
-                return
+                finish("Choose team: failed: \(error.localizedDescription)")
             }
+            return
         }
-        guard let session else { return }
-        await requestAndReinstall(session: session)
+        guard let session = await signIn(credentials: credentials) else { return }
+        do {
+            let team = try await ExtraCapabilities.resolveTeam(session: session)
+            append("Signed in as \(team.name) (\(team.id)).")
+            await requestAndReinstall(session: session, team: team)
+        } catch {
+            let method = session.isIdmsa ? "idmsa cookies" : "GrandSlam fallback"
+            finish("List teams (\(method)): failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Sign in once with idmsa. If idmsa is unavailable (not a wrong password or
+    /// locked account), try GrandSlam once. No other retries.
+    private func signIn(credentials: ExtraCapabilities.Credentials) async -> DeveloperSession? {
+        var result: DeveloperServices.SignInResult?
+        var usedFallback = false
+        do {
+            result = try await IdmsaAuth.signIn(appleID: credentials.appleID,
+                                                password: credentials.password,
+                                                maxAttempts: 1)
+        } catch let fallback as IdmsaAuth.Fallback {
+            append("Sign in (idmsa cookies): failed: \(fallback.reason) Trying GrandSlam fallback once.")
+            log("sign in idmsa unavailable: \(fallback.reason)")
+            do {
+                result = try await SideSignAuth.signIn(appleID: credentials.appleID,
+                                                       password: credentials.password,
+                                                       maxAttempts: 1)
+                usedFallback = true
+            } catch {
+                finish("Sign in (GrandSlam fallback): failed: \(error.localizedDescription)")
+                log("GrandSlam sign in failed")
+                return nil
+            }
+        } catch {
+            finish("Sign in (idmsa cookies): failed: \(error.localizedDescription)")
+            log("idmsa sign in failed")
+            return nil
+        }
+        guard let result else { return nil }
+        return handleSignInResult(result, usedFallback: usedFallback)
+    }
+
+    private func handleSignInResult(_ result: DeveloperServices.SignInResult, usedFallback: Bool) -> DeveloperSession? {
+        let method = usedFallback ? "GrandSlam fallback" : "idmsa cookies"
+        if let signedIn = result.session {
+            DeveloperSessionStore.save(signedIn)
+            let source = !signedIn.anisetteSource.isEmpty ? signedIn.anisetteSource : result.anisetteSource
+            append("Sign in (\(method)): ok. Anisette: \(source.isEmpty ? "not recorded" : source).")
+            log("sign in ok with \(method)")
+            return signedIn
+        }
+        if let p = result.pending {
+            pending = p
+            needsCode = true
+            busy = false
+            let source = !result.anisetteSource.isEmpty
+                ? result.anisetteSource
+                : ExtraCapabilities.anisetteSource(server: p.server, imported: p.importedIdentity)
+            append("Sign in (\(method)): code needed. Anisette: \(source).")
+            status = result.message ?? "Apple sent a six-digit code. Type it, then tap Continue."
+            announce(status)
+            log("two-factor required")
+            return nil
+        }
+        finish("Sign in (\(method)): failed: Apple did not finish the sign in.")
+        return nil
     }
 
     private func requestAndReinstall(session initial: DeveloperSession) async {
         var session = initial
+        status = "Listing App IDs…"
+        let selection: ExtraCapabilities.AppIDSelection
         do {
-            let team = try await ExtraCapabilities.resolveTeam(session: session)
-            let selection = try await ExtraCapabilities.resolveAppID(session: session, team: team)
-            let appID = selection.appID
-            status = "Asking Apple about \(appID.identifier)…"
-            announce(status)
-            log("app id \(appID.identifier) for team \(team.id)")
-            var accepted: [MemoryCapability] = []
-            for capability in MemoryCapability.allCases {
-                let fresh: AnisetteHeaders
-                do {
-                    fresh = try await ExtraCapabilities.freshAnisette()
-                } catch {
-                    let line = CapabilityResult(capability: capability, ok: false,
-                                                detail: "Could not get anisette data from any server.").line
-                    lines.append(line)
-                    announce(line)
-                    log("\(capability.rawValue): refused, no anisette")
-                    continue
-                }
-                session.anisette = fresh
-                let result = await DeveloperServices.requestCapability(capability, appID: appID,
-                                                                        team: team, session: session)
-                lines.append(result.line)
-                announce(result.line)
-                log("\(capability.rawValue): \(result.ok ? "enabled" : "refused")")
-                if result.ok { accepted.append(capability) }
-            }
-            guard !accepted.isEmpty else {
-                status = "Apple did not enable an extra capability for \(appID.identifier)."
-                announce(status)
-                busy = false
-                return
-            }
-            if selection.isHelperOnly {
-                status = "MacBox found only its JIT helper App ID. Install MacBox with SideStore with this Apple ID first, then try again."
-                announce(status)
-                busy = false
-                return
-            }
-            guard VibePairingFileStore.isReady else {
-                status = "Apple accepted the request. To use it, import your pairing file in Settings, then tap the button again."
-                announce(status)
-                busy = false
-                return
-            }
-            status = "Apple accepted the request. Signing and installing MacBox again…"
-            announce(status)
-            let keys = accepted.map { $0.entitlementKey }
-            do {
-                _ = try await SelfReinstall.reinstall(appID: appID, team: team, session: session,
-                                                      extraEntitlementKeys: keys) { _ in }
-                let names = accepted.map { $0.title }.joined(separator: " and ")
-                let done = "MacBox was signed and installed again with \(names). Close MacBox fully and open it again."
-                lines.append(done)
-                status = done
-                announce(done)
-                OnboardingState.shared.awaitingReinstall = true
-                log("reinstall done with \(keys.joined(separator: ", "))")
-            } catch {
-                let line = "MacBox did not finish the reinstall. \(error.localizedDescription)"
-                lines.append(line)
-                status = line
-                announce(line)
-                log("reinstall failed")
-            }
-            busy = false
+            selection = try await ExtraCapabilities.resolveAppID(session: session, team: team)
         } catch {
-            finish(error.localizedDescription)
+            finish("List App IDs: failed: \(error.localizedDescription)")
+            return
         }
+        let appID = selection.appID
+        append("List App IDs: ok. Using \(appID.identifier)\(selection.isHelperOnly ? " (JIT helper)" : "").")
+        let method = session.isIdmsa ? "idmsa cookies" : "GrandSlam fallback"
+        append("Request auth: \(method).")
+        status = "Asking Apple about \(appID.identifier)…"
+        announce(status)
+        log("app id \(appID.identifier) for team \(team.id), auth \(method)")
+        var accepted: [MemoryCapability] = []
+        for capability in MemoryCapability.allCases {
+            let fresh: ExtraCapabilities.AnisetteResult
+            do {
+                fresh = try await ExtraCapabilities.freshAnisette()
+            } catch {
+                append("Anisette (\(capability.title) request): failed: \(error.localizedDescription)")
+                log("\(capability.rawValue): no anisette")
+                continue
+            }
+            append("Anisette: \(fresh.source).")
+            session.anisette = fresh.headers
+            let result = await DeveloperServices.requestCapability(capability, appID: appID,
+                                                                    team: team, session: session)
+            append(result.line)
+            log("\(capability.rawValue): \(result.ok ? "enabled" : "refused"), HTTP \(result.status.map { String($0) } ?? "none")")
+            if result.ok { accepted.append(capability) }
+        }
+        guard !accepted.isEmpty else {
+            append("Result: Apple did not enable an extra capability for \(appID.identifier).")
+            busy = false
+            return
+        }
+        if selection.isHelperOnly {
+            append("Result: MacBox found only its JIT helper App ID. Install MacBox with SideStore with this Apple ID first, then try again.")
+            busy = false
+            return
+        }
+        guard VibePairingFileStore.isReady else {
+            append("Result: Apple accepted the request. To use it, import your pairing file in Settings, then tap the button again.")
+            busy = false
+            return
+        }
+        append("Apple accepted the request. Signing and installing MacBox again…")
+        let keys = accepted.map { $0.entitlementKey }
+        do {
+            _ = try await SelfReinstall.reinstall(appID: appID, team: team, session: session,
+                                                  extraEntitlementKeys: keys,
+                                                  progress: { [weak self] (line: String) in self?.append(line) }) { _ in }
+            let names = accepted.map { $0.title }.joined(separator: " and ")
+            append("MacBox was signed and installed again with \(names). Close MacBox fully and open it again.")
+            OnboardingState.shared.awaitingReinstall = true
+            log("reinstall done with \(keys.joined(separator: ", "))")
+        } catch let failure as SelfReinstall.Failure {
+            let line = failure.reportLine
+            append(line)
+            log("reinstall failed: \(line)")
+        } catch {
+            let line = "Re-sign: failed: \(error.localizedDescription)"
+            append(line)
+            log("reinstall failed: \(error.localizedDescription)")
+        }
+        busy = false
     }
 }
 
@@ -591,7 +715,7 @@ struct ExtraCapabilitiesPanel: View {
                 }
 
                 Section {
-                    Text("MacBox asks Apple to turn on Extended Virtual Addressing and Increased Debugging Memory Limit for the MacBox App ID, one at a time. If Apple accepts one, MacBox gets a new signing profile that carries it, signs itself again and installs itself again with the pairing file. Your Apple ID and password stay in the keychain and are never shown or logged. The secret two-factor code is never logged.")
+                    Text("MacBox asks Apple to turn on Extended Virtual Addressing and Increased Debugging Memory Limit for the MacBox App ID, one at a time. If Apple accepts one, MacBox gets a new signing profile that carries it, signs itself again and installs itself again with the pairing file. Each result line names the step and shows Apple's HTTP status and short detail. Your Apple ID and password stay in the keychain and are never shown or logged. The secret two-factor code is never logged.")
                         .font(.footnote)
                         .foregroundStyle(Desk.dim)
                         .fixedSize(horizontal: false, vertical: true)
