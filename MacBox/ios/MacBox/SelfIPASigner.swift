@@ -2,6 +2,7 @@ import Foundation
 import Security
 import UIKit
 import SideSign
+import CodeSignKit
 
 /// Signs the running MacBox app with Red Store's signer (the SideStore/SideSign package)
 /// and the fresh provisioning profile, then saves the signed IPA in Documents.
@@ -27,8 +28,10 @@ enum SelfIPASigner {
     /// Stage this app, sign it with the fresh profile, pack it and move the IPA to Documents.
     /// Returns the signed IPA in Documents.
     static func signCurrentApp(appID: DevAppID, profileData: Data, contents: DeveloperServices.ProfileContents,
-                               bundleID: String, team: DevTeam, session: DeveloperSession) async throws -> URL {
+                               bundleID: String, team: DevTeam, session: DeveloperSession,
+                               extraEntitlementKeys: [String] = []) async throws -> URL {
         let fm = FileManager.default
+        var profileEntitlements = contents.entitlements
         let sideTeam = SideSign.Team(identifier: team.id, name: team.name, type: .free)
         let sideSession = makeSession(session)
         let portal = SideSign.DeveloperPortal.shared
@@ -58,9 +61,17 @@ enum SelfIPASigner {
             log("sign: the profile does not name the signing certificate, getting a fresh profile")
             let refreshed = try await DeveloperServices.downloadTeamProvisioningProfile(appID: appID, team: team, session: session)
             let freshContents = try DeveloperServices.inspectProfile(refreshed.data)
-            guard freshContents.hasIncreasedMemory else {
+            if !freshContents.hasIncreasedMemory {
                 throw SelfReinstall.Failure.message("The new provisioning profile from Apple does not include the Increased Memory Limit permission yet. Wait a minute, then tap Reinstall MacBox again.")
             }
+            let missingExtras = extraEntitlementKeys.filter { !freshContents.grants($0) }
+            if !missingExtras.isEmpty {
+                let names = missingExtras.map { key in
+                    MemoryCapability.allCases.first(where: { $0.entitlementKey == key })?.title ?? key
+                }.joined(separator: ", ")
+                throw SelfReinstall.Failure.message("The new provisioning profile from Apple does not include \(names) yet. Wait a minute, then tap Request extra memory capabilities from Apple again.")
+            }
+            profileEntitlements = freshContents.entitlements
             do {
                 signingProfile = try SideSign.ProvisioningProfile(data: refreshed.data)
             } catch {
@@ -85,12 +96,23 @@ enum SelfIPASigner {
             throw SelfReinstall.Failure.message("MacBox could not copy its own app to sign it again. \(error.localizedDescription)")
         }
 
+        // SideSign keeps only the profile entitlements the app already has. Add the
+        // newly accepted capability keys to the staged app's entitlements first.
+        try addSigningEntitlements(extraEntitlementKeys, to: stagedApp, profileEntitlements: profileEntitlements)
+
         log("sign: signing the app with Red Store's signer")
         let signer = SideSign.AppBundleSigner(team: sideTeam, keyStore: keyStore)
         do {
             try await signer.signApp(at: stagedApp, provisioningProfiles: [signingProfile])
         } catch {
             throw SelfReinstall.Failure.message("MacBox could not sign itself again. \(error.localizedDescription)")
+        }
+        if !extraEntitlementKeys.isEmpty {
+            let signedEntitlements = entitlementsDictionary(from: SideSign.AppBundle(fileURL: stagedApp)?.entitlementsString ?? "")
+            let missingKeys = extraEntitlementKeys.filter { (signedEntitlements[$0] as? Bool) != true }
+            if !missingKeys.isEmpty {
+                throw SelfReinstall.Failure.message("MacBox signed itself, but the new permissions are not in the signature yet. Wait a minute, then try again.")
+            }
         }
 
         log("sign: packing the signed IPA")
@@ -118,6 +140,76 @@ enum SelfIPASigner {
         }
         log("sign: signed IPA saved in Documents/MacBox-resigned.ipa")
         return savedIPA
+    }
+
+    // MARK: - Signing entitlements
+
+    /// Add the capability keys Apple accepted to the staged app's existing
+    /// entitlements. SideSign signs with the profile entitlements only where the
+    /// app already has the key, so this pre-sign step makes the new keys stick.
+    private static func addSigningEntitlements(_ keys: [String], to appURL: URL,
+                                               profileEntitlements: [String: Any]) throws {
+        guard !keys.isEmpty else { return }
+        guard let bundle = SideSign.AppBundle(fileURL: appURL) else {
+            throw SelfReinstall.Failure.message("MacBox could not read its own entitlements before signing.")
+        }
+        var main = entitlementsDictionary(from: bundle.entitlementsString)
+        var changed = false
+        for key in keys {
+            let granted: Bool
+            if let b = profileEntitlements[key] as? Bool { granted = b }
+            else if let s = profileEntitlements[key] as? String { granted = (s as NSString).boolValue }
+            else { granted = false }
+            guard granted else {
+                throw SelfReinstall.Failure.message("The new provisioning profile does not include all requested permissions yet. Wait a minute, then try again.")
+            }
+            if (main[key] as? Bool) != true {
+                main[key] = true
+                changed = true
+            }
+        }
+        guard changed else { return }
+        let mainXML: String
+        do {
+            let data = try PropertyListSerialization.data(fromPropertyList: main, format: .xml, options: 0)
+            mainXML = String(decoding: data, as: UTF8.self)
+        } catch {
+            throw SelfReinstall.Failure.message("MacBox could not prepare its signing entitlements. \(error.localizedDescription)")
+        }
+        var extensionXML: [String: String] = [:]
+        for ext in bundle.appExtensions {
+            extensionXML[relativePath(of: ext.fileURL, in: appURL)] = ext.entitlementsString
+        }
+        let provider: (String) -> String = { path in
+            let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if trimmed.isEmpty { return mainXML }
+            if let xml = extensionXML[trimmed] { return xml }
+            for (rel, xml) in extensionXML where trimmed.hasSuffix("/" + rel) || rel.hasSuffix("/" + trimmed) {
+                return xml
+            }
+            return ""
+        }
+        log("sign: adding entitlement keys \(keys.joined(separator: ", ")) to the staged app before signing")
+        do {
+            try CodeSigner.signAdHoc(appPath: appURL.path, entitlementProvider: provider, progress: {})
+        } catch {
+            throw SelfReinstall.Failure.message("MacBox could not prepare its signing entitlements. \(error.localizedDescription)")
+        }
+    }
+
+    private static func entitlementsDictionary(from xml: String) -> [String: Any] {
+        guard !xml.isEmpty,
+              let plist = try? PropertyListSerialization.propertyList(from: Data(xml.utf8), options: [], format: nil),
+              let dict = plist as? [String: Any] else { return [:] }
+        return dict
+    }
+
+    private static func relativePath(of child: URL, in root: URL) -> String {
+        let rootPath = root.resolvingSymlinksInPath().path
+        let childPath = child.resolvingSymlinksInPath().path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        if childPath.hasPrefix(prefix) { return String(childPath.dropFirst(prefix.count)) }
+        return child.lastPathComponent
     }
 
     // MARK: - SideSign session
