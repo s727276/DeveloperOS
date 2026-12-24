@@ -36,6 +36,10 @@ struct DeveloperSession {
     var anisette: AnisetteHeaders
     /// Cookies from the idmsa web sign-in (name -> value). Empty for GrandSlam sessions.
     var idmsaCookies: [String: String] = [:]
+    /// Plain name of the sign-in method, for result lines. Empty for old sessions.
+    var authMethod: String = ""
+    /// Where the anisette headers came from, for result lines. Empty for old sessions.
+    var anisetteSource: String = ""
     /// True when the developer portal uses the idmsa cookies instead of a GrandSlam token.
     var isIdmsa: Bool { !idmsaCookies.isEmpty && gsToken.isEmpty }
 }
@@ -164,6 +168,8 @@ enum DeveloperServices {
         let session: DeveloperSession?
         let pending: PendingTwoFactor?
         let message: String?
+        var method: String = ""
+        var anisetteSource: String = ""
     }
 
     /// First step: Apple ID and password. Uses Apple's idmsa web sign-in first (IdmsaAuth.swift).
@@ -216,13 +222,15 @@ enum DeveloperServices {
         (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
     static func errorText(_ body: [String: Any], _ status: Int) -> String {
+        var detail = ""
         if let errors = body["errors"] as? [[String: Any]], let first = errors.first {
-            if let detail = first["detail"] as? String, !detail.isEmpty { return detail }
-            if let title = first["title"] as? String, !title.isEmpty { return title }
+            detail = (first["detail"] as? String) ?? (first["title"] as? String) ?? ""
         }
-        if let e = body["error"] as? String { return e }
-        if let e = body["userString"] as? String { return e }
-        return "Apple answered HTTP \(status)."
+        if detail.isEmpty, let e = body["error"] as? String { detail = e }
+        if detail.isEmpty, let e = body["userString"] as? String { detail = e }
+        detail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if detail.isEmpty { return "HTTP \(status): Apple did not say why." }
+        return "HTTP \(status): \(String(detail.prefix(240)))"
     }
 
     // MARK: Teams
@@ -274,8 +282,14 @@ enum DeveloperServices {
         req.httpBody = try plistData(plist)
         let (data, response) = try await URLSession.shared.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw DeveloperServicesError.message("Apple answered HTTP \(status) for the team list.") }
         let root = plistObject(data)
+        let failureResult = root["result"] as? [String: Any] ?? root
+        let failureMessage = ((failureResult["userString"] as? String) ?? (failureResult["errorString"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (200..<300).contains(status) else {
+            let extra = failureMessage.isEmpty ? "Apple did not say why." : String(failureMessage.prefix(240))
+            throw DeveloperServicesError.message("HTTP \(status) for the team list: \(extra)")
+        }
         let list = root["teams"] as? [[String: Any]] ?? []
         let out = list.compactMap { t -> DevTeam? in
             let id = (t["teamId"] as? String) ?? (t["teamIdentifier"] as? String) ?? ""
@@ -475,13 +489,14 @@ enum DeveloperServices {
         let root = plistObject(data)
         let result = root["result"] as? [String: Any] ?? root
         log("profile: HTTP \(status), keys \(root.keys.sorted())")
+        let resultMessage = ((result["userString"] as? String) ?? (result["errorString"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = resultMessage.isEmpty ? "Apple did not say why." : String(resultMessage.prefix(240))
         if let code = intValue(result["resultCode"]), code != 0 {
-            let message = (result["userString"] as? String) ?? (result["errorString"] as? String) ?? "Apple answered result code \(code)."
-            throw DeveloperServicesError.message("Apple did not give a new provisioning profile for \(appID.identifier): \(message)")
+            throw DeveloperServicesError.message("Apple did not give a new provisioning profile for \(appID.identifier) (HTTP \(status), code \(code)): \(detail)")
         }
         guard (200..<300).contains(status) else {
-            let message = (result["userString"] as? String) ?? (result["errorString"] as? String) ?? "Apple answered HTTP \(status)."
-            throw DeveloperServicesError.message("Apple did not give a new provisioning profile for \(appID.identifier): \(message)")
+            throw DeveloperServicesError.message("Apple did not give a new provisioning profile for \(appID.identifier) (HTTP \(status)): \(detail)")
         }
         let profile = root["provisioningProfile"] as? [String: Any] ?? [:]
         guard let encoded = profile["encodedProfile"] as? Data, !encoded.isEmpty else {
