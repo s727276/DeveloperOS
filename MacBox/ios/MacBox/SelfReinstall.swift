@@ -7,7 +7,7 @@ import Foundation
 enum SelfReinstall {
     enum Failure: LocalizedError {
         case message(String)
-        /// A named step and the plain reason it failed. `reportLine` adds "failed:".
+        /// A named step and the plain reason it failed. `reportLine` adds "failed.".
         case step(String, String)
         var errorDescription: String? {
             switch self {
@@ -18,7 +18,7 @@ enum SelfReinstall {
         var reportLine: String {
             switch self {
             case .message(let m): return m
-            case .step(let name, let m): return "\(name): failed: \(m)"
+            case .step(let name, let m): return "\(name): failed. \(m)"
             }
         }
     }
