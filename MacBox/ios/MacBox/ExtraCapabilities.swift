@@ -629,7 +629,7 @@ final class ExtraCapabilitiesModel: ObservableObject {
             append(ExtraCapabilities.signInLine(method: method, status: "enter authentication code"))
             append("Anisette: \(source.isEmpty ? "not recorded" : source).")
             status = result.message ?? "Apple sent a six-digit code. Type it, then tap Continue."
-            announce(status)
+            announce("Verification code from Apple. \(status)")
             log("two-factor required")
             return nil
         }
@@ -745,10 +745,31 @@ struct ExtraCapabilitiesSettingsBar: View {
 struct ExtraCapabilitiesPanel: View {
     @ObservedObject var model: ExtraCapabilitiesModel
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var codeFocused: Bool
 
     var body: some View {
         NavigationStack {
             Form {
+                if model.needsCode {
+                    Section {
+                        TextField("Verification code from Apple", text: $model.code)
+                            .keyboardType(.numberPad)
+                            .textContentType(.oneTimeCode)
+                            .font(.system(size: 22))
+                            .focused($codeFocused)
+                            .accessibilityLabel("Verification code from Apple")
+                            .accessibilityHint("Type the six digits Apple sent to your trusted devices or phone, then tap Continue.")
+                        Button("Continue") { model.submitCode() }
+                            .disabled(model.busy)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Desk.accentLight)
+                            .accessibilityLabel("Continue with the verification code")
+                    } header: {
+                        Text("Apple sign-in code").font(.headline).foregroundStyle(Desk.text)
+                    }
+                    .listRowBackground(Desk.card)
+                }
+
                 Section {
                     Button("Request extra memory capabilities from Apple") {
                         model.start()
@@ -774,24 +795,6 @@ struct ExtraCapabilitiesPanel: View {
                     Text("Extra memory capabilities").font(.headline).foregroundStyle(Desk.text)
                 }
                 .listRowBackground(Desk.card)
-
-                if model.needsCode {
-                    Section {
-                        SecureField("Two-factor code", text: $model.code)
-                            .keyboardType(.numberPad)
-                            .textContentType(.oneTimeCode)
-                            .accessibilityLabel("Two-factor code")
-                            .accessibilityHint("The six-digit code Apple sent to your trusted devices or phone.")
-                        Button("Continue") { model.submitCode() }
-                            .disabled(model.busy)
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Desk.accentLight)
-                            .accessibilityLabel("Continue with the two-factor code")
-                    } header: {
-                        Text("Apple sign-in code").font(.headline).foregroundStyle(Desk.text)
-                    }
-                    .listRowBackground(Desk.card)
-                }
 
                 if !model.lines.isEmpty {
                     Section {
@@ -830,5 +833,21 @@ struct ExtraCapabilitiesPanel: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onChange(of: model.needsCode) { needs in
+            if needs {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    codeFocused = true
+                    UIAccessibility.post(notification: .announcement,
+                                         argument: "Verification code from Apple. Type the six-digit code, then tap Continue.")
+                }
+            } else {
+                codeFocused = false
+            }
+        }
+        .onAppear {
+            if model.needsCode {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { codeFocused = true }
+            }
+        }
     }
 }
