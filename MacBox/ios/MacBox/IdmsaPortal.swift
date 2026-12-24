@@ -77,7 +77,9 @@ extension DeveloperServices {
         do {
             (data, response) = try await cookieSession.data(for: req)
         } catch {
-            throw DeveloperServicesError.message("Could not reach Apple. Check the network and try again.")
+            let host = req.url?.host ?? "Apple"
+            let path = req.url?.path ?? ""
+            throw DeveloperServicesError.message("Could not reach Apple (\(host)\(path)). Check the network and try again.")
         }
         guard let http = response as? HTTPURLResponse else {
             throw DeveloperServicesError.message("Apple sent no HTTP answer.")
@@ -108,24 +110,36 @@ extension DeveloperServices {
         let root = json(response.data)
         let host = response.url?.host?.lowercased() ?? ""
         let resultCode = intValue(root["resultCode"])
-        let message = (root["errorMessage"] as? String) ?? (root["userString"] as? String) ?? (root["errorString"] as? String) ?? ""
-        if resultCode == 1100 || message.lowercased().contains("session has expired") {
-            return DeveloperServicesError.message("Apple did not accept the developer session for the \(what). Sign in again.")
-        }
+        let appleMessage = ((root["userString"] as? String) ?? (root["errorString"] as? String) ?? (root["errorMessage"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let errorDetail: String
         if let errors = root["errors"] as? [[String: Any]], let first = errors.first {
-            if let detail = first["detail"] as? String, !detail.isEmpty { return DeveloperServicesError.message(detail) }
-            if let title = first["title"] as? String, !title.isEmpty { return DeveloperServicesError.message(title) }
+            errorDetail = ((first["detail"] as? String) ?? (first["title"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            errorDetail = ""
         }
-        if !message.isEmpty {
-            return DeveloperServicesError.message("Apple did not answer the \(what): \(message)")
+        let shortMessage = String(appleMessage.prefix(240))
+        let shortDetail = String(errorDetail.prefix(240))
+        let combinedDetail = shortDetail.isEmpty ? shortMessage : shortDetail
+        let detailPart = combinedDetail.isEmpty ? "" : ": \(combinedDetail)"
+        let statusText = "HTTP \(response.status)"
+        if resultCode == 1100 || appleMessage.lowercased().contains("session has expired") {
+            return DeveloperServicesError.message("Apple did not accept the developer session for the \(what) (\(statusText)\(detailPart)). Sign in again.")
+        }
+        if !shortDetail.isEmpty {
+            return DeveloperServicesError.message("\(statusText) for the \(what): \(shortDetail)")
+        }
+        if !shortMessage.isEmpty {
+            return DeveloperServicesError.message("Apple did not answer the \(what) (\(statusText): \(shortMessage)).")
         }
         if host != "developer.apple.com" || response.status == 401 || response.status == 403 {
-            return DeveloperServicesError.message("Apple did not accept the developer session for the \(what). Sign in again.")
+            return DeveloperServicesError.message("Apple did not accept the developer session for the \(what) (\(statusText)\(detailPart)). Sign in again.")
         }
         if let rc = resultCode, rc != 0 {
-            return DeveloperServicesError.message("Apple did not answer the \(what) (code \(rc)).")
+            return DeveloperServicesError.message("\(statusText) for the \(what) (code \(rc)).")
         }
-        return DeveloperServicesError.message("Apple answered HTTP \(response.status) for the \(what).")
+        return DeveloperServicesError.message("\(statusText) for the \(what). Apple did not say why.")
     }
 
     /// The legacy team call also sets the Developer Portal team and CSRF context.
@@ -231,16 +245,17 @@ extension DeveloperServices {
             let identifier = (attrs["identifier"] as? String) ?? ""
             let name = (attrs["name"] as? String) ?? identifier
             guard !identifier.isEmpty else { continue }
-            if wanted.contains(identifier.lowercased()),
-               let detail = try? await idmsaBundleIDDetail(session, team: team, id: id, bundleIdentifier: identifier),
-               let resource = detail["data"] as? [String: Any] {
-                let detailAttrs = resource["attributes"] as? [String: Any] ?? [:]
-                let detailID = stringField(resource["id"]) ?? id
-                let detailIdentifier = (detailAttrs["identifier"] as? String) ?? identifier
-                let detailName = (detailAttrs["name"] as? String) ?? name
-                out.append(DevAppID(id: detailID, identifier: detailIdentifier, name: detailName,
-                                    hasIncreasedMemory: idmsaHasIncreasedMemory(detail)))
-                continue
+            if wanted.contains(identifier.lowercased()) {
+                let detail = try await idmsaBundleIDDetail(session, team: team, id: id, bundleIdentifier: identifier)
+                if let resource = detail["data"] as? [String: Any] {
+                    let detailAttrs = resource["attributes"] as? [String: Any] ?? [:]
+                    let detailID = stringField(resource["id"]) ?? id
+                    let detailIdentifier = (detailAttrs["identifier"] as? String) ?? identifier
+                    let detailName = (detailAttrs["name"] as? String) ?? name
+                    out.append(DevAppID(id: detailID, identifier: detailIdentifier, name: detailName,
+                                        hasIncreasedMemory: idmsaHasIncreasedMemory(detail)))
+                    continue
+                }
             }
             out.append(DevAppID(id: id, identifier: identifier, name: name, hasIncreasedMemory: false))
         }
@@ -446,7 +461,8 @@ extension DeveloperServices {
         guard !certificateList.isEmpty else {
             throw DeveloperServicesError.message("Apple found no Apple Development certificate for this team. Try again.")
         }
-        let deviceList = ((try? await idmsaDevices(session, team: team)) ?? []).joined(separator: ",")
+        let devices = try await idmsaDevices(session, team: team)
+        let deviceList = devices.joined(separator: ",")
         let preferredName = "iOS Team Provisioning Profile: \(appID.identifier)"
 
         func pickProfile(_ list: [[String: Any]]) -> [String: Any]? {
